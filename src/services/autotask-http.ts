@@ -461,6 +461,33 @@ export class AutotaskHttpClient {
     }
   }
 
+  /**
+   * SLA API check (src/sla/api-checks.ts): one signed-in GET /ThresholdInformation straight to Autotask — no cache,
+   * no outage breaker, no retries — so it sees Autotask as it is, even while the breaker fails calls locally.
+   * Never sent while the API login is paused (a failed login counts toward locking the API user) or in a 429
+   * cooldown: those come back 'skipped'. 401/403 → 'auth' (not an outage). Any other HTTP answer below 500 → 'up'.
+   */
+  async healthProbe(timeoutMs = 20_000): Promise<{ outcome: 'up' | 'down' | 'skipped' | 'auth'; status?: number; ms: number; error?: string }> {
+    const tenant = this.username.toLowerCase();
+    if (authBlocks.has(tenant)) return { outcome: 'skipped', ms: 0, error: 'the Autotask API login is paused' };
+    const cd = rateLimitCooldowns.get(tenant);
+    if (cd !== undefined && cd > Date.now()) return { outcome: 'skipped', ms: 0, error: 'in a 429 cooldown' };
+    const t0 = Date.now();
+    try {
+      const url = `${await this.baseUrl()}/ThresholdInformation`;
+      recordUpstream(tenant, 'GET', '/ThresholdInformation');
+      const logged = startApiCall('GET', url);
+      const r = await fetch(url, { method: 'GET', headers: this.headers(), signal: AbortSignal.timeout(timeoutMs) });
+      logged(r.status);
+      await r.arrayBuffer().catch(() => undefined);
+      const ms = Date.now() - t0;
+      if (r.status === 401 || r.status === 403) return { outcome: 'auth', status: r.status, ms, error: `HTTP ${r.status}` };
+      return r.status >= 500 ? { outcome: 'down', status: r.status, ms, error: `HTTP ${r.status}` } : { outcome: 'up', status: r.status, ms };
+    } catch (e) {
+      return { outcome: 'down', ms: Date.now() - t0, error: e instanceof Error ? (e.name === 'TimeoutError' ? `no answer in ${Math.round(timeoutMs / 1000)} s` : e.message) : String(e) };
+    }
+  }
+
   private async baseUrl(): Promise<string> {
     if (this.resolvedBaseUrl) return this.resolvedBaseUrl;
     const url = await resolveAutotaskApiUrl(this.username, this.apiUrl, this.logger);

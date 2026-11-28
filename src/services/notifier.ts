@@ -27,7 +27,8 @@ export type NotifyEventType =
   | 'platform.upgrade_requested'
   | 'platform.plan_requested'
   | 'm365.link_needed'
-  | 'sla.claim_ready';
+  | 'sla.claim_ready'
+  | 'sla.incident' | 'sla.incident_resolved' | 'sla.check_down' | 'sla.check_back' | 'sla.monthly_review';
 
 export const NOTIFY_EVENTS: Array<{ type: Exclude<NotifyEventType, 'test'>; label: string; severity: NotifySeverity }> = [
   { type: 'auth.held', label: 'Autotask login HELD (needs Retry now)', severity: 'critical' },
@@ -56,7 +57,12 @@ export const NOTIFY_EVENTS: Array<{ type: Exclude<NotifyEventType, 'test'>; labe
   { type: 'platform.upgrade_requested', label: 'A user asked for a module that is not on the plan', severity: 'info' },
   { type: 'platform.plan_requested', label: 'A user asked to choose a plan (free trial or read-only plan)', severity: 'info' },
   { type: 'm365.link_needed', label: 'Someone signed in from Microsoft 365 Copilot and needs to be linked to Autotask', severity: 'info' },
-  { type: 'sla.claim_ready', label: 'A monthly SLA credit claim to Kaseya is drafted and waits for review', severity: 'info' },
+  { type: 'sla.claim_ready', label: 'Monthly SLA credit claims to Kaseya are drafted, ready to submit', severity: 'info' },
+  { type: 'sla.monthly_review', label: 'SLA review on the 1st: last month per watched platform, and claims still to submit', severity: 'info' },
+  { type: 'sla.incident', label: 'Kaseya posted an incident on a platform you watch (SLA credits)', severity: 'warning' },
+  { type: 'sla.incident_resolved', label: 'That Kaseya incident is resolved (always sent where the incident went)', severity: 'info' },
+  { type: 'sla.check_down', label: 'An SLA API check is failing (a Kaseya platform API is down)', severity: 'warning' },
+  { type: 'sla.check_back', label: 'That API check works again (always sent where its failure went)', severity: 'info' },
   { type: 'vendor.notice_due', label: 'A customer price change takes effect within 30 days with no notice recorded', severity: 'warning' },
 ];
 
@@ -78,10 +84,17 @@ export interface NotifyEvent {
    * "back" — and a channel that never heard the alarm doesn't get a stray all-clear.
    */
   clears?: NotifyEventType[];
+  /**
+   * Pairs an alarm with its own all-clear when several can be open at once (one per incident, one per API check):
+   * the all-clear ends only the alarm with the same pairKey.
+   */
+  pairKey?: string;
+  /** Machine-readable details, sent as `data` to "Other (JSON webhook)" channels only (chat channels get `fields`). */
+  data?: Record<string, unknown>;
 }
 
 /** Alarms an all-clear can end (notify-watch raises their `clears`). */
-const PAIRED_ALARMS = new Set<string>(['backpressure.stop', 'auth.paused', 'auth.held']);
+const PAIRED_ALARMS = new Set<string>(['backpressure.stop', 'auth.paused', 'auth.held', 'sla.incident', 'sla.check_down']);
 
 export interface NotifyChannel {
   id: string;
@@ -162,7 +175,7 @@ export function formatPayload(kind: ChannelKind, e: NotifyEvent, server: string)
     const lines = fields.map(([k, v]) => `• *${k}:* ${v || '—'}`).join('\n');
     return { text: clip(`${ICON[e.severity]} *${e.title}*\n${e.detail}${lines ? `\n${lines}` : ''}\n_${server} · ${e.type} · ${at}_`, 3900) };
   }
-  return { event: e.type, severity: e.severity, title: e.title, detail: e.detail, fields: e.fields ?? {}, at, server };
+  return { event: e.type, severity: e.severity, title: e.title, detail: e.detail, fields: e.fields ?? {}, ...(e.data ? { data: e.data } : {}), at, server };
 }
 
 // ----------------------------------------------------------- delivery
@@ -195,7 +208,7 @@ export class Notifier {
       if (!c.enabled) continue;
       const enqueue = () => { this.queue = this.queue.then(() => this.send(c, e).then(() => undefined, () => undefined)); };
       if (e.clears?.length) {
-        const ended = e.clears.filter((t) => this.openAlarms.delete(`${c.id}|${t}`));
+        const ended = e.clears.filter((t) => this.openAlarms.delete(`${c.id}|${t}|${e.pairKey ?? ''}`));
         if (ended.length) { this.lastSent.set(`${c.id}|${e.dedupeKey ?? e.type}`, now); enqueue(); continue; }
       }
       if (!c.events.includes(e.type)) continue;
@@ -203,7 +216,7 @@ export class Notifier {
       const last = this.lastSent.get(key);
       if (last !== undefined && now - last < cooldown) continue;
       this.lastSent.set(key, now);
-      if (PAIRED_ALARMS.has(e.type)) this.openAlarms.add(`${c.id}|${e.type}`);
+      if (PAIRED_ALARMS.has(e.type)) this.openAlarms.add(`${c.id}|${e.type}|${e.pairKey ?? ''}`);
       enqueue();
     }
   }

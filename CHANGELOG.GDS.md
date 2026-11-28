@@ -10,23 +10,49 @@ Each entry lists the merge commit and the PR number. Brief section references
 
 ---
 
-## v6.35.0 — 2026-11-28 — SLA credits: Autotask outage log + monthly credit claim to Kaseya
+## v6.35.0 — 2026-11-28 — SLA credits: Kaseya platform downtime (status page + our own API checks) + monthly claims to copy
 
-- **Outage log** (MIGRATION 0027 `autotask_outage`): every time the tenant-wide outage breaker opens, a row from
-  detection to the first call that gets through (`confirmed_back`; a restart closes an open row at its last sighting,
-  `ended_reason 'restart'`), with failing modules, HTTP statuses (the breaker now records each failure's status),
-  network-error count and last error. Recorded every 20 s by `startSlaRuntime` (http transport + Postgres).
-- **Monthly claim** (`sla_claim`): on the 1st at 06:00 UTC, when turned on and last month's counted downtime reaches
-  the threshold, a plain-text credit request is drafted — month, account reference, total downtime, measured uptime
-  vs the agreement's figure, one UTC line per outage; no-HTTP-answer outages listed apart and not counted unless set.
-  Overlaps merged, clipped to the month. Notification `sla.claim_ready`.
-- **Console → SLA credits** (admins): review / edit / **Send to Kaseya** / dismiss drafts, build a draft for this or
-  last month, claim settings, and the sending mailbox. Send is guarded against double clicks (`sending` state) and
-  logged; a sent claim is never rebuilt.
-- **Microsoft 365 sending** (`src/sla/graph-mail.ts`): Graph app-only (client credentials) `sendMail` from the
-  configured mailbox, saved to Sent Items; the client secret encrypted with `MCP_SECRET_KEY`; errors name the fix
-  (secret expired, missing Mail.Send consent, mailbox not found). First PSArelay code that sends email.
-- Docs: website guide *SLA credits* (Entra app + application access policy steps), ADMIN.md.
+- **What to watch** (console → SLA credits): checkboxes for every platform and component on Kaseya's status page
+  (`status.kaseya.com` — Autotask zones, Datto RMM, IT Glue, BCDR, VSA, …), plus this server's own Autotask
+  measurement. `src/sla/status-page.ts` reads the public Statuspage JSON (components cached 1 h; open incidents every
+  2 min, recent incidents with resolutions every 30 min; `SLA_STATUS_PAGE_URL` overrides the address).
+- **Downtime log** (MIGRATION 0027):
+  - `kaseya_incident` — status-page incidents with their affected components; matched to a platform by its ticked
+    components. An incident gone from the open list without a published resolution ends when last seen open.
+  - `autotask_outage` — every time the tenant-wide outage breaker opens, from detection to the first call that gets
+    through (a restart closes an open row at its last sighting), with failing modules, HTTP statuses (the breaker now
+    records each failure's status), network-error count and last error.
+- **Counting:** major / critical incidents count; minor only by setting; advisories never. Measured outages count on
+  HTTP 5xx; no-answer ones only by setting. A **Count / Don't count** switch per period overrides the rule (Kaseya's
+  impact rating can be off either way). Overlaps merged (Kaseya's incident + our measurement count once), clipped
+  to the month.
+- **Monthly claims** (`sla_claim`, one per month and platform): on the 1st at 06:00 UTC, each watched platform whose
+  counted downtime reaches the threshold gets a plain-text draft — reference, total, measured uptime vs the
+  agreement's figure, one UTC line per period with Kaseya's incident link. Notification `sla.claim_ready`.
+- **API checks** (MIGRATION 0027 `api_check_outage`, `src/sla/api-checks.ts`): this server calls each API itself
+  every minute (every 15 s while failing), so blips Kaseya never posts are evidence too. Autotask: signed-in
+  `GET /ThresholdInformation` via `AutotaskHttpClient.healthProbe` (no cache / breaker / retries; ~1,440 calls a day;
+  skipped while the API login is paused or in a 429 cooldown; a 401 stops the check). Other platforms: unauthenticated
+  GET of the API address (see presets below); < 500 = up. A failure run → one row,
+  first failure → first success; 5xx counts, no answer only by setting.
+- **Submitting, the admin's choice** (Claim settings → *Submit claims by*): **Kaseya's portal** (default; Kaseya takes
+  claims there) — Copy / Copy text, *Open Kaseya portal* when its address is set, then *Mark as submitted* with the
+  portal's case number (`sla_claim.sent_ref`); or **email from Microsoft 365** (`src/sla/graph-mail.ts`: Graph app-only
+  `sendMail` from the configured mailbox, saved to Sent Items; secret encrypted with `MCP_SECRET_KEY`; *Send test*;
+  `sending` state against double sends, failure → back to draft; errors name the fix).
+- **Alerts** (4 notification types): `sla.incident` (Kaseya posted a new incident on a watched component, or its impact
+  rose) + `sla.incident_resolved`; `sla.check_down` (an API check failed twice in a row) + `sla.check_back`. The notifier
+  now pairs an all-clear with its own alarm by `pairKey`, so several incidents / checks can be open at once. Incidents
+  already resolved at the first read don't alert.
+- **1st-of-month review** (`sla.monthly_review`): every month at 06:00 UTC on the 1st, even for a clean month — per
+  watched platform last month's downtime, uptime and claim state, plus older drafts still to submit. Sent once
+  (remembered in 'sla.config' → `review`, so a restart doesn't resend).
+- **Alerts and webhooks panel** on the SLA page: tick each SLA event per notification channel (edits the channel's
+  event list, keeping its other events). JSON-webhook payloads now carry a `data` object (`NotifyEvent.data`) — incident
+  / check / review details for automation; chat channels are unchanged.
+- **Check presets** for Kaseya Quote Manager, myITprocess, ConnectBooster, IT Glue (US/EU/AU) and each Datto RMM
+  platform; platform names match the status page so checks and incidents share a claim.
+- Docs: website guide *SLA credits*, ADMIN.md.
 
 ## v6.34.1 — 2026-11-27 — Outage alerts say what failed, and always say when it's back
 

@@ -465,16 +465,46 @@ The same request again (same title, ignoring case and punctuation) counts anothe
 
 ### SLA credits (admins)
 
-Every tenant-wide Autotask outage (the outage breaker: 5+ network errors / 5xx in a minute across 3+ modules) is
-logged in `autotask_outage` (migration 0027) from detection until a call gets through. On the 1st at 06:00 UTC,
-when **Claim settings → Draft last month's claim** is on and the month's counted downtime reaches the threshold,
-a credit request to Kaseya is drafted (`sla_claim`) and the **SLA credit claim ready** notification fires. The page
-shows the drafts (edit subject / text, **Send to Kaseya**, **Dismiss**), this and last month's outages
-(**Build claim draft** at any time), the claim settings (To / Cc, threshold, the uptime in your agreement, account
-reference, whether no-answer outages count) and the Microsoft 365 mailbox it is sent from (Entra app with
-Mail.Send application permission + an application access policy limiting it to that mailbox; secret encrypted with
-`MCP_SECRET_KEY`; **Send test** mails the mailbox itself). Only HTTP 5xx outages count by default — no-answer ones
-may be this server's own connection. Sent claims are never rebuilt; every change and send is in the Activity log.
+Downtime on the Kaseya platforms you watch is logged (migration 0027), from three sources:
+
+- **Kaseya's status page** (`status.kaseya.com`, every Kaseya platform: Autotask zones, Datto RMM, IT Glue, BCDR,
+  VSA, …). Under **What to watch**, tick whole platforms or single components (your Autotask zone, your RMM platform,
+  your IT Glue region). Open incidents are read every 2 min, the recent list (with resolution times) every 30 min,
+  into `kaseya_incident`. An incident belongs to a platform when it names a ticked component.
+- **This server's own Autotask measurement** (checkbox, on by default): every tenant-wide outage breaker opening
+  (5+ network errors / 5xx in a minute across 3+ modules), from detection until a call gets through
+  (`autotask_outage`). Filed under *Autotask PSA*.
+- **API checks** (`src/sla/api-checks.ts`, panel **API checks**): this server calls each API itself every minute
+  (every 15 s while failing) — catches blips Kaseya never posts. Autotask: signed-in `GET /ThresholdInformation`
+  (~1,440 calls/day; never while the API login is paused; a 401 stops the check until the settings are saved again).
+  Other platforms: an unauthenticated GET of the API address (presets for Kaseya Quote Manager, myITprocess, ConnectBooster, IT Glue and each Datto RMM platform); any
+  answer below 500 (401 included) = up. A run of failures is one `api_check_outage` row, first failure → first success.
+
+Major and critical incidents count; minor (degraded) ones only when **Also count minor incidents** is on;
+advisories never. Measured outages count when Autotask answered HTTP 5xx (no-answer ones may be this server's own
+connection). Kaseya's impact rating is not always right — a long feature bug can be "Critical", an API outage
+"Minor" — so every period has a **Count / Don't count** switch (kept in the settings, logged). Overlaps are merged
+and clipped to the month.
+
+On the 1st at 06:00 UTC, when **Draft last month's claims** is on, each watched platform whose counted downtime
+reaches the threshold gets a draft (`sla_claim`, one per month and platform) and the **SLA credit claim ready**
+notification fires. **Claim settings → Submit claims by** picks how it reaches Kaseya: **Kaseya's portal** (default —
+**Copy** / **Copy text**, an **Open Kaseya portal** button when the portal address is set, then **Mark as submitted**
+with the portal's case number, `sla_claim.sent_ref`) or **email from Microsoft 365** (**Send by email** from a mailbox
+set up under *Send by email (Microsoft 365)*: Entra app with the Mail.Send application permission + an application
+access policy limiting it to that mailbox; secret encrypted with `MCP_SECRET_KEY`; **Send test** mails the mailbox
+itself; a `sending` state blocks a double send, a failure goes back to draft). A submitted claim is never rebuilt.
+
+**Alerts** (Notifications): *Kaseya posted an incident on a platform you watch* (new incident on a ticked component,
+or its impact rose) with *That Kaseya incident is resolved*; *An SLA API check is failing* (2 failed checks in a row)
+with *That API check works again*. Each all-clear is paired with its own incident / check run (`pairKey`) and goes
+where the alert went. Incidents already resolved when first read don't alert. **SLA review on the 1st**
+(`sla.monthly_review`, 06:00 UTC, once a month — remembered in `admin_setting` 'sla.config' → `review`): per watched
+platform last month's downtime, uptime and claim state, plus older drafts still to submit — sent even for a clean
+month. The page's **Alerts and webhooks** panel ticks these events per notification channel (it edits the channels'
+event lists, other events kept). JSON-webhook channels also get a `data` object with the details. **Build claim draft**
+works for this or last month at any time. Every change is in the Activity log. `SLA_STATUS_PAGE_URL` overrides the
+status page address (default `https://status.kaseya.com`).
 Full setup: website guide *SLA credits*.
 
 ### Notifications (Discord, Teams, Slack, any webhook)
@@ -491,7 +521,12 @@ trips. Each channel picks its own events:
 | Mirror sync error on an entity; mirror consistency check needs attention | warning |
 | A write **failed after writing** (half-applied: n8n / Hermes change) | critical |
 | A burst of tool errors (5+ in 5 minutes) | warning |
-| A monthly SLA credit claim to Kaseya is drafted and waits for review | info |
+| Monthly SLA credit claims to Kaseya are drafted, ready to submit | info |
+| SLA review on the 1st: last month per watched platform, and claims still to submit | info |
+| Kaseya posted an incident on a platform you watch (SLA credits) | warning |
+| That Kaseya incident is resolved (always sent where the incident went) | info |
+| An SLA API check is failing (a Kaseya platform API is down) | warning |
+| That API check works again (always sent where its failure went) | info |
 
 **How often you hear about it**
 - The server checks every 20 seconds.

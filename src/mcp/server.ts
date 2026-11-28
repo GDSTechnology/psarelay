@@ -258,7 +258,7 @@ export class PsarelayServer {
         // Vendor monitor (stale imports, renewals, contracts ending, sync drift) — daily at MCP_VENDOR_MONITOR_HOUR_UTC; off when unset.
         if (isPgEnabled()) startVendorMonitor(this.autotaskService, () => getPool(this.logger), this.logger);
         // SLA credits: log every Autotask outage; draft last month's credit claim to Kaseya on the 1st (sent from the console).
-        if (isPgEnabled()) startSlaRuntime({ tenant, getPool: () => getPool(this.logger), logger: this.logger });
+        if (isPgEnabled()) startSlaRuntime({ tenant, getPool: () => getPool(this.logger), logger: this.logger, probeAutotask: () => this.autotaskService.healthProbe() });
         // Bulk jobs (placeholder cleanup): pushes approved, running jobs at their pace.
         if (isPgEnabled()) startBulkWorker(this.autotaskService, () => getPool(this.logger), this.logger, tenant);
         // Orders: follow each one to its invoice and payment (reads only).

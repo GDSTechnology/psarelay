@@ -259,6 +259,11 @@ export class AutotaskService {
     return this.http!;
   }
 
+  /** SLA API check: one signed-in call straight to Autotask (see AutotaskHttpClient.healthProbe). */
+  async healthProbe(): Promise<{ outcome: 'up' | 'down' | 'skipped' | 'auth'; status?: number; ms: number; error?: string }> {
+    return (await this.ensureClient()).healthProbe();
+  }
+
   private async ensureInitialized(): Promise<void> {
     if (this.initializationPromise) {
       await this.initializationPromise;

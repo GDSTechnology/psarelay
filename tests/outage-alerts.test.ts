@@ -75,6 +75,18 @@ test('the all-clear reaches every channel that heard the STOP — even one that 
   expect(sent).toEqual([]);
 });
 
+test('paired by key: two incidents open at once — each resolution ends only its own incident', async () => {
+  const sent: string[] = [];
+  const fetch = jest.fn(async (_url: string, init: { body: string }) => { sent.push(JSON.parse(init.body).embeds?.[0]?.title ?? ''); return { ok: true, status: 204, headers: { get: () => null }, text: async () => '' }; });
+  const n = new Notifier({ fetch: fetch as never });
+  n.setChannels([{ id: 'c', name: 'c', kind: 'discord', url: 'https://discord.com/api/webhooks/c/x', events: ['sla.incident'], enabled: true }]);
+  const inc = (k: string) => ({ type: 'sla.incident' as const, severity: 'warning' as const, title: `open ${k}`, detail: 'x', dedupeKey: `sla.incident:${k}`, pairKey: k });
+  const res = (k: string) => ({ type: 'sla.incident_resolved' as const, severity: 'info' as const, title: `resolved ${k}`, detail: 'y', clears: ['sla.incident' as const], pairKey: k });
+  n.emit(inc('a')); n.emit(inc('b')); n.emit(res('a')); n.emit(res('a')); n.emit(res('b')); n.emit(res('zzz'));
+  await n.flush();
+  expect(sent.map((t) => t.replace(/^.*?(open|resolved)/, '$1'))).toEqual(['open a', 'open b', 'resolved a', 'resolved b']);
+});
+
 test('spoken durations', () => {
   expect(spokenDuration(40_000)).toBe('40 s');
   expect(spokenDuration(72_000)).toBe('1 min 12 s');

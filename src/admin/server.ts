@@ -60,9 +60,11 @@ import { M365Store, notAPerson, resourceName, validTenantId } from '../security/
 import { clearM365Cache, m365Status } from '../security/m365-auth.js';
 import { COPILOT_TOKEN_STORE_CLIENT_ID } from '../security/entra.js';
 import { CHANNEL_KINDS, ChannelInputError, NOTIFY_SETTING_KEY, channelFromInput, channelLogDetails, channelView, parseStoredChannels } from './notifications.js';
-import { SLA_SETTING_KEY, SlaInputError, SlaStore } from '../sla/store.js';
-import { monthStart, previousMonth, settingsFromInput } from '../sla/claim.js';
+import { notifyIncidentChanges, pollStatusPage, SLA_SETTING_KEY, SlaInputError, SlaStore } from '../sla/store.js';
 import { sendGraphMail } from '../sla/graph-mail.js';
+import { monthStart, previousMonth, selectionFromInput, settingsFromInput, watchedPlatforms } from '../sla/claim.js';
+import { fetchPlatforms as fetchStatusPlatforms, statusPageUrl } from '../sla/status-page.js';
+import { API_CHECK_PRESETS, apiChecksFromInput, checkStatuses } from '../sla/api-checks.js';
 
 export interface AdminConsoleOptions {
   logger: Logger;
@@ -623,46 +625,32 @@ export function adminHandler(deps: AdminDeps) {
       return send(res, 202, { ok: true, message: 'Sync started. Refresh the status in a minute to see the result.' });
     }
 
-    // ── SLA credits (Autotask outage log → monthly credit claim to Kaseya, sent from Microsoft 365) ──
+    // ── SLA credits (Kaseya platform downtime → monthly credit claims, copied into an email by an admin) ──
     if (path.startsWith('/api/sla')) {
       requireUser(ctx, 'admin');
       if (!deps.pool) throw new HttpError(503, 'SLA credits need Postgres.', 'no_pg');
       const tenant = (opts.apiUsername ?? '').toLowerCase();
       if (!tenant) throw new HttpError(503, 'No Autotask API user is configured.', 'no_tenant');
-      const sla = new SlaStore(deps.pool, tenant);
+      const pool = deps.pool;
+      const sla = new SlaStore(pool, tenant);
       const wrap = async <T>(f: () => Promise<T>): Promise<T> => {
         try { return await f(); } catch (e) {
           if (e instanceof SlaInputError) throw new HttpError(400, e.message, 'invalid');
-          if (/autotask_outage|sla_claim/.test(String(e))) throw new HttpError(503, 'Run the database migrations (0027) first.', 'migration');
+          if (/autotask_outage|kaseya_incident|sla_claim/.test(String(e))) throw new HttpError(503, 'Run the database migrations (0027) first.', 'migration');
           throw e;
         }
       };
-      const claimMatch = /^\/api\/sla\/claims\/(\d+)(\/send|\/dismiss)?$/.exec(path);
-      if (path === '/api/sla' && method === 'GET') {
-        return wrap(async () => {
-          const { settings, mail } = await sla.load();
-          const now = new Date();
-          const thisMonth = monthStart(now);
-          const lastMonth = previousMonth(thisMonth);
-          const [current, last, claims] = [await sla.draftFor(thisMonth), await sla.draftFor(lastMonth), await sla.claims()];
-          return send(res, 200, { settings, mail: SlaStore.mailView(mail), months: [current, last], claims });
-        });
-      }
-      if (path === '/api/sla/settings' && method === 'PUT') {
-        return wrap(async () => {
-          const b = await readJson(req, 16 * 1024) as Record<string, unknown>;
-          let s;
-          try { s = settingsFromInput(b, (await sla.load()).settings); } catch (e) { throw new HttpError(400, (e as Error).message, 'invalid'); }
-          await sla.saveSettings(s, ctx.user!.username);
-          void log(ctx, 'sla.settings_changed', { enabled: s.enabled, to: s.to, cc: s.cc, thresholdMinutes: s.thresholdMinutes });
-          return send(res, 200, { ok: true });
-        });
-      }
+      const platformList = async () => {
+        try { return await fetchStatusPlatforms(); } catch (e) {
+          throw new HttpError(502, `Couldn't read Kaseya's status page (${statusPageUrl()}): ${(e as Error).message}`, 'status_page');
+        }
+      };
+      const claimMatch = /^\/api\/sla\/claims\/(\d+)(\/sent|\/send|\/dismiss)?$/.exec(path);
       if (path === '/api/sla/mail' && (method === 'PUT' || method === 'DELETE')) {
         return wrap(async () => {
           const b = method === 'DELETE' ? null : await readJson(req, 16 * 1024) as Record<string, unknown>;
           await sla.saveMail(b, ctx.user!.username);
-          const v = SlaStore.mailView((await sla.load()).mail);
+          const v = await sla.mail();
           void log(ctx, method === 'DELETE' ? 'sla.mail_removed' : 'sla.mail_changed', v ? { tenantId: v.tenantId, clientId: v.clientId, sender: v.sender } : {});
           return send(res, 200, { ok: true, mail: v });
         });
@@ -671,7 +659,7 @@ export function adminHandler(deps: AdminDeps) {
         return wrap(async () => {
           const cfg = await sla.mailConfig();
           try {
-            await sendGraphMail(cfg, { to: [cfg.sender], subject: 'PSArelay test — SLA credit mail', text: `Sent from the PSArelay console by ${ctx.user!.username}. If this arrived, SLA credit claims can be sent from ${cfg.sender}.` });
+            await sendGraphMail(cfg, { to: [cfg.sender], subject: 'PSArelay test — SLA credit mail', text: `Sent from the PSArelay console by ${ctx.user!.username}. If this arrived, SLA credit claims can be emailed from ${cfg.sender}.` });
           } catch (e) {
             void log(ctx, 'sla.mail_tested', { ok: false, error: (e as Error).message.slice(0, 300) });
             return send(res, 200, { ok: false, message: (e as Error).message });
@@ -680,16 +668,81 @@ export function adminHandler(deps: AdminDeps) {
           return send(res, 200, { ok: true, message: `Test sent to ${cfg.sender} (to itself). Check that mailbox's inbox.` });
         });
       }
+      if (path === '/api/sla' && method === 'GET') {
+        return wrap(async () => {
+          const settings = await sla.load();
+          const thisMonth = monthStart(new Date());
+          const lastMonth = previousMonth(thisMonth);
+          const months = [];
+          for (const m of [thisMonth, lastMonth]) months.push({ month: m.toISOString().slice(0, 10), platforms: await sla.draftsFor(m) });
+          return send(res, 200, { settings, mail: await sla.mail(), statusPage: statusPageUrl(), months, claims: await sla.claims(), checks: checkStatuses(), checkPresets: API_CHECK_PRESETS });
+        });
+      }
+      if (path === '/api/sla/platforms' && method === 'GET') {
+        return send(res, 200, { statusPage: statusPageUrl(), platforms: await platformList() });
+      }
+      if (path === '/api/sla/settings' && method === 'PUT') {
+        return wrap(async () => {
+          const b = await readJson(req, 64 * 1024) as Record<string, unknown>;
+          const prev = await sla.load();
+          let s;
+          try {
+            s = settingsFromInput(b, prev);
+            if (b.monitor && typeof b.monitor === 'object') {
+              const m = b.monitor as Record<string, unknown>;
+              const ticked = (Array.isArray(m.platforms) ? m.platforms.length : 0) + (Array.isArray(m.components) ? m.components.length : 0);
+              s.monitor = selectionFromInput(m, ticked ? await platformList() : [], prev.monitor);
+            }
+            if (b.apiChecks && typeof b.apiChecks === 'object') s.apiChecks = apiChecksFromInput(b.apiChecks as Record<string, unknown>, prev.apiChecks);
+          } catch (e) { if (e instanceof HttpError) throw e; throw new HttpError(400, (e as Error).message, 'invalid'); }
+          await sla.saveSettings(s, ctx.user!.username);
+          // Pick up recent incidents for newly ticked platforms right away (the background poll does the rest).
+          if (s.monitor.platforms.length + s.monitor.components.length > 0) {
+            await pollStatusPage(pool, 'recent').then((p) => notifyIncidentChanges(p.changes, s), () => undefined);
+          }
+          void log(ctx, 'sla.settings_changed', {
+            enabled: s.enabled, delivery: s.delivery, thresholdMinutes: s.thresholdMinutes, measuredAutotask: s.monitor.measuredAutotask,
+            platforms: watchedPlatforms(s.monitor, s.apiChecks), apiChecks: { autotask: s.apiChecks.autotask, http: s.apiChecks.http.map((c) => c.url) },
+          });
+          return send(res, 200, { ok: true });
+        });
+      }
+      if (path === '/api/sla/refresh' && method === 'POST') {
+        return wrap(async () => {
+          let n: number;
+          try {
+            const settings = await sla.load();
+            const recent = await pollStatusPage(pool, 'recent');
+            const open = await pollStatusPage(pool, 'unresolved');
+            notifyIncidentChanges([...recent.changes, ...open.changes], settings);
+            n = recent.count + open.count;
+          } catch (e) {
+            throw new HttpError(502, `Couldn't read Kaseya's status page: ${(e as Error).message}`, 'status_page');
+          }
+          return send(res, 200, { ok: true, message: `Read ${n} incident(s) from ${statusPageUrl()}.` });
+        });
+      }
+      if (path === '/api/sla/override' && method === 'POST') {
+        return wrap(async () => {
+          const b = await readJson(req, 4 * 1024) as { key?: unknown; counted?: unknown };
+          const counted = b.counted === true ? true : b.counted === false ? false : null;
+          await sla.setOverride(String(b.key ?? ''), counted, ctx.user!.username);
+          void log(ctx, 'sla.period_override', { key: String(b.key), counted });
+          return send(res, 200, { ok: true, message: counted === null ? 'Back to the rules.' : counted ? 'Counted.' : 'Left out.' });
+        });
+      }
       if (path === '/api/sla/claims/build' && method === 'POST') {
         return wrap(async () => {
-          const b = await readJson(req, 4 * 1024) as { month?: string };
+          const b = await readJson(req, 4 * 1024) as { month?: string; platform?: string };
           let month: Date;
           try { month = monthStart(String(b.month ?? '')); } catch { throw new HttpError(400, 'month must be YYYY-MM.', 'invalid'); }
           if (month.getTime() > monthStart(new Date()).getTime()) throw new HttpError(400, 'That month hasn\'t started.', 'invalid');
-          const draft = await sla.draftFor(month);
+          const platform = String(b.platform ?? '');
+          const [draft] = await sla.draftsFor(month, Date.now(), platform);
+          if (!draft) throw new HttpError(400, `${platform || 'That platform'} isn't being watched.`, 'invalid');
           const row = await sla.saveDraft(draft, { force: true });
-          if (!row) throw new HttpError(409, `The ${draft.monthLabel} claim was already sent — it is kept as sent.`, 'sent');
-          void log(ctx, 'sla.claim_built', { month: draft.month, downtimeSeconds: draft.downtimeSeconds, incidents: draft.countedIncidents });
+          if (!row) throw new HttpError(409, `The ${draft.platform} claim for ${draft.monthLabel} was already sent — it is kept as sent.`, 'sent');
+          void log(ctx, 'sla.claim_built', { month: draft.month, platform: draft.platform, downtimeSeconds: draft.downtimeSeconds, incidents: draft.countedIncidents });
           return send(res, 200, { ok: true, claim: row, qualifies: draft.qualifies });
         });
       }
@@ -698,18 +751,20 @@ export function adminHandler(deps: AdminDeps) {
         return wrap(async () => {
           if (!claimMatch[2] && method === 'PUT') {
             const b = await readJson(req, 64 * 1024) as Record<string, unknown>;
-            let to: string[] | undefined, cc: string[] | undefined;
-            if ('to' in b || 'cc' in b) {
-              try { const s = settingsFromInput({ to: b.to ?? [], cc: b.cc ?? [] }, (await sla.load()).settings); to = 'to' in b ? s.to : undefined; cc = 'cc' in b ? s.cc : undefined; } catch (e) { throw new HttpError(400, (e as Error).message, 'invalid'); }
-            }
-            const row = await sla.editDraft(id, { subject: b.subject, bodyText: b.bodyText, ...(to ? { to } : {}), ...(cc ? { cc } : {}) });
-            void log(ctx, 'sla.claim_edited', { id, month: row.month });
+            const row = await sla.editDraft(id, { subject: b.subject, bodyText: b.bodyText });
+            void log(ctx, 'sla.claim_edited', { id, month: row.month, platform: row.platform });
             return send(res, 200, { ok: true, claim: row });
           }
           if (claimMatch[2] === '/dismiss' && method === 'POST') {
             await sla.dismiss(id, ctx.user!.username);
             void log(ctx, 'sla.claim_dismissed', { id });
             return send(res, 200, { ok: true });
+          }
+          if (claimMatch[2] === '/sent' && method === 'POST') {
+            const b = await readJson(req, 4 * 1024) as { ref?: unknown };
+            const row = await sla.markSent(id, ctx.user!.username, b.ref == null ? null : String(b.ref));
+            void log(ctx, 'sla.claim_marked_sent', { id, month: row.month, platform: row.platform, ref: row.sentRef });
+            return send(res, 200, { ok: true, message: row.sentRef ? `Marked as sent (case ${row.sentRef}).` : 'Marked as sent.', claim: row });
           }
           if (claimMatch[2] === '/send' && method === 'POST') {
             let row;
@@ -718,7 +773,7 @@ export function adminHandler(deps: AdminDeps) {
               void log(ctx, 'sla.claim_send_failed', { id, error: (e as Error).message.slice(0, 300) });
               return send(res, 200, { ok: false, message: (e as Error).message });
             }
-            void log(ctx, 'sla.claim_sent', { id, month: row.month, to: row.to, cc: row.cc, from: row.sentFrom });
+            void log(ctx, 'sla.claim_sent', { id, month: row.month, platform: row.platform, to: row.to, cc: row.cc, from: row.sentFrom });
             return send(res, 200, { ok: true, message: `Sent to ${row.to.join(', ')} from ${row.sentFrom}.`, claim: row });
           }
           throw new HttpError(404, 'Not found.');

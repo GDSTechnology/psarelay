@@ -1,9 +1,20 @@
-// SLA credit claims (console → SLA credits): turn a month of logged Autotask outages into a credit request for
-// Kaseya. Pure — the outage rows, the settings and the month come in; the draft (numbers + plain-text email) goes out.
+// SLA credit claims (console → SLA credits): turn a month of downtime on one Kaseya platform into a credit request,
+// drafted for an admin to copy into an email. Pure — the periods, the settings and the month come in; the draft
+// (numbers + plain-text email) goes out.
 //
-// What counts: an outage where Autotask answered with HTTP 5xx is Autotask's side. One with only network errors /
-// timeouts (no HTTP answer) could be this server's own connection, so it is listed apart and not counted unless
-// the setting says so. Overlapping outages are merged; each is clipped to the month. Times are UTC.
+// Two sources of periods:
+//  - Kaseya's own status page (status.kaseya.com) — incidents on the components an admin ticked. Major / critical
+//    impact counts; minor ("degraded") only when the setting says so; "none" (advisories) never.
+//  - PSArelay's own measurement of the Autotask API (the outage breaker). An outage where Autotask answered with
+//    HTTP 5xx is Autotask's side; one with only network errors / timeouts could be this server's own connection,
+//    so it is listed apart unless the setting says so.
+// Overlapping periods are merged; each is clipped to the month. Times are UTC.
+
+import type { StatusIncident } from './status-page.js';
+import { DEFAULT_API_CHECKS, type ApiCheckSettings } from './api-checks.js';
+
+/** The platform name PSArelay's own Autotask measurement is filed under (= the status page's group name). */
+export const AUTOTASK_PLATFORM = 'Autotask PSA';
 
 export interface OutageRow {
   id: number;
@@ -19,29 +30,73 @@ export interface OutageRow {
   lastError: string | null;
 }
 
-export interface SlaSettings {
-  /** Build a draft on the 1st for the month before. */
-  enabled: boolean;
-  to: string[];
-  cc: string[];
-  /** Draft a claim only when the month's counted downtime reaches this many minutes. */
-  thresholdMinutes: number;
-  /** Account / agreement reference lines put in the email (e.g. company name, account number, contract). */
-  reference: string;
-  /** The uptime the contract commits to (e.g. 99.9), quoted in the email; null = not quoted. */
-  committedUptimePct: number | null;
-  /** Count outages with no HTTP answer too (they may be this server's own connection). */
-  includeNetworkOnly: boolean;
+/** A status-page incident as logged (kaseya_incident), with the end PSArelay could establish. */
+export interface IncidentRow extends StatusIncident { open: boolean; lastSeenOpenAt: string | null }
+
+/** What to watch: whole platforms (every component, new ones included) and single components of others. */
+export interface MonitorSelection {
+  /** PSArelay's own measurement of the Autotask API (filed under "Autotask PSA"). */
+  measuredAutotask: boolean;
+  platforms: Array<{ id: string; name: string }>;
+  components: Array<{ id: string; name: string; platformId: string; platformName: string }>;
 }
 
-export const DEFAULT_SLA_SETTINGS: SlaSettings = { enabled: false, to: [], cc: [], thresholdMinutes: 5, reference: '', committedUptimePct: null, includeNetworkOnly: false };
+export interface SlaSettings {
+  /** Draft claims on the 1st for the month before. */
+  enabled: boolean;
+  /**
+   * How a claim reaches Kaseya: 'portal' — copied into Kaseya's support portal by an admin, then marked sent with the
+   * portal's case number; 'email' — sent from the configured Microsoft 365 mailbox (to `to` / `cc`).
+   */
+  delivery: 'portal' | 'email';
+  /** The portal page where claims are submitted (an "Open portal" button); optional. */
+  portalUrl: string;
+  /** Where emailed claims go (also shown with the draft and used by "Open in email app"). */
+  to: string[];
+  cc: string[];
+  /** Draft a platform's claim only when its counted downtime reaches this many minutes. */
+  thresholdMinutes: number;
+  /** Account / agreement reference lines put in the email (e.g. company name, account number). */
+  reference: string;
+  /** The uptime the agreement commits to (e.g. 99.9), quoted in the email; null = not quoted. */
+  committedUptimePct: number | null;
+  /** Count measured Autotask outages with no HTTP answer too (they may be this server's own connection). */
+  includeNetworkOnly: boolean;
+  /** Count status-page incidents of minor impact (degraded performance) too. */
+  countMinor: boolean;
+  monitor: MonitorSelection;
+  /** PSArelay's own steady API checks (src/sla/api-checks.ts). */
+  apiChecks: ApiCheckSettings;
+  /** Per-period decisions by an admin (period key → counted or not), overriding the rules above. */
+  overrides: Record<string, boolean>;
+}
 
-export interface ClaimIncident { id: number; start: string; end: string; seconds: number; statuses: number[]; endpoints: string[]; counted: boolean; note: string | null }
+export const DEFAULT_MONITOR: MonitorSelection = { measuredAutotask: true, platforms: [], components: [] };
+export const DEFAULT_SLA_SETTINGS: SlaSettings = {
+  enabled: false, delivery: 'portal', portalUrl: '', to: [], cc: [], thresholdMinutes: 5, reference: '', committedUptimePct: null, includeNetworkOnly: false, countMinor: false, monitor: DEFAULT_MONITOR, apiChecks: DEFAULT_API_CHECKS, overrides: {},
+};
+
+/** One period on the claim. */
+export interface ClaimPeriod {
+  key: string;
+  source: 'status_page' | 'measured' | 'api_check';
+  start: string;
+  end: string;
+  seconds: number;
+  counted: boolean;
+  /** An admin set `counted` by hand (shown in the console, not in the email). */
+  overridden: boolean;
+  title: string;
+  detail: string;
+  link: string | null;
+  note: string | null;
+}
 
 export interface ClaimDraft {
+  platform: string;
   month: string; // YYYY-MM-01
   monthLabel: string; // "November 2026"
-  incidents: ClaimIncident[];
+  incidents: ClaimPeriod[];
   countedIncidents: number;
   downtimeSeconds: number;
   uptimePct: number;
@@ -75,29 +130,114 @@ export function duration(seconds: number): string {
 }
 
 const utc = (ms: number) => new Date(ms).toISOString().replace('T', ' ').slice(0, 19);
+const IMPACT: Record<string, string> = { critical: 'Critical', major: 'Major outage', minor: 'Minor / degraded', none: 'Advisory' };
 
-/** Build the month's claim from its outage rows. `now` caps a still-open outage. */
-export function buildClaim(rows: OutageRow[], month: string | Date, s: SlaSettings, now = Date.now()): ClaimDraft {
-  const from = monthStart(month);
-  const to = nextMonth(from);
-  const lo = from.getTime(), hi = Math.min(to.getTime(), Math.max(lo, now));
-  const incidents: ClaimIncident[] = [];
-  const spans: Array<[number, number]> = [];
-  for (const r of [...rows].sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt))) {
-    const start = Math.max(lo, Date.parse(r.startedAt));
-    const endRaw = r.endedAt ? Date.parse(r.endedAt) : Math.max(Date.parse(r.lastSeenAt), Math.min(now, hi));
-    const end = Math.min(hi, endRaw);
-    if (!(end > start)) continue;
+// ── platform matching ──
+
+/** The watched platforms touched by an incident, with the components that matched (by platform name). */
+export function matchIncident(i: StatusIncident, m: MonitorSelection): Map<string, string[]> {
+  const whole = new Map(m.platforms.map((p) => [p.id, p.name]));
+  const single = new Map(m.components.map((c) => [c.id, c]));
+  const out = new Map<string, string[]>();
+  for (const c of i.components) {
+    const pid = c.groupId ?? c.id;
+    const name = whole.get(pid) ?? single.get(c.id)?.platformName;
+    if (!name) continue;
+    out.set(name, [...(out.get(name) ?? []), c.name]);
+  }
+  return out;
+}
+
+/** Every platform name being watched, in a stable order. */
+export function watchedPlatforms(m: MonitorSelection, checks: ApiCheckSettings = DEFAULT_API_CHECKS): string[] {
+  const names = [...(m.measuredAutotask || checks.autotask ? [AUTOTASK_PLATFORM] : []), ...checks.http.map((c) => c.platform), ...m.platforms.map((p) => p.name), ...m.components.map((c) => c.platformName)];
+  return [...new Set(names)];
+}
+
+// ── periods ──
+
+/** Apply an admin's per-period decision (if any) to the rule's answer. */
+function decide(key: string, byRule: boolean, s: SlaSettings, note: string | null): { counted: boolean; overridden: boolean; note: string | null } {
+  const o = s.overrides?.[key];
+  return o === undefined || o === byRule ? { counted: byRule, overridden: false, note } : { counted: o, overridden: true, note };
+}
+
+export function periodsFromOutages(rows: OutageRow[], s: SlaSettings, now: number): Array<Omit<ClaimPeriod, 'seconds'> & { startMs: number; endMs: number }> {
+  return rows.map((r) => {
     const autotaskSide = r.httpStatuses.length > 0;
-    const counted = autotaskSide || s.includeNetworkOnly;
     const notes = [
       !autotaskSide ? 'no HTTP answer — could be our connection' : null,
       !r.endedAt ? 'still open' : r.endedReason === 'restart' ? 'end = last seen before a restart' : null,
     ].filter(Boolean);
-    incidents.push({ id: r.id, start: new Date(start).toISOString(), end: new Date(end).toISOString(), seconds: Math.round((end - start) / 1000), statuses: r.httpStatuses, endpoints: r.endpoints, counted, note: notes.length ? notes.join('; ') : null });
-    if (counted) spans.push([start, end]);
+    const endMs = r.endedAt ? Date.parse(r.endedAt) : Math.max(Date.parse(r.lastSeenAt), now);
+    return {
+      key: `m${r.id}`, source: 'measured' as const, startMs: Date.parse(r.startedAt), endMs, start: r.startedAt, end: new Date(endMs).toISOString(),
+      ...decide(`m${r.id}`, autotaskSide || s.includeNetworkOnly, s, notes.length ? notes.join('; ') : null),
+      title: 'Autotask API failures measured by our integration',
+      detail: `${r.httpStatuses.length ? r.httpStatuses.map((x) => `HTTP ${x}`).join('/') : 'no HTTP answer'} · ${r.endpoints.slice(0, 6).join(', ')}`,
+      link: null,
+    };
+  });
+}
+
+/** A failed run of one of PSArelay's API checks (api_check_outage). */
+export interface ApiCheckOutageRow {
+  id: number; checkId: string; platform: string; checkName: string; startedAt: string; lastSeenAt: string; endedAt: string | null;
+  endedReason: string | null; failures: number; httpStatuses: number[]; networkErrors: number; lastError: string | null;
+}
+
+export function periodsFromApiChecks(rows: ApiCheckOutageRow[], platform: string, s: SlaSettings, now: number): Array<Omit<ClaimPeriod, 'seconds'> & { startMs: number; endMs: number }> {
+  return rows.filter((r) => r.platform === platform).map((r) => {
+    const answered = r.httpStatuses.length > 0;
+    const notes = [
+      !answered ? 'no HTTP answer — could be our connection' : null,
+      !r.endedAt ? 'still failing' : r.endedReason === 'restart' ? 'end = last failure seen before a restart' : r.endedReason === 'removed' ? 'end = last failure seen before the check was removed' : null,
+    ].filter(Boolean);
+    // A run of failures lasts at least until its last failed check.
+    const endMs = r.endedAt ? Date.parse(r.endedAt) : Math.max(Date.parse(r.lastSeenAt), now);
+    return {
+      key: `a${r.id}`, source: 'api_check' as const, startMs: Date.parse(r.startedAt), endMs, start: r.startedAt, end: new Date(endMs).toISOString(),
+      ...decide(`a${r.id}`, answered || s.includeNetworkOnly, s, notes.length ? notes.join('; ') : null),
+      title: `Our API check failed: ${r.checkName}`,
+      detail: `${r.failures} failed check${r.failures === 1 ? '' : 's'} · ${answered ? r.httpStatuses.map((x) => `HTTP ${x}`).join('/') : 'no HTTP answer'}${r.lastError && !/^HTTP \d+$/.test(r.lastError) ? ` · ${r.lastError.slice(0, 120)}` : ''}`,
+      link: null,
+    };
+  });
+}
+
+export function periodsFromIncidents(rows: IncidentRow[], platform: string, s: SlaSettings, now: number): Array<Omit<ClaimPeriod, 'seconds'> & { startMs: number; endMs: number }> {
+  const out = [];
+  for (const i of rows) {
+    const comps = matchIncident(i, s.monitor).get(platform);
+    if (!comps) continue;
+    const endMs = i.resolvedAt ? Date.parse(i.resolvedAt) : i.open ? now : Date.parse(i.lastSeenOpenAt ?? i.startedAt);
+    const counted = i.impact === 'critical' || i.impact === 'major' || (i.impact === 'minor' && s.countMinor);
+    const note = i.resolvedAt ? null : i.open ? 'still open' : 'resolution time not published — end = last seen open';
+    out.push({
+      key: `k${i.id}`, source: 'status_page' as const, startMs: Date.parse(i.startedAt), endMs, start: i.startedAt, end: new Date(endMs).toISOString(), ...decide(`k${i.id}`, counted, s, note),
+      title: i.name, detail: `${IMPACT[i.impact] ?? i.impact} · ${[...new Set(comps)].slice(0, 8).join(', ')}`, link: i.shortlink,
+    });
   }
-  // Merge overlaps so two outages at once aren't counted twice.
+  return out;
+}
+
+/** Build one platform's claim for the month. `now` caps a still-open period. */
+export function buildClaim(platform: string, periods: Array<Omit<ClaimPeriod, 'seconds'> & { startMs: number; endMs: number }>, month: string | Date, s: SlaSettings, now = Date.now()): ClaimDraft {
+  const from = monthStart(month);
+  const to = nextMonth(from);
+  const lo = from.getTime(), hi = Math.min(to.getTime(), Math.max(lo, now));
+  const incidents: ClaimPeriod[] = [];
+  const spans: Array<[number, number]> = [];
+  for (const p of [...periods].sort((a, b) => a.startMs - b.startMs)) {
+    const start = Math.max(lo, p.startMs);
+    const end = Math.min(hi, p.endMs);
+    if (!(end > start)) continue;
+    const { startMs: _s, endMs: _e, ...rest } = p;
+    incidents.push({ ...rest, start: new Date(start).toISOString(), end: new Date(end).toISOString(), seconds: Math.round((end - start) / 1000) });
+    if (p.counted) spans.push([start, end]);
+  }
+  // Merge overlaps so two periods at once (e.g. Kaseya's incident and our own measurement) aren't counted twice.
+  spans.sort((a, b) => a[0] - b[0]);
   let downtimeMs = 0, curS = -1, curE = -1;
   for (const [a, b] of spans) {
     if (a > curE) { if (curE > curS) downtimeMs += curE - curS; curS = a; curE = b; } else curE = Math.max(curE, b);
@@ -107,38 +247,46 @@ export function buildClaim(rows: OutageRow[], month: string | Date, s: SlaSettin
   const monthSeconds = (to.getTime() - lo) / 1000;
   const uptimePct = Math.round((1 - downtimeSeconds / monthSeconds) * 1e6) / 1e4;
   const counted = incidents.filter((i) => i.counted);
-  const label = monthLabel(from);
-  const subject = `SLA credit request — Autotask PSA downtime, ${label}`;
-
-  const line = (i: ClaimIncident) => `  ${utc(Date.parse(i.start))} – ${utc(Date.parse(i.end)).slice(11)}  ${duration(i.seconds).padEnd(12)} ${i.statuses.length ? i.statuses.map((x) => `HTTP ${x}`).join('/') : 'no HTTP answer'}  ${i.endpoints.slice(0, 6).join(', ')}${i.note ? `  (${i.note})` : ''}`;
   const notCounted = incidents.filter((i) => !i.counted);
+  const label = monthLabel(from);
+  const subject = `SLA credit request — ${platform} downtime, ${label}`;
+
+  const line = (i: ClaimPeriod) => [
+    `  ${utc(Date.parse(i.start))} – ${utc(Date.parse(i.end)).slice(11)}  ${duration(i.seconds).padEnd(12)} ${i.source !== 'status_page' ? '[our measurement] ' : ''}${i.title}`,
+    `      ${i.detail}${i.link ? `  ${i.link}` : ''}${i.note ? `  (${i.note})` : ''}`,
+  ].join('\n');
+  const hasStatus = incidents.some((i) => i.source === 'status_page');
+  const hasMeasured = incidents.some((i) => i.source === 'measured');
+  const hasChecks = incidents.some((i) => i.source === 'api_check');
   const body = [
     'Hello Kaseya Support,',
     '',
-    `We are requesting a service credit under our Autotask PSA service level agreement for ${label}.`,
+    `We are requesting a service credit under our ${platform} service level agreement for ${label}.`,
     ...(s.reference.trim() ? ['', ...s.reference.trim().split(/\r?\n/)] : []),
     '',
-    `Our Autotask API integration recorded ${counted.length} period${counted.length === 1 ? '' : 's'} in ${label} when Autotask's REST API failed across several modules at once, totalling ${duration(downtimeSeconds)}. ` +
-      `That is a measured availability of ${uptimePct.toFixed(3)}% for the month${s.committedUptimePct != null ? `, against the ${s.committedUptimePct}% in our agreement` : ''}.`,
+    `${platform} was unavailable or impaired for ${duration(downtimeSeconds)} in ${label}, over ${counted.length} period${counted.length === 1 ? '' : 's'}. ` +
+      `That is an availability of ${uptimePct.toFixed(3)}% for the month${s.committedUptimePct != null ? `, against the ${s.committedUptimePct}% in our agreement` : ''}.`,
     '',
-    'Outages (UTC):',
+    'Periods (UTC):',
     ...(counted.length ? counted.map(line) : ['  none']),
-    ...(notCounted.length ? ['', 'Also seen, not counted above (no HTTP answer from Autotask, so possibly on our side):', ...notCounted.map(line)] : []),
+    ...(notCounted.length ? ['', 'Also seen, not counted above:', ...notCounted.map(line)] : []),
     '',
-    'Each period runs from when our integration detected the failures to when a call next succeeded.',
+    ...(hasStatus ? ['Incidents are as published on status.kaseya.com, from their start to their resolution.'] : []),
+    ...(hasMeasured ? ['Our measured periods run from when our Autotask API integration detected failures across several modules to when a call next succeeded.'] : []),
+    ...(hasChecks ? ['Our API check calls the service every minute (every 15 seconds while it fails); a period runs from the first failed check to the first successful one.'] : []),
     'Please confirm the credit and how it will be applied, or let us know what else you need from us.',
     '',
     'Thank you.',
   ].join('\n');
 
   return {
-    month: from.toISOString().slice(0, 10), monthLabel: label, incidents, countedIncidents: counted.length,
+    platform, month: from.toISOString().slice(0, 10), monthLabel: label, incidents, countedIncidents: counted.length,
     downtimeSeconds, uptimePct, qualifies: downtimeSeconds >= s.thresholdMinutes * 60 && downtimeSeconds > 0,
     subject, bodyText: body,
   };
 }
 
-/** Settings from console input (throws a plain message on a bad value). Unknown fields are ignored. */
+/** Settings from console input (throws a plain message on a bad value). Unknown fields are ignored; `monitor` is resolved by the caller. */
 export function settingsFromInput(b: Record<string, unknown>, prev: SlaSettings): SlaSettings {
   const list = (v: unknown, name: string): string[] => {
     if (v == null) return [];
@@ -153,15 +301,47 @@ export function settingsFromInput(b: Record<string, unknown>, prev: SlaSettings)
     if (!Number.isFinite(x) || x < min || x > max) throw new Error(`${name} must be between ${min} and ${max}`);
     return x;
   };
+  const bool = (k: keyof SlaSettings) => (k in b ? b[k] === true : prev[k]) as boolean;
+  const portalUrl = (v: unknown): string => {
+    const raw = String(v ?? '').trim();
+    if (!raw) return '';
+    let u: URL;
+    try { u = new URL(raw); } catch { throw new Error(`Portal: not a web address: ${raw}`); }
+    if (u.protocol !== 'https:') throw new Error('Portal: use an https address.');
+    return u.href;
+  };
+  const delivery = 'delivery' in b ? (b.delivery === 'email' ? 'email' : b.delivery === 'portal' ? 'portal' : (() => { throw new Error('Submit by: portal or email'); })()) : prev.delivery ?? 'portal';
   const out: SlaSettings = {
-    enabled: 'enabled' in b ? b.enabled === true : prev.enabled,
+    enabled: bool('enabled'),
+    delivery,
+    portalUrl: 'portalUrl' in b ? portalUrl(b.portalUrl) : prev.portalUrl ?? '',
     to: 'to' in b ? list(b.to, 'To') : prev.to,
     cc: 'cc' in b ? list(b.cc, 'Cc') : prev.cc,
     thresholdMinutes: 'thresholdMinutes' in b ? Math.round(n(b.thresholdMinutes, 'Threshold (minutes)', 0, 10_000)) : prev.thresholdMinutes,
     reference: 'reference' in b ? String(b.reference ?? '').slice(0, 1000) : prev.reference,
     committedUptimePct: 'committedUptimePct' in b ? (b.committedUptimePct == null || b.committedUptimePct === '' ? null : n(b.committedUptimePct, 'Committed uptime %', 90, 100)) : prev.committedUptimePct,
-    includeNetworkOnly: 'includeNetworkOnly' in b ? b.includeNetworkOnly === true : prev.includeNetworkOnly,
+    includeNetworkOnly: bool('includeNetworkOnly'),
+    countMinor: bool('countMinor'),
+    monitor: prev.monitor,
+    apiChecks: prev.apiChecks ?? DEFAULT_API_CHECKS,
+    overrides: prev.overrides ?? {},
   };
-  if (out.enabled && !out.to.length) throw new Error('Add Kaseya\'s address (To) before turning monthly claims on.');
+  if (out.delivery === 'email' && out.enabled && !out.to.length) throw new Error('Add the address claims are emailed to (To), or submit through the portal.');
   return out;
+}
+
+/**
+ * The monitor selection from the console's ticked ids, named from the status page's platform list.
+ * Ids the page no longer lists are dropped. A component whose whole platform is ticked is dropped too.
+ */
+export function selectionFromInput(b: { measuredAutotask?: unknown; platforms?: unknown; components?: unknown }, platforms: Array<{ id: string; name: string; components: Array<{ id: string; name: string }> }>, prev: MonitorSelection): MonitorSelection {
+  const ids = (v: unknown) => new Set((Array.isArray(v) ? v : []).map(String));
+  const pIds = ids(b.platforms), cIds = ids(b.components);
+  const sel: MonitorSelection = { measuredAutotask: 'measuredAutotask' in b ? b.measuredAutotask === true : prev.measuredAutotask, platforms: [], components: [] };
+  for (const p of platforms) {
+    if (pIds.has(p.id)) { sel.platforms.push({ id: p.id, name: p.name }); continue; }
+    for (const c of p.components) if (cIds.has(c.id)) sel.components.push({ id: c.id, name: c.name, platformId: p.id, platformName: p.name });
+  }
+  if (sel.platforms.length + sel.components.length > 500) throw new Error('Too many components ticked (at most 500).');
+  return sel;
 }
