@@ -141,8 +141,21 @@ export class ShadowStore {
   /** Mark rows deleted (Autotask no longer returns them). */
   async markDeleted(entity: string, ids: number[]): Promise<number> {
     if (!ids.length) return 0;
-    const r = await this.pool.query(`UPDATE shadow_record SET deleted_at = now() WHERE entity = $1 AND id = ANY($2::bigint[]) AND deleted_at IS NULL`, [entity, ids]);
+    const r = await this.pool.query<{ id: string; data: Record<string, unknown>; synced_at: Date }>(
+      `UPDATE shadow_record SET deleted_at = now() WHERE entity = $1 AND id = ANY($2::bigint[]) AND deleted_at IS NULL RETURNING id, data, synced_at`, [entity, ids]);
+    // The delete watch (src/audit/delete-watch.ts) confirms each one and records it, with this last copy.
+    if (this.onGone && r.rows.length) {
+      try { await this.onGone(entity, r.rows.map((x) => ({ id: Number(x.id), data: x.data, lastSeenAt: new Date(x.synced_at).toISOString() }))); } catch { /* never fails the sync */ }
+    }
     return r.rowCount ?? 0;
+  }
+
+  /** Rows the mirror just saw vanish from Autotask (set by the delete watch). */
+  onGone: ((entity: string, rows: Array<{ id: number; data: Record<string, unknown>; lastSeenAt: string }>) => Promise<unknown>) | null = null;
+
+  /** Bring rows back that were marked deleted by mistake (the delete watch found them in Autotask). */
+  async undelete(entity: string, ids: number[]): Promise<void> {
+    if (ids.length) await this.pool.query(`UPDATE shadow_record SET deleted_at = NULL WHERE entity = $1 AND id = ANY($2::bigint[])`, [entity, ids]);
   }
 
   /** Every live id for an entity (reconcile compares this with Autotask's id list). */

@@ -23,6 +23,7 @@ import { Logger } from '../utils/logger.js';
 import { getPool } from './pool.js';
 import { loadPgFlags } from './config.js';
 import { ShadowStore, Freshness } from './shadow-store.js';
+import { DELETE_CHECK_MS, FAST_WINDOW_DAYS, handleGone, pollDeleteLogs } from '../audit/delete-watch.js';
 import { AuditLedger } from './audit-ledger.js';
 import { ShadowSync, RunReport } from './shadow-sync.js';
 import { SHADOW_ENTITIES, shadowEntity } from './shadow-entities.js';
@@ -91,6 +92,21 @@ export function initShadow(service: AutotaskService, logger: Logger, env: NodeJS
   const store = new ShadowStore(pool);
   const ledger = new AuditLedger(pool);
   store.onDiff = (events) => ledger.insert(events);
+  // Delete watch (src/audit/delete-watch.ts): a record the mirror sees vanish is checked by id, then recorded + alerted.
+  store.onGone = (entity, rows) => handleGone(entity, rows, {
+    stillThere: async (ent, ids) => {
+      const http = await service.httpClient();
+      const out: number[] = [];
+      for (let i = 0; i < ids.length; i += 200) {
+        const found = await runJob('delete watch', () => http.query<{ id: number }>(ent, [{ op: 'in', field: 'id', value: ids.slice(i, i + 200) }] as never, { includeFields: ['id'], maxRecords: 500, noCache: true }));
+        out.push(...found.map((r) => Number(r.id)));
+      }
+      return out;
+    },
+    undelete: (ent, ids) => store.undelete(ent, ids),
+    insert: (events) => ledger.insert(events),
+  }).catch((err) => logger.warn('delete watch: could not check vanished records (continuing)', err));
+  let lastDeleteCheck = 0;
   const sync = new ShadowSync(() => service.httpClient(), store, logger, {
     maxCallsPerRun: intEnv(env.MCP_PG_SHADOW_MAX_CALLS_PER_RUN, 100),
     pauseAtPct: intEnv(env.MCP_PG_SHADOW_PAUSE_AT_PCT, 85),
@@ -153,6 +169,22 @@ export function initShadow(service: AutotaskService, logger: Logger, env: NodeJS
       return await underLock(async () => {
         const now = new Date();
         const report = await runJob('shadow sync', () => sync.runOnce(now));
+        // Delete watch, every 15 min: the calendar (service calls, To-Dos) checked for deletions, and Autotask's delete logs.
+        if (!report.skipped && now.getTime() - lastDeleteCheck >= DELETE_CHECK_MS) {
+          lastDeleteCheck = now.getTime();
+          const from = new Date(now.getTime() - FAST_WINDOW_DAYS * 86_400_000).toISOString();
+          for (const ent of ['ServiceCalls', 'CompanyToDos']) {
+            const st = await store.getState(ent);
+            if (!st?.backfill_done) continue;
+            try { report.entities.push(await runJob('delete watch', () => sync.reconcileWindow(ent, [{ op: 'gte', field: 'startDateTime', value: from }], 20))); }
+            catch (err) { logger.warn(`delete watch: ${ent} check failed (continuing)`, err); }
+          }
+          const http = await service.httpClient();
+          await runJob('delete watch', () => pollDeleteLogs({
+            db: pool, insert: (events) => ledger.insert(events),
+            query: (entity, filter) => http.query<Record<string, unknown>>(entity, filter as never, { maxRecords: 500, noCache: true }),
+          })).catch((err) => logger.warn('delete watch: delete logs could not be read (continuing)', err));
+        }
         // Nightly deletion sweep for the big tables, once per day in the configured hour.
         if (!report.skipped && now.getUTCHours() === reconcileHour) {
           for (const e of SHADOW_ENTITIES.filter((x) => x.watermarkField)) {

@@ -65,6 +65,11 @@ import { sendGraphMail } from '../sla/graph-mail.js';
 import { monthStart, previousMonth, selectionFromInput, settingsFromInput, watchedPlatforms } from '../sla/claim.js';
 import { fetchPlatforms as fetchStatusPlatforms, statusPageUrl } from '../sla/status-page.js';
 import { API_CHECK_PRESETS, apiChecksFromInput, checkStatuses } from '../sla/api-checks.js';
+import { USAGE_ALERT_DEFAULT_PCT, usageReport, vendorNotice } from '../sla/api-usage.js';
+import { auditApiUsers } from '../reports/api-user-audit.js';
+import { loadStaffConfig, saveStaffConfig, StaffInputError, staffConfigView, syncSignIns, syncState, usesEntra } from '../staff/signins.js';
+import { staffCsvRows, staffReport } from '../staff/activity.js';
+import { deleteReport } from '../audit/delete-watch.js';
 
 export interface AdminConsoleOptions {
   logger: Logger;
@@ -532,6 +537,84 @@ export function adminHandler(deps: AdminDeps) {
       const rt = getShadowRuntime();
       return send(res, 200, { runs: rt ? await rt.store.verifyRuns(14).catch(() => []) : [] });
     }
+    // ── Deletes (admins): everything deleted in Autotask, with who (where Autotask records it) and the last copy ──
+    if ((path === '/api/audit/deletes' || path === '/api/audit/deletes/export') && method === 'GET') {
+      requireUser(ctx, 'admin');
+      if (!deps.pool) throw new HttpError(503, 'The delete watch needs Postgres and the mirror.', 'no_pg');
+      const days = Math.min(400, Math.max(1, Number(new URL(req.url ?? '/', 'http://x').searchParams.get('days')) || 30));
+      const rep = await deleteReport(deps.pool, days);
+      if (path === '/api/audit/deletes') return send(res, 200, { ...rep, shadow: !!getShadowRuntime() });
+      void log(ctx, 'audit.deletes_export', { days });
+      const rows = rep.rows.map((x) => ({
+        deletedAt: x.at, kind: x.label, id: x.id, reference: x.reference ?? '', what: x.summary ?? '',
+        parent: x.parent ? `${x.parent.type} ${x.parent.reference ?? `#${x.parent.id}`}` : '', company: x.company ? x.company.name ?? `#${x.company.id}` : '',
+        deletedBy: x.deletedBy ? x.deletedBy.name ?? `#${x.deletedBy.id}` : 'not recorded by Autotask', lastSeenBeforeDelete: x.lastSeenAt ?? '', source: x.sources.join(' + '),
+        lastCopy: x.lastCopy ? JSON.stringify(x.lastCopy) : '',
+      }));
+      return sendFile(res, `psarelay-deletes-last-${days}-days.csv`, 'text/csv; charset=utf-8', toCsv(rows));
+    }
+    // ── Staff activity (admins): per person and business day, actions from the mirror + Entra sign-ins (0029) ──
+    if (path.startsWith('/api/staff')) {
+      requireUser(ctx, 'admin');
+      if (!deps.pool) throw new HttpError(503, 'Staff activity reads the Postgres mirror.', 'no_pg');
+      const tenant = (opts.apiUsername ?? '').toLowerCase();
+      const pool = deps.pool;
+      const q = new URL(req.url ?? '/', 'http://x').searchParams;
+      const wrapStaff = async <T>(f: () => Promise<T>): Promise<T> => {
+        try { return await f(); } catch (e) {
+          if (e instanceof StaffInputError) throw new HttpError(400, e.message, 'invalid');
+          if (/staff_signin/.test(String(e))) throw new HttpError(503, 'Run the database migrations (0029) first.', 'migration');
+          throw e;
+        }
+      };
+      const report = async () => {
+        const c = await loadStaffConfig(pool);
+        const days = Math.min(180, Math.max(1, Number(q.get('days')) || 30));
+        return { c, r: await staffReport(pool, tenant, { days, source: c.source, usesSignIns: usesEntra(c) }) };
+      };
+      if (path === '/api/staff' && method === 'GET') {
+        return wrapStaff(async () => {
+          const { c, r } = await report();
+          void log(ctx, 'staff.view', { days: r.days });
+          return send(res, 200, { config: staffConfigView(c), sync: syncState(), report: r });
+        });
+      }
+      if (path === '/api/staff/export' && method === 'GET') {
+        return wrapStaff(async () => {
+          const { r } = await report();
+          void log(ctx, 'staff.export', { days: r.days });
+          return sendFile(res, `psarelay-staff-activity-${r.from}-to-${r.to}.csv`, 'text/csv; charset=utf-8', toCsv(staffCsvRows(r)));
+        });
+      }
+      if (path === '/api/staff/config' && method === 'PUT') {
+        return wrapStaff(async () => {
+          const b = await readJson(req, 8 * 1024);
+          const c = await saveStaffConfig(pool, b, ctx.user!.username);
+          void log(ctx, 'staff.config', { source: c.source, entra: !!c.entra });
+          return send(res, 200, { ok: true, message: 'Saved.', config: staffConfigView(c) });
+        });
+      }
+      if (path === '/api/staff/signins/sync' && method === 'POST') {
+        return wrapStaff(async () => {
+          let added: number;
+          try { added = await syncSignIns(pool, tenant); } catch (e) {
+            if (e instanceof StaffInputError) throw e;
+            throw new HttpError(502, e instanceof Error ? e.message : String(e), 'graph');
+          }
+          void log(ctx, 'staff.signins_sync', { added });
+          return send(res, 200, { ok: true, message: `Read Microsoft's sign-in log: ${added} new sign-in(s).` });
+        });
+      }
+      throw new HttpError(404, 'Not found.');
+    }
+    if (path === '/api/actors/api-users' && method === 'GET') {
+      requireUser(ctx);
+      if (!deps.pool) throw new HttpError(503, 'The API-user audit reads the Postgres mirror.', 'no_pg');
+      const q = new URL(req.url ?? '/', 'http://x').searchParams;
+      const quietDays = Math.min(365, Math.max(7, Number(q.get('days')) || 90));
+      const mcpApiUserId = await opts.service.resolveApiUserResourceId().catch(() => null);
+      try { return send(res, 200, await auditApiUsers(deps.pool, { mcpApiUserId, quietDays })); } catch (e) { throw new HttpError(503, e instanceof Error ? e.message : String(e)); }
+    }
     if (path === '/api/actors' && method === 'GET') {
       requireUser(ctx);
       const q = new URL(req.url ?? '/', 'http://x').searchParams;
@@ -677,6 +760,23 @@ export function adminHandler(deps: AdminDeps) {
           for (const m of [thisMonth, lastMonth]) months.push({ month: m.toISOString().slice(0, 10), platforms: await sla.draftsFor(m) });
           return send(res, 200, { settings, mail: await sla.mail(), statusPage: statusPageUrl(), months, claims: await sla.claims(), checks: checkStatuses(), checkPresets: API_CHECK_PRESETS });
         });
+      }
+      // The usage log (migration 0028): other integrations' share of the database's API limit, and a vendor notice.
+      if ((path === '/api/sla/usage' && method === 'GET') || (path === '/api/sla/usage/notice' && method === 'POST')) {
+        const q = new URL(req.url ?? '/', 'http://x').searchParams;
+        const b: Record<string, unknown> = method === 'POST' ? await readJson(req, 8 * 1024) : {};
+        const days = Math.min(400, Math.max(1, Math.round(Number(b.days ?? q.get('days') ?? 30)) || 30));
+        try {
+          const settings = await sla.load();
+          const report = await usageReport(pool, tenant, days, settings.usageAlertPct || USAGE_ALERT_DEFAULT_PCT);
+          if (method === 'GET') return send(res, 200, { report: { ...report, hours: undefined }, hours: report.hours.slice(-24 * 7), now: outsideTraffic(), alertPct: settings.usageAlertPct });
+          const str = (k: string) => (typeof b[k] === 'string' ? (b[k] as string).slice(0, 200) : undefined);
+          void log(ctx, 'sla.vendor_notice', { days });
+          return send(res, 200, { notice: vendorNotice(report, { vendor: str('vendor'), integration: str('integration'), from: str('from') ?? (settings.reference || undefined) }), bursts: report.bursts.length });
+        } catch (e) {
+          if (/api_usage_sample/.test(String(e))) throw new HttpError(503, 'Run the database migrations (0028) first.', 'migration');
+          throw e;
+        }
       }
       if (path === '/api/sla/platforms' && method === 'GET') {
         return send(res, 200, { statusPage: statusPageUrl(), platforms: await platformList() });

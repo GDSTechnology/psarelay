@@ -10,6 +10,7 @@
 import { getShadowRuntime, initShadow, mirrorGet, mirrorQuery } from '../db/shadow-runtime.js';
 import { startNotifyWatch } from '../services/notify-watch.js';
 import { startSlaRuntime } from '../sla/store.js';
+import { startStaffSignInSync } from '../staff/signins.js';
 import { startVendorMonitor } from '../vendors/monitor.js';
 import { startBulkWorker } from '../bulk/worker.js';
 import { startCommerceTracker } from '../commerce/tools.js';
@@ -259,6 +260,8 @@ export class PsarelayServer {
         if (isPgEnabled()) startVendorMonitor(this.autotaskService, () => getPool(this.logger), this.logger);
         // SLA credits: log every Autotask outage; draft last month's credit claim to Kaseya on the 1st (sent from the console).
         if (isPgEnabled()) startSlaRuntime({ tenant, getPool: () => getPool(this.logger), logger: this.logger, probeAutotask: () => this.autotaskService.healthProbe() });
+        // Staff activity: copy Microsoft Entra sign-ins to Autotask every 15 min (only when set up in the console).
+        if (isPgEnabled()) startStaffSignInSync({ tenant, getPool: () => getPool(this.logger), logger: this.logger });
         // Bulk jobs (placeholder cleanup): pushes approved, running jobs at their pace.
         if (isPgEnabled()) startBulkWorker(this.autotaskService, () => getPool(this.logger), this.logger, tenant);
         // Orders: follow each one to its invoice and payment (reads only).

@@ -318,6 +318,33 @@ export class ShadowSync {
     }
   }
 
+  /**
+   * Catch deletions within a window, often (the delete watch: service calls and To-Dos every 15 minutes): an id-only
+   * walk of the rows matching `filter`; mirrored rows matching it that Autotask no longer returns are marked deleted.
+   */
+  async reconcileWindow(entityName: string, filter: ShadowFilter[], maxCalls: number): Promise<EntityReport> {
+    const e = shadowEntity(entityName);
+    if (!e) throw new Error(`Not a shadow entity: ${entityName}`);
+    const saved = this.opts.maxCallsPerRun;
+    (this.opts as { maxCallsPerRun: number }).maxCallsPerRun = maxCalls;
+    this.calls = 0;
+    try {
+      const seen = new Set<number>();
+      let cursor = 0, complete = false;
+      while (this.budgetLeft() > 0) {
+        const page = await this.page(e, [...filter, { op: 'gt', field: 'id', value: cursor }], ['id']);
+        for (const r of page) seen.add(Number(r.id));
+        if (page.length) cursor = Math.max(...page.map((r) => Number(r.id)));
+        if (page.length < PAGE) { complete = true; break; }
+      }
+      let deleted = 0;
+      if (complete) deleted = await this.store.markDeleted(e.name, (await this.store.liveIdsMatching(e.name, filter)).filter((id) => !seen.has(id)));
+      return { entity: e.name, mode: 'full', calls: this.calls, rows: seen.size, done: complete, deleted };
+    } finally {
+      (this.opts as { maxCallsPerRun: number }).maxCallsPerRun = saved;
+    }
+  }
+
   /** Re-read specific rows (e.g. just written by the MCP); ids Autotask no longer has are marked deleted. */
   async refreshIds(entityName: string, ids: number[]): Promise<number> {
     const e = shadowEntity(entityName);

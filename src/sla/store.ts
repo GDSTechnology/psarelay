@@ -9,9 +9,10 @@ import { outageStatus } from '../services/upstream-guard.js';
 import { notify } from '../services/notifier.js';
 import {
   AUTOTASK_PLATFORM, buildClaim, matchIncident, periodsFromApiChecks, type ApiCheckOutageRow, DEFAULT_MONITOR, DEFAULT_SLA_SETTINGS, monthStart, nextMonth, periodsFromIncidents, periodsFromOutages, previousMonth,
-  validEmail, watchedPlatforms, type ClaimDraft, type IncidentRow, type OutageRow, type SlaSettings,
+  validEmail, watchedPlatforms, type ClaimDraft, type ClaimPeriod, type IncidentRow, type OutageRow, type SlaSettings,
 } from './claim.js';
 import { DEFAULT_API_CHECKS, runDueChecks, type CheckState, type ProbeResult } from './api-checks.js';
+import { saveUsageSample, usageAlert, usageDuring, usageEvidence } from './api-usage.js';
 import { sendGraphMail, validGuid, type GraphMailConfig } from './graph-mail.js';
 import { fetchIncidents, statusPageUrl, type StatusIncident } from './status-page.js';
 
@@ -158,11 +159,21 @@ export class SlaStore {
       settings.monitor.platforms.length + settings.monitor.components.length > 0 ? this.incidents(from.toISOString(), to.toISOString()) : Promise.resolve([]),
       settings.apiChecks.autotask || settings.apiChecks.http.length ? this.checkOutages(from.toISOString(), to.toISOString()) : Promise.resolve([]),
     ]);
-    return platforms.map((p) => buildClaim(p, [
+    return Promise.all(platforms.map(async (p) => buildClaim(p, await this.withUsage(p, [
       ...(p === AUTOTASK_PLATFORM && settings.monitor.measuredAutotask ? periodsFromOutages(outages, settings, now) : []),
       ...periodsFromIncidents(incidents, p, settings, now),
       ...periodsFromApiChecks(checkRows, p, settings, now),
-    ], from, settings, now));
+    ]), from, settings, now)));
+  }
+
+  /** Autotask periods PSArelay measured carry the database's API usage at the time (from the usage log): not throttling. */
+  private async withUsage<P extends Pick<ClaimPeriod, 'source' | 'start' | 'end' | 'detail'>>(platform: string, periods: P[]): Promise<P[]> {
+    if (platform !== AUTOTASK_PLATFORM) return periods;
+    return Promise.all(periods.map(async (x) => {
+      if (x.source === 'status_page') return x;
+      const line = usageEvidence(await usageDuring(this.db, this.tenant, x.start, x.end).catch(() => ({ samples: 0, peakPct: null, peakTotal: null, limit: null })));
+      return line ? { ...x, detail: `${x.detail} ${line}` } : x;
+    }));
   }
 
   /**
@@ -463,7 +474,16 @@ export function startSlaRuntime(o: {
       }
       openId = await recordOutageTick(db, tenant, openId);
       const store = new SlaStore(db, tenant);
-      const m = (await store.load()).monitor;
+      const loaded = await store.load();
+      const m = loaded.monitor;
+      // The usage log (migration 0028): the latest usage reading, at most one a minute; no Autotask call.
+      try {
+        const row = await saveUsageSample(db, tenant);
+        if (row) usageAlert(row, loaded.usageAlertPct, tenant);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        if (!/api_usage_sample/.test(msg)) o.logger.warn(`API usage log: ${msg}`);
+      }
       if (m.platforms.length + m.components.length > 0) {
         for (const which of ['recent', 'unresolved'] as const) {
           if (Date.now() - lastPoll[which] < STATUS_POLL_MS[which]) continue;

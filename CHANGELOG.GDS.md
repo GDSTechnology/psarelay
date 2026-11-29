@@ -30,9 +30,12 @@ Each entry lists the merge commit and the PR number. Brief section references
   counted downtime reaches the threshold gets a plain-text draft — reference, total, measured uptime vs the
   agreement's figure, one UTC line per period with Kaseya's incident link. Notification `sla.claim_ready`.
 - **API checks** (MIGRATION 0027 `api_check_outage`, `src/sla/api-checks.ts`): this server calls each API itself
-  every minute (every 15 s while failing), so blips Kaseya never posts are evidence too. Autotask: signed-in
-  `GET /ThresholdInformation` via `AutotaskHttpClient.healthProbe` (no cache / breaker / retries; ~1,440 calls a day;
-  skipped while the API login is paused or in a 429 cooldown; a 401 stops the check). Other platforms: unauthenticated
+  every minute (every 15 s while failing), so blips Kaseya never posts are evidence too. Autotask: free while
+  PSArelay is busy — any Autotask answer (< 500) in the last minute is the check (`lastAutotaskAnswerAt`, shown as
+  "answered by PSArelay's own traffic"); otherwise a signed-in `GET /ThresholdInformation` via
+  `AutotaskHttpClient.healthProbe` (no cache / breaker / retries; at most ~60 calls an hour, 0.6% of the limit, and its
+  answer is recorded as a usage reading; skipped while the API login is paused or in a 429 cooldown; a 401 stops the
+  check). Other platforms: unauthenticated
   GET of the API address (see presets below); < 500 = up. A failure run → one row,
   first failure → first success; 5xx counts, no answer only by setting.
 - **Submitting, the admin's choice** (Claim settings → *Submit claims by*): **Kaseya's portal** (default; Kaseya takes
@@ -52,7 +55,45 @@ Each entry lists the merge commit and the PR number. Brief section references
   / check / review details for automation; chat channels are unchanged.
 - **Check presets** for Kaseya Quote Manager, myITprocess, ConnectBooster, IT Glue (US/EU/AU) and each Datto RMM
   platform; platform names match the status page so checks and incidents share a claim.
-- Docs: website guide *SLA credits*, ADMIN.md.
+- **API usage log** (MIGRATION 0028 `api_usage_sample`, `src/sla/api-usage.ts`): the database's usage (Autotask's
+  limit is 10,000 calls an hour per DATABASE, shared by every integration) saved at most once a minute from usage
+  reads PSArelay already makes, split into PSArelay's own calls and everyone else's (total − PSArelay; rows marked
+  `psarelay_partial` for an hour after a restart, when PSArelay's count is incomplete). Kept 400 days.
+  - **Claim evidence:** Autotask periods PSArelay measured (outages, API checks) say the database's peak usage at the
+    time — "not a rate limit" — when it was under 90% of the limit (nothing is added at 90%+).
+  - **Spike alert** `api.others_spike` / `api.others_back` (paired): other integrations at the set share of the limit
+    (SLA settings `usageAlertPct`, default 60%, 0 = off) on two readings in a row; the all-clear 10 points under it.
+    Says whether it is outside business hours (bulk job default: Mon–Fri 07–19 America/New_York).
+  - **Console** (SLA credits → *API usage — other integrations*): now / last 30 days, the burst hours, and **Draft
+    notice** — a copy-and-paste request to an integration's vendor to spread its load (limit, burst hours and their
+    local times, the asks: steady rate, back off on ThresholdInformation, fetch only changes). The vendor and
+    integration names come from Autotask's API Activity By Hour report; the API can't say whose calls they were.
+- **API users — still in use?** (console → Actors, `src/reports/api-user-audit.ts`): every API user (licenseType 7)
+  with the last write the mirror saw from it (tickets, notes, time entries, tasks, projects, to-dos, service calls,
+  companies, ticket history), writes in 30 / 90 days, and Active / Quiet / No writes seen / Deactivated. Postgres only,
+  no Autotask calls. Writes only — a read-only integration shows "no writes seen"; check Autotask's report first.
+- **Staff activity** (console page, admins; `src/staff/`): proof of who used Autotask, per person and business day,
+  because Autotask's API has no staff login history. Two sources, both in the code, picked under *Sources*:
+  - **Activity in Autotask** (default, no setup): time entries, ticket notes, tickets created, tasks completed and
+    ticket changes from the mirror, with first / last action per day. No Autotask calls.
+  - **Microsoft sign-ins** (MIGRATION 0029 `staff_signin`): Entra's sign-in log for the Autotask app, copied every
+    15 min (Graph `auditLogs/signIns`, app-only, AuditLog.Read.All + Directory.Read.All, Entra ID P1; the first read
+    30 days back; secret encrypted). No sign-outs exist in Entra's log.
+  - Per person: business days, active, signed in, idle (no action and no sign-in), signed in with no action, last
+    action / sign-in; *Days* for the day-by-day record; *Export CSV* (one row per person and day). Unmatched sign-ins
+    listed. Viewing / exporting logged. `graphAppToken` is now exported from `src/sla/graph-mail.ts` for it.
+- **Deletes** (console page, admins; `src/audit/delete-watch.ts`): a permanent record of what is deleted in Autotask,
+  because Autotask logs who deleted tickets / time entries / notes but nothing for service calls, To-Dos, tasks,
+  projects or contacts.
+  - Autotask's three delete logs read every 15 min into `audit_event` (`delete_log`, with who; first read 30 days
+    back without alerts), with the mirror's last copy of what was deleted.
+  - Every record the mirror sees vanish (`ShadowStore.onGone`) is confirmed gone by id (a moved record is restored,
+    not counted) and kept (`mirror_gone`) with its last copy and when it was last seen.
+  - Service calls and To-Dos on the calendar (from 30 days back) checked every 15 min (`ShadowSync.reconcileWindow`)
+    instead of nightly.
+  - Notification `audit.deleted` (critical at 10+ at once); page with kind / period filters, *Last copy*, deleted-by
+    counts and CSV export. About 8 Autotask calls every 15 minutes.
+- Docs: website guides *SLA credits*, *Staff activity* and *Deletes*, ADMIN.md.
 
 ## v6.34.1 — 2026-11-27 — Outage alerts say what failed, and always say when it's back
 

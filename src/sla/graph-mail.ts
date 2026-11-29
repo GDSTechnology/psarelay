@@ -33,7 +33,12 @@ export function graphProblem(status: number, raw: string): string {
   return `HTTP ${status}${code ? ` ${code}` : ''}: ${String(msg).slice(0, 300)}${hint}`;
 }
 
-async function token(c: GraphMailConfig, f: Fetch, now: number): Promise<string> {
+/** An app-only Graph token (client credentials), cached until shortly before it expires. Also used by staff sign-ins. */
+export async function graphAppToken(c: Pick<GraphMailConfig, 'tenantId' | 'clientId' | 'clientSecret'>, f: Fetch = globalThis.fetch as unknown as Fetch, now = Date.now()): Promise<string> {
+  return token(c, f, now);
+}
+
+async function token(c: Pick<GraphMailConfig, 'tenantId' | 'clientId' | 'clientSecret'>, f: Fetch, now: number): Promise<string> {
   const key = `${c.tenantId}|${c.clientId}|${c.clientSecret.slice(-6)}`;
   const hit = tokens.get(key);
   if (hit && hit.until > now) return hit.token;

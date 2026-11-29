@@ -14,7 +14,7 @@ export type AuditAction = 'create' | 'update' | 'delete' | 'complete' | 'reopen'
 export type AuditEntityType =
   | 'ticket' | 'ticketNote' | 'taskNote' | 'projectNote' | 'timeEntry' | 'task' | 'project'
   | 'serviceCall' | 'todo' | 'appointment' | 'ticketCharge' | 'company' | 'contact' | 'configurationItem';
-export type AuditSource = 'ticket_history' | 'record' | 'webhook' | 'row_diff' | 'delete_log';
+export type AuditSource = 'ticket_history' | 'record' | 'webhook' | 'row_diff' | 'delete_log' | 'mirror_gone';
 
 export interface AuditEvent {
   eventId: string;

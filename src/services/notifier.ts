@@ -28,7 +28,9 @@ export type NotifyEventType =
   | 'platform.plan_requested'
   | 'm365.link_needed'
   | 'sla.claim_ready'
-  | 'sla.incident' | 'sla.incident_resolved' | 'sla.check_down' | 'sla.check_back' | 'sla.monthly_review';
+  | 'sla.incident' | 'sla.incident_resolved' | 'sla.check_down' | 'sla.check_back' | 'sla.monthly_review'
+  | 'api.others_spike' | 'api.others_back'
+  | 'audit.deleted';
 
 export const NOTIFY_EVENTS: Array<{ type: Exclude<NotifyEventType, 'test'>; label: string; severity: NotifySeverity }> = [
   { type: 'auth.held', label: 'Autotask login HELD (needs Retry now)', severity: 'critical' },
@@ -63,6 +65,9 @@ export const NOTIFY_EVENTS: Array<{ type: Exclude<NotifyEventType, 'test'>; labe
   { type: 'sla.incident_resolved', label: 'That Kaseya incident is resolved (always sent where the incident went)', severity: 'info' },
   { type: 'sla.check_down', label: 'An SLA API check is failing (a Kaseya platform API is down)', severity: 'warning' },
   { type: 'sla.check_back', label: 'That API check works again (always sent where its failure went)', severity: 'info' },
+  { type: 'api.others_spike', label: 'Other integrations are using a large share of the Autotask API limit (a spike)', severity: 'warning' },
+  { type: 'api.others_back', label: 'Their usage dropped back (always sent where the spike alert went)', severity: 'info' },
+  { type: 'audit.deleted', label: 'Something was deleted in Autotask (service calls, to-dos, tasks, notes, time entries…)', severity: 'warning' },
   { type: 'vendor.notice_due', label: 'A customer price change takes effect within 30 days with no notice recorded', severity: 'warning' },
 ];
 
@@ -94,7 +99,7 @@ export interface NotifyEvent {
 }
 
 /** Alarms an all-clear can end (notify-watch raises their `clears`). */
-const PAIRED_ALARMS = new Set<string>(['backpressure.stop', 'auth.paused', 'auth.held', 'sla.incident', 'sla.check_down']);
+const PAIRED_ALARMS = new Set<string>(['backpressure.stop', 'auth.paused', 'auth.held', 'sla.incident', 'sla.check_down', 'api.others_spike']);
 
 export interface NotifyChannel {
   id: string;

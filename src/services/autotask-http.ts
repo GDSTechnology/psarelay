@@ -467,7 +467,8 @@ export class AutotaskHttpClient {
    * Never sent while the API login is paused (a failed login counts toward locking the API user) or in a 429
    * cooldown: those come back 'skipped'. 401/403 → 'auth' (not an outage). Any other HTTP answer below 500 → 'up'.
    */
-  async healthProbe(timeoutMs = 20_000): Promise<{ outcome: 'up' | 'down' | 'skipped' | 'auth'; status?: number; ms: number; error?: string }> {
+  async healthProbe(timeoutMs = 20_000): Promise<{ outcome: 'up' | 'down' | 'skipped' | 'auth'; status?: number; ms: number; error?: string;
+    usage?: { externalRequestThreshold?: number; requestThresholdTimeframe?: number; currentTimeframeRequestCount?: number } }> {
     const tenant = this.username.toLowerCase();
     if (authBlocks.has(tenant)) return { outcome: 'skipped', ms: 0, error: 'the Autotask API login is paused' };
     const cd = rateLimitCooldowns.get(tenant);
@@ -479,10 +480,14 @@ export class AutotaskHttpClient {
       const logged = startApiCall('GET', url);
       const r = await fetch(url, { method: 'GET', headers: this.headers(), signal: AbortSignal.timeout(timeoutMs) });
       logged(r.status);
-      await r.arrayBuffer().catch(() => undefined);
+      const text = await r.text().catch(() => '');
       const ms = Date.now() - t0;
       if (r.status === 401 || r.status === 403) return { outcome: 'auth', status: r.status, ms, error: `HTTP ${r.status}` };
-      return r.status >= 500 ? { outcome: 'down', status: r.status, ms, error: `HTTP ${r.status}` } : { outcome: 'up', status: r.status, ms };
+      if (r.status >= 500) return { outcome: 'down', status: r.status, ms, error: `HTTP ${r.status}` };
+      // The answer IS the database's usage counter: hand it back so the check doubles as a usage reading.
+      let usage: { externalRequestThreshold?: number; requestThresholdTimeframe?: number; currentTimeframeRequestCount?: number } | undefined;
+      if (r.ok) { try { usage = JSON.parse(text); } catch { usage = undefined; } }
+      return { outcome: 'up', status: r.status, ms, ...(usage ? { usage } : {}) };
     } catch (e) {
       return { outcome: 'down', ms: Date.now() - t0, error: e instanceof Error ? (e.name === 'TimeoutError' ? `no answer in ${Math.round(timeoutMs / 1000)} s` : e.message) : String(e) };
     }

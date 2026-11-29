@@ -27,8 +27,11 @@ each API itself, every minute. While a check fails, it checks every 15 seconds s
 A run of failed checks becomes a period in that platform's claim, from the first failed check to the first
 successful one.
 
-- **Autotask API (signed in)**, on by default: one `GET /ThresholdInformation` with your API user each minute.
-  That's about 1,440 calls a day, around 0.6% of Autotask's limit. It is never sent while the API login is paused.
+- **Autotask API (signed in)**, on by default. While PSArelay is busy, the check costs nothing: if Autotask answered
+  any of PSArelay's own calls in the last minute, that answer is the check ("answered by PSArelay's own traffic").
+  Only when PSArelay has been quiet for a minute does it make one `GET /ThresholdInformation` with your API user — at
+  most about 60 calls an hour, 0.6% of Autotask's limit — and that answer also feeds the usage log below. It is
+  never sent while the API login is paused.
   If Autotask rejects the login, the check stops so it can't add to a lockout; save the settings again to restart
   it.
 - **Other platforms:** add the platform's API address under **API checks → Add a check**. **Known API addresses**
@@ -65,6 +68,61 @@ button so you decide what goes in the claim. Your choice is kept, and **Reset** 
 
 Overlapping periods are merged, so Kaseya's incident and PSArelay's measurement of the same outage count once.
 Each period is clipped to the month it falls in. All times in the email are UTC.
+
+## API usage: other integrations
+
+Autotask allows 10,000 API calls an hour **per database**, and every integration you run shares it: PSArelay,
+your quoting tool, the email connector, your RMM's sync, and the rest. Past 50% Autotask slows every integration
+down, and at the limit it refuses calls for all of them. Autotask's API reports only the database's total, so
+PSArelay logs it about once a minute, next to its own count. The difference is everyone else. This costs no extra
+calls: the readings come from usage reads PSArelay already makes.
+
+The **API usage — other integrations** panel shows:
+
+- **Now:** the last hour's calls from other integrations, PSArelay and the total.
+- **Last 30 days:** a typical hour for other integrations, their peak, and every hour they reached the alert level,
+  marked *after hours* when outside business hours (Monday to Friday, 7:00–19:00 Eastern).
+- **Alert when other integrations use … % of the limit** (default 60%, 0 turns it off): sends *Other integrations
+  are using a large share of the Autotask API limit* after two readings in a row at that level, and *Their usage
+  dropped back* once it falls 10 points below it. Link them to channels under **Alerts and webhooks**.
+
+The log also backs up Autotask claims. Each Autotask period PSArelay measured says the database's peak usage at the
+time, for example *"peak 13% of the 10,000 calls/hour limit — not a rate limit"*, so Kaseya can't put the failures
+down to throttling. When usage was at 90% or more, the line is left out.
+
+### Which integration is it?
+
+The API doesn't say whose calls they were. Autotask's own **API Activity By Hour** report (Admin → Extensions &
+Integrations) breaks the calls down per integration. Match its busy hours with the burst hours here.
+
+### Asking a vendor to spread their load
+
+Under **Notice to an integration's vendor**, enter the vendor and the integration's name as Autotask's report shows
+it, pick a period and click **Draft notice**. The draft explains the shared limit, lists the burst hours with their
+local times and asks the vendor to:
+
+1. spread the jobs over the day instead of running them in bursts;
+2. read Autotask's `ThresholdInformation` and back off above 50%;
+3. fetch only records that changed;
+4. say what runs at those hours and whether it can move.
+
+Copy the subject and text into an email or the vendor's support portal.
+
+## API users: still in use?
+
+Every integration signs in as an Autotask API user with access to the whole database, so an API user nothing uses
+is a login worth removing. The **Actors** page lists every API user with the last change the mirror has seen from
+it (tickets, notes, time entries, tasks, projects, to-dos, service calls, companies, ticket history) and its changes
+in the last 30 and 90 days:
+
+- **Active:** a change within the period you pick (90 days by default).
+- **Quiet:** changes, but none within that period.
+- **No writes seen:** no change from it at all in the mirror.
+- **Deactivated:** already turned off in Autotask.
+
+It only sees **changes**. Autotask doesn't record who *read* what, so an integration that only reads (a reporting
+tool, a one-way sync) shows *No writes seen* while it is busy. Check Autotask's API Activity By Hour report before
+you deactivate an API user (Admin → Resources/Users). Uses the Postgres mirror only, no Autotask calls.
 
 ## Alerts and webhooks
 
@@ -151,5 +209,5 @@ Then fill in **Claim settings**:
 - **Uptime in your agreement %**: optional.
 - **Account reference**: your company name, account number and so on, put in every claim.
 
-SLA credits need Postgres and migration `0027`, which `update-psarelay` runs for you. The server needs outbound
+SLA credits need Postgres and migrations `0027` and `0028`, which `update-psarelay` runs for you. The server needs outbound
 HTTPS to `status.kaseya.com` and to each API it checks. `SLA_STATUS_PAGE_URL` changes the status page's address.

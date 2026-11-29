@@ -64,6 +64,8 @@ export interface SlaSettings {
   includeNetworkOnly: boolean;
   /** Count status-page incidents of minor impact (degraded performance) too. */
   countMinor: boolean;
+  /** Alert (api.others_spike) when OTHER integrations use this % of the Autotask API limit; 0 = off. Also the report's burst line. */
+  usageAlertPct: number;
   monitor: MonitorSelection;
   /** PSArelay's own steady API checks (src/sla/api-checks.ts). */
   apiChecks: ApiCheckSettings;
@@ -73,7 +75,7 @@ export interface SlaSettings {
 
 export const DEFAULT_MONITOR: MonitorSelection = { measuredAutotask: true, platforms: [], components: [] };
 export const DEFAULT_SLA_SETTINGS: SlaSettings = {
-  enabled: false, delivery: 'portal', portalUrl: '', to: [], cc: [], thresholdMinutes: 5, reference: '', committedUptimePct: null, includeNetworkOnly: false, countMinor: false, monitor: DEFAULT_MONITOR, apiChecks: DEFAULT_API_CHECKS, overrides: {},
+  enabled: false, delivery: 'portal', portalUrl: '', to: [], cc: [], thresholdMinutes: 5, reference: '', committedUptimePct: null, includeNetworkOnly: false, countMinor: false, usageAlertPct: 60, monitor: DEFAULT_MONITOR, apiChecks: DEFAULT_API_CHECKS, overrides: {},
 };
 
 /** One period on the claim. */
@@ -322,6 +324,7 @@ export function settingsFromInput(b: Record<string, unknown>, prev: SlaSettings)
     committedUptimePct: 'committedUptimePct' in b ? (b.committedUptimePct == null || b.committedUptimePct === '' ? null : n(b.committedUptimePct, 'Committed uptime %', 90, 100)) : prev.committedUptimePct,
     includeNetworkOnly: bool('includeNetworkOnly'),
     countMinor: bool('countMinor'),
+    usageAlertPct: 'usageAlertPct' in b ? Math.round(n(b.usageAlertPct, 'Spike alert (% of the limit)', 0, 100)) : prev.usageAlertPct ?? 60,
     monitor: prev.monitor,
     apiChecks: prev.apiChecks ?? DEFAULT_API_CHECKS,
     overrides: prev.overrides ?? {},

@@ -505,7 +505,60 @@ month. The page's **Alerts and webhooks** panel ticks these events per notificat
 event lists, other events kept). JSON-webhook channels also get a `data` object with the details. **Build claim draft**
 works for this or last month at any time. Every change is in the Activity log. `SLA_STATUS_PAGE_URL` overrides the
 status page address (default `https://status.kaseya.com`).
+
+The Autotask API check is free while PSArelay is busy: an Autotask answer (< 500) to any PSArelay call in the last
+minute is the check. Otherwise it makes one `GET /ThresholdInformation` (≤ ~60/h), recorded as a usage reading.
+
+**API usage log** (migration 0028 `api_usage_sample`, `src/sla/api-usage.ts`): Autotask's limit is 10,000 calls an
+hour per database, shared by all integrations, and the API gives only the total. At most one row a minute from usage
+reads PSArelay already makes: total, PSArelay's own calls, others = total − PSArelay (`psarelay_partial` for an hour
+after a restart). Kept 400 days. Autotask claim periods PSArelay measured get the peak usage at the time ("not a rate
+limit", left out at 90%+). **API usage — other integrations** panel: now / 30 days, burst hours (after-hours marked;
+business hours = the bulk default, Mon–Fri 07–19 America/New_York), the spike alert level (`usageAlertPct`, default 60,
+0 = off; `api.others_spike` after two readings at the level, `api.others_back` 10 points under, paired) and **Draft
+notice** — copy-and-paste text asking an integration's vendor to spread its load. Whose calls they were is only in
+Autotask's API Activity By Hour report.
+
+**API users — still in use?** (Actors page, `GET /api/actors/api-users?days=90`, `src/reports/api-user-audit.ts`):
+every API user (licenseType 7, not resource 4) with its last write in the mirror (Tickets, TicketNotes, TimeEntries,
+Tasks, Projects, CompanyToDos, ServiceCalls, Companies creator / last-activity fields, plus `audit_event`), 30 / 90-day
+counts and Active / Quiet / No writes seen / Deactivated. Postgres only. Reads are invisible to it.
 Full setup: website guide *SLA credits*.
+
+### Deletes (admins)
+
+Autotask logs who deleted tickets, and time entries / notes on tickets and tasks (DeletedTicketLogs,
+DeletedTicketActivityLogs, DeletedTaskActivityLogs); service calls, To-Dos, tasks, projects and contacts vanish without
+a record. The delete watch (`src/audit/delete-watch.ts`, run inside the shadow sync, skipped with it under high usage)
+keeps both in `audit_event` (`action = 'delete'`), permanently:
+
+- `source = 'delete_log'`: the three logs every 15 min from a checkpoint (`admin_setting` 'audit.deletes', 15-min
+  overlap; the first read 30 days back, stored without alerts), with `resource_id` = who, plus the mirror's last copy
+  of the time entry / note / ticket when it has one.
+- `source = 'mirror_gone'`: every row `ShadowStore.markDeleted` marks (`onGone`), confirmed first by an `id in` query
+  (rows still in Autotask are restored), for ServiceCalls, CompanyToDos, Tasks, Projects, Tickets, TimeEntries,
+  TicketNotes and Contacts — with the last copy (`details.lastCopy`) and `details.lastSeenAt`; no actor.
+- ServiceCalls / CompanyToDos with `startDateTime` in the last 30 days or later: id-only check every 15 min
+  (`ShadowSync.reconcileWindow`, ≤ 20 calls each), not just nightly.
+
+Notification `audit.deleted` per batch (critical at 10+). **Deletes** page (`GET /api/audit/deletes?days=30`, CSV
+`/api/audit/deletes/export`): one row per record (log's who + mirror's copy merged), kind filter, deleted-by counts.
+About 8 calls / 15 min. Full guide: website *Deletes*.
+
+### Staff activity (admins)
+
+Autotask's API has no staff login history, and work in Autotask's web pages never reaches the API. The **Staff
+activity** page (`GET /api/staff?days=30`, CSV `GET /api/staff/export`, `src/staff/`) shows, per person and business
+day (Mon–Fri, bulk default time zone): actions from the mirror (TimeEntries `resourceID`, TicketNotes / Tickets
+`creatorResourceID`, Tasks `completedByResourceID`, non-system `audit_event` rows) with first / last time, and — when
+set up — Microsoft Entra sign-ins to the Autotask app (migration 0029 `staff_signin`; Graph `auditLogs/signIns`
+filtered by `startswith(appDisplayName, <app name>)`, every 15 min with a 15-min overlap, the first read 30 days back;
+app-only token, AuditLog.Read.All + Directory.Read.All, Entra ID P1; secret encrypted with `MCP_SECRET_KEY`; kept 400
+days). **Sources → Use**: activity / Microsoft sign-ins / both (`admin_setting` 'staff.config'). People: active
+resources, not licenseType 7, not resource 4, not non-human in the actor registry; sign-ins match by email / email2 /
+email3 / userName. Idle = a business day with no action (and no sign-in when used). Holidays and leave are unknown;
+Entra logs no sign-outs. Viewing and exporting are in the Activity log (`staff.view`, `staff.export`).
+Full guide: website *Staff activity*.
 
 ### Notifications (Discord, Teams, Slack, any webhook)
 

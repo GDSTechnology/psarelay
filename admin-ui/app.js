@@ -89,6 +89,8 @@ const ROUTES = [
   { hash: '#/users', label: 'Users', view: users, admin: true },
   { hash: '#/m365', label: 'Microsoft 365', view: m365, admin: true },
   { hash: '#/sla', label: 'SLA credits', view: slaCredits, admin: true },
+  { hash: '#/staff', label: 'Staff activity', view: staffActivity, admin: true },
+  { hash: '#/deletes', label: 'Deletes', view: deletesPage, admin: true },
   { hash: '#/activity', label: 'Activity', view: activity, admin: true },
   { hash: '#/account', label: 'Account', view: account },
 ];
@@ -614,10 +616,35 @@ async function actors(body) {
   const search = h('input', { type: 'text', placeholder: 'Search name or id…', style: 'max-width:240px', oninput: (e) => { state.q = e.target.value.trim(); clearTimeout(search._t); search._t = setTimeout(draw, 250); } });
   const typeSel = h('select', { style: 'max-width:180px', onchange: (e) => { state.type = e.target.value; draw(); } }, h('option', { value: '' }, 'All types'), ...['human', 'service_account', 'integration', 'system', 'unknown'].map((t) => h('option', { value: t }, ACTOR_TYPE_LABEL[t])));
   const inactive = h('label', { style: 'font-weight:500;display:flex;gap:6px;align-items:center;margin:0' }, h('input', { type: 'checkbox', onchange: (e) => { state.inactive = e.target.checked; draw(); } }), 'Show inactive');
+  // API users: last write the mirror saw from each — finds integrations nobody uses any more.
+  const auditBox = h('div', null, h('p', { class: 'muted' }, 'Loading…'));
+  const auditDays = h('select', { 'aria-label': 'Quiet after', style: 'width:auto', onchange: () => loadAudit() }, [30, 90, 180, 365].map((d) => h('option', { value: d, selected: d === 90 ? true : null }, `Quiet after ${d} days`)));
+  const VERDICT = { active: ['Active', 'ok'], quiet: ['Quiet', 'warn'], 'no-writes-seen': ['No writes seen', 'warn'], deactivated: ['Deactivated', ''] };
+  async function loadAudit() {
+    try {
+      const a = await api('GET', `/api/actors/api-users?days=${auditDays.value}`);
+      auditBox.replaceChildren(
+        h('div', { class: 'row', style: 'margin-bottom:8px;gap:6px' }, ...Object.entries(a.counts).map(([k, v]) => h('span', { class: `badge ${VERDICT[k][1]}` }, `${VERDICT[k][0]}: ${v}`))),
+        h('p', { class: 'muted', style: 'font-size:12.5px' }, `${a.note}${a.mirrorFrom ? ` The mirror holds data from ${new Date(a.mirrorFrom).toLocaleDateString()}, so "no writes seen" means none since then.` : ''}`),
+        h('div', { class: 'table-wrap' }, h('table', null,
+          h('thead', null, h('tr', null, h('th', null, 'API user'), h('th', { class: 'num' }, 'ID'), h('th', null, 'Status'), h('th', null, 'Last write seen'), h('th', { class: 'num' }, '30 d'), h('th', { class: 'num' }, '90 d'))),
+          h('tbody', null, a.accounts.map((x) => h('tr', null,
+            h('td', null, h('strong', null, x.label || x.name), x.thisServer ? h('span', { class: 'badge accent', style: 'margin-left:6px' }, 'this PSArelay') : null,
+              h('div', { class: 'muted', style: 'font-size:12px' }, [x.label ? x.name : null, x.userName, x.email].filter(Boolean).join(' · '))),
+            h('td', { class: 'num mono' }, String(x.resourceId)),
+            h('td', null, h('span', { class: `badge ${VERDICT[x.verdict][1]}` }, VERDICT[x.verdict][0])),
+            h('td', null, x.lastSeen ? `${when(x.lastSeen)} — ${x.lastSeenAs}` : '—'),
+            h('td', { class: 'num' }, String(x.writes30d)), h('td', { class: 'num' }, String(x.writes90d))))))));
+    } catch (e) { auditBox.replaceChildren(h('p', { class: 'muted' }, e.message)); }
+  }
   body.replaceChildren(
     h('h1', null, 'Actors'),
+    h('section', { class: 'panel' }, h('div', { class: 'row', style: 'justify-content:space-between;align-items:center' }, h('h2', { style: 'margin:0' }, 'API users — still in use?'), auditDays),
+      h('p', { class: 'muted' }, 'Every integration signs in as an Autotask API user with access to the whole database. This shows the last change each one made that the mirror has seen (tickets, notes, time entries, tasks, projects, to-dos, service calls, companies, ticket history) — no Autotask calls. Deactivate the ones nothing uses in Autotask (Admin → Resources/Users), after checking the API Activity By Hour report for reads.'),
+      auditBox),
     h('p', { class: 'muted' }, 'Who changed a ticket: a person, or automation. Ticket history and the activity feed use this, and anything learning from technicians (Hermes) must only learn from "Person" — never from automation, including this MCP\'s own n8n / Nexus changes. "Unknown" needs confirming. ★ Reference technicians are the trusted standard.'),
     h('section', { class: 'panel' }, h('div', { class: 'row', style: 'margin-bottom:10px' }, search, typeSel, inactive), content));
+  void loadAudit();
   await draw();
 }
 
@@ -1566,7 +1593,7 @@ async function slaCredits(body) {
       if (!st.outcome) return h('span', { class: 'muted' }, 'waiting');
       const b = { up: ['ok', 'up'], down: ['bad', 'DOWN'], skipped: ['', 'skipped'], auth: ['bad', 'login rejected'] }[st.outcome] || ['', st.outcome];
       return h('span', null, h('span', { class: `badge ${b[0]}` }, b[1]), ' ',
-        h('span', { class: 'muted', style: 'font-size:12px' }, [st.status ? `HTTP ${st.status}` : st.error, st.ms != null ? `${st.ms} ms` : null, st.lastAt ? ago(st.lastAt) : null, st.failingSince ? `failing since ${when(st.failingSince)}` : null].filter(Boolean).join(' · ')));
+        h('span', { class: 'muted', style: 'font-size:12px' }, [st.reused ? 'answered by PSArelay’s own traffic (no extra call)' : st.status ? `HTTP ${st.status}` : st.error, !st.reused && st.ms != null ? `${st.ms} ms` : null, st.lastAt ? ago(st.lastAt) : null, st.failingSince ? `failing since ${when(st.failingSince)}` : null].filter(Boolean).join(' · ')));
     };
     const plat = h('input', { type: 'text', id: 'slacp', placeholder: 'Platform, e.g. IT Glue', list: 'slaplats', style: 'min-width:160px' });
     const cname = h('input', { type: 'text', id: 'slacn', placeholder: 'Name, e.g. IT Glue API (US)', style: 'min-width:200px' });
@@ -1598,8 +1625,59 @@ async function slaCredits(body) {
         h('button', { class: 'primary', type: 'button', onclick: () => saveChecks(httpChecks, 'Saved.') }, 'Save')),
       cerr);
 
+    // ── the database's API usage: other integrations' share of the shared limit, and a notice to their vendor ──
+    const uerr = h('p', { class: 'error', role: 'alert' });
+    const usageBox = h('div', null, h('p', { class: 'muted' }, 'Loading usage…'));
+    const alertPct = h('input', { type: 'number', min: 0, max: 100, step: 5, value: s.usageAlertPct ?? 60, style: 'width:90px', 'aria-label': 'Spike alert at % of the limit' });
+    const nVendor = h('input', { type: 'text', placeholder: 'Vendor (e.g. the connector\'s maker)', maxlength: 200, 'aria-label': 'Vendor' });
+    const nInteg = h('input', { type: 'text', placeholder: 'Integration / API user, from Autotask\'s API Activity By Hour report', maxlength: 200, 'aria-label': 'Integration' });
+    const nDays = h('select', { 'aria-label': 'Period', style: 'width:auto' }, [7, 30, 90].map((d) => h('option', { value: d, selected: d === 30 ? true : null }, `Last ${d} days`)));
+    const nSubj = h('input', { type: 'text', readonly: true, 'aria-label': 'Notice subject' });
+    const nText = h('textarea', { rows: 14, 'aria-label': 'Notice text', style: 'width:100%;font-family:ui-monospace,monospace;font-size:13px' });
+    const noticeOut = h('div', { hidden: true }, h('label', null, 'Subject', nSubj), nText,
+      h('div', { class: 'row', style: 'gap:8px;margin-top:6px' },
+        h('button', { class: 'small', type: 'button', onclick: () => copyText(nSubj, 'Subject') }, 'Copy subject'),
+        h('button', { class: 'small primary', type: 'button', onclick: () => copyText(nText, 'Notice') }, 'Copy text')));
+    const usagePanel = h('section', { class: 'panel' },
+      h('h2', null, 'API usage — other integrations'),
+      h('p', { class: 'muted' }, 'Autotask allows 10,000 API calls an hour per database, shared by every integration. Autotask only reports the total, so PSArelay logs it about once a minute — from reads it already makes, no extra calls — next to its own count: the rest is other integrations. The log is evidence on Autotask claims (usage at the time of an outage: not a rate limit) and shows which hours other integrations spike. Which integration it was is in Autotask\'s API Activity By Hour report (Admin → Extensions & Integrations).'),
+      usageBox,
+      h('div', { class: 'row', style: 'gap:8px;align-items:center;margin-top:8px' },
+        h('label', { style: 'margin:0' }, 'Alert when other integrations use ', alertPct, ' % of the limit (0 = off)'),
+        h('button', { class: 'small', type: 'button', onclick: () => act(() => api('PUT', '/api/sla/settings', { usageAlertPct: Number(alertPct.value) }), 'Saved.') }, 'Save')),
+      h('h3', null, 'Notice to an integration\'s vendor'),
+      h('p', { class: 'muted' }, 'A draft asking the vendor to spread their load, with the burst hours from the log. Name the vendor and integration as Autotask\'s report shows them, then copy it into an email or their support portal.'),
+      h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' }, nVendor, nInteg, nDays,
+        h('button', { class: 'small primary', type: 'button', onclick: async () => {
+          try {
+            const x = await api('POST', '/api/sla/usage/notice', { vendor: nVendor.value, integration: nInteg.value, days: Number(nDays.value) });
+            nSubj.value = x.notice.subject; nText.value = x.notice.body; noticeOut.hidden = false;
+            toast(x.bursts ? `Draft built from ${x.bursts} burst hour(s).` : 'No bursts in that period — the draft says so.');
+          } catch (e) { toast(e.message); }
+        } }, 'Draft notice')),
+      noticeOut, uerr);
+    const loadUsage = async () => {
+      try {
+        const u = await api('GET', '/api/sla/usage?days=30');
+        const rep = u.report, n = u.now;
+        const pct = (v) => (rep.limit ? ` (${Math.round((v / rep.limit) * 1000) / 10}%)` : '');
+        const tz = rep.timeZone;
+        const at = (iso) => new Date(iso).toLocaleString('en-US', { timeZone: tz, weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+        usageBox.replaceChildren(
+          n ? h('p', null, h('strong', null, 'Now (last hour): '), `other integrations ${n.otherCalls.toLocaleString()} · PSArelay ${n.mcpCalls.toLocaleString()} · total ${n.tenantCalls.toLocaleString()}${n.partial ? ' (PSArelay restarted < 1 h ago — others read high)' : ''}`) : h('p', { class: 'muted' }, 'No usage reading yet since the server started.'),
+          rep.samples
+            ? h('p', null, `Last 30 days (${rep.samples.toLocaleString()} readings): other integrations typically ${rep.summary.typicalOthers.toLocaleString()} calls/hour, peak ${rep.summary.peakOthers.toLocaleString()}${pct(rep.summary.peakOthers)}. ${rep.summary.burstHours} hour(s) at ${rep.burstPct}%+ on ${rep.summary.daysWithBursts} day(s), ${rep.summary.afterHoursBursts} outside business hours (${tz}).`)
+            : h('p', { class: 'muted' }, 'The log is empty — it fills from now on (migration 0028).'),
+          rep.bursts.length ? h('div', { class: 'table-wrap' }, h('table', null,
+            h('thead', null, h('tr', null, h('th', null, `Hour (${tz})`), h('th', { class: 'num' }, 'Other integrations'), h('th', { class: 'num' }, 'PSArelay'), h('th', null, ''))),
+            h('tbody', null, rep.bursts.slice(0, 15).map((b) => h('tr', null,
+              h('td', null, at(b.hour)), h('td', { class: 'num' }, `${b.peakOthers.toLocaleString()}${pct(b.peakOthers)}`), h('td', { class: 'num' }, b.peakPsarelay.toLocaleString()),
+              h('td', null, b.businessHours ? '' : h('span', { class: 'badge warn' }, 'after hours'))))))) : null);
+      } catch (e) { usageBox.replaceChildren(); uerr.textContent = e.message; }
+    };
+
     // ── alerts & webhooks: which notification channels get each SLA event (the same channels as Notifications) ──
-    const SLA_EVENTS = ['sla.incident', 'sla.incident_resolved', 'sla.check_down', 'sla.check_back', 'sla.monthly_review', 'sla.claim_ready'];
+    const SLA_EVENTS = ['sla.incident', 'sla.incident_resolved', 'sla.check_down', 'sla.check_back', 'sla.monthly_review', 'sla.claim_ready', 'api.others_spike', 'api.others_back'];
     const aerr = h('p', { class: 'error', role: 'alert' });
     const alertsBox = h('div', null, h('p', { class: 'muted' }, 'Loading channels…'));
     const alertsPanel = h('section', { class: 'panel' },
@@ -1762,14 +1840,132 @@ async function slaCredits(body) {
       claimPanels,
       monthPanels,
       checksForm,
+      usagePanel,
       alertsPanel,
       watchForm,
       settingsForm,
       mailForm);
     void loadList();
     void loadAlerts();
+    void loadUsage();
   }
   await draw();
+}
+
+// ── Deletes: everything deleted in Autotask, who did it (where Autotask records it) and the last copy ──
+async function deletesPage(body) {
+  const state = { days: 30, kind: '', open: null };
+  async function draw() {
+    const r = await api('GET', `/api/audit/deletes?days=${state.days}`);
+    const rows = r.rows.filter((x) => !state.kind || x.label === state.kind);
+    const days = h('select', { 'aria-label': 'Period', style: 'width:auto', onchange: (e) => { state.days = Number(e.target.value); void draw(); } },
+      [7, 30, 90, 365].map((d) => h('option', { value: d, selected: d === state.days ? true : null }, `Last ${d} days`)));
+    const kind = h('select', { 'aria-label': 'Kind', style: 'width:auto', onchange: (e) => { state.kind = e.target.value; void draw(); } },
+      h('option', { value: '' }, 'Everything'), Object.keys(r.counts).sort().map((k) => h('option', { value: k, selected: k === state.kind ? true : null }, `${k} (${r.counts[k]})`)));
+    const copy = (c) => h('pre', { style: 'white-space:pre-wrap;font-size:12px;max-height:260px;overflow:auto;margin:6px 0' }, JSON.stringify(c, null, 2));
+    fill(body,
+      h('h1', null, 'Deletes'),
+      h('p', { class: 'muted' }, 'Everything PSArelay sees deleted in Autotask, kept for good. Autotask records who deleted a ticket, and time entries and notes on tickets and tasks. For service calls, to-dos, tasks, projects and contacts it records nothing, so PSArelay keeps the last copy it had and when it last saw it. Service calls and to-dos are checked every 15 minutes, everything else on each mirror sync or nightly. Each delete is sent to Notifications as "Something was deleted in Autotask".'),
+      r.shadow ? null : h('div', { class: 'banner' }, 'The Postgres mirror is not running on this server, so only deletes recorded earlier are shown.'),
+      h('section', { class: 'panel' },
+        h('div', { class: 'row', style: 'justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap' },
+          h('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap' }, ...Object.entries(r.counts).map(([k, v]) => h('span', { class: 'badge' }, `${k}: ${v}`)), !rows.length ? h('span', { class: 'muted' }, 'Nothing deleted in this period.') : null),
+          h('div', { class: 'row', style: 'gap:8px' }, kind, days, h('a', { class: 'button-link', href: `/api/audit/deletes/export?days=${state.days}`, download: '' }, 'Export CSV'))),
+        r.byPerson.length ? h('p', { class: 'muted', style: 'font-size:12.5px' }, `Deleted by (where Autotask records it): ${r.byPerson.map((p) => `${p.name || `#${p.id}`} ${p.deletes}`).join(' · ')}`) : null,
+        rows.length ? h('div', { class: 'table-wrap' }, h('table', null,
+          h('thead', null, h('tr', null, h('th', null, 'Deleted'), h('th', null, 'What'), h('th', null, 'On'), h('th', null, 'By'), h('th', null, ''))),
+          h('tbody', null, rows.slice(0, 500).flatMap((x) => {
+            const key = `${x.type}|${x.id}`, open = state.open === key;
+            const row = h('tr', null,
+              h('td', null, when(x.at), x.lastSeenAt && x.whoUnknown ? h('div', { class: 'muted', style: 'font-size:12px' }, `last seen ${when(x.lastSeenAt)}`) : null),
+              h('td', null, h('strong', null, `${x.label} #${x.id}`), x.reference ? ` ${x.reference}` : '', x.summary ? h('div', { class: 'muted', style: 'font-size:12.5px' }, x.summary) : null),
+              h('td', null, [x.parent ? `${x.parent.type} ${x.parent.reference || `#${x.parent.id}`}` : null, x.company ? x.company.name || `company #${x.company.id}` : null].filter(Boolean).join(' · ') || '—'),
+              h('td', null, x.deletedBy ? (x.deletedBy.name || `#${x.deletedBy.id}`) : h('span', { class: 'badge warn', title: 'Autotask does not record who deletes this kind of record' }, 'not recorded')),
+              h('td', null, x.lastCopy ? h('button', { class: 'small', type: 'button', onclick: () => { state.open = open ? null : key; void draw(); } }, open ? 'Hide copy' : 'Last copy') : null));
+            return open ? [row, h('tr', null, h('td', { colspan: 5 }, copy(x.lastCopy)))] : [row];
+          })))) : null));
+  }
+  try { await draw(); } catch (e) { fill(body, h('h1', null, 'Deletes'), h('p', { class: 'error' }, e.message)); }
+}
+
+// ── Staff activity: per person and business day — what they did in Autotask (mirror) and Microsoft sign-ins ──
+async function staffActivity(body) {
+  const state = { days: 30, open: null };
+  const SOURCE = { activity: 'Activity in Autotask only', entra: 'Microsoft sign-ins only', both: 'Both: activity and Microsoft sign-ins' };
+  async function draw() {
+    const r = await api('GET', `/api/staff?days=${state.days}`);
+    const rep = r.report, c = r.config;
+    const tz = rep.timeZone;
+    const t = (v) => (v ? new Date(v).toLocaleTimeString('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit' }) : '');
+    const wd = (d) => new Date(d + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' });
+    const days = h('select', { 'aria-label': 'Period', style: 'width:auto', onchange: (e) => { state.days = Number(e.target.value); void draw(); } },
+      [7, 14, 30, 60, 90].map((d) => h('option', { value: d, selected: d === state.days ? true : null }, `Last ${d} days`)));
+
+    const dayGrid = (p) => h('div', { class: 'table-wrap' }, h('table', null,
+      h('thead', null, h('tr', null, h('th', null, 'Day'), rep.usesSignIns ? h('th', null, 'Signed in') : null, h('th', null, 'First – last action'), h('th', { class: 'num' }, 'Actions'), h('th', null, 'What'))),
+      h('tbody', null, p.days.slice().reverse().map((d) => h('tr', { style: d.business ? '' : 'opacity:.55' },
+        h('td', null, wd(d.date), d.business && !d.actions && (!rep.usesSignIns || !d.signIns) ? h('span', { class: 'badge warn', style: 'margin-left:6px' }, 'idle') : null),
+        rep.usesSignIns ? h('td', null, d.signIns ? `${t(d.firstSignIn)}${d.signIns > 1 ? ` (${d.signIns}×)` : ''}` : '—', d.failedSignIns ? h('span', { class: 'muted' }, ` · ${d.failedSignIns} failed`) : null) : null,
+        h('td', null, d.actions ? `${t(d.firstAction)} – ${t(d.lastAction)}` : '—'),
+        h('td', { class: 'num' }, String(d.actions)),
+        h('td', { class: 'muted', style: 'font-size:12.5px' }, Object.entries(d.byKind).map(([k, n]) => `${n} ${k}${n === 1 ? '' : 's'}`).join(', ')))))));
+
+    const people = h('div', { class: 'table-wrap' }, h('table', null,
+      h('thead', null, h('tr', null, h('th', null, 'Person'), h('th', { class: 'num' }, 'Business days'), h('th', { class: 'num' }, 'Active'),
+        rep.usesSignIns ? h('th', { class: 'num' }, 'Signed in') : null, h('th', { class: 'num' }, 'Idle'),
+        rep.usesSignIns ? h('th', { class: 'num', title: 'Signed in but no recorded action' }, 'In, no action') : null,
+        h('th', null, 'Last action'), rep.usesSignIns ? h('th', null, 'Last sign-in') : null, h('th', null, ''))),
+      h('tbody', null, rep.people.flatMap((p) => {
+        const open = state.open === p.resourceId;
+        const row = h('tr', null,
+          h('td', null, h('strong', null, p.name), p.email ? h('div', { class: 'muted', style: 'font-size:12px' }, p.email) : null),
+          h('td', { class: 'num' }, String(p.businessDays)), h('td', { class: 'num' }, String(p.activeDays)),
+          rep.usesSignIns ? h('td', { class: 'num' }, String(p.signedInDays)) : null,
+          h('td', { class: 'num' }, p.idleDays ? h('span', { class: `badge ${p.idleDays >= 3 ? 'warn' : ''}` }, String(p.idleDays)) : '0'),
+          rep.usesSignIns ? h('td', { class: 'num' }, String(p.signedInNoActionDays)) : null,
+          h('td', null, p.lastAction ? when(p.lastAction) : 'none in period'),
+          rep.usesSignIns ? h('td', null, p.lastSignIn ? when(p.lastSignIn) : 'none in period') : null,
+          h('td', null, h('button', { class: 'small', type: 'button', onclick: () => { state.open = open ? null : p.resourceId; void draw(); } }, open ? 'Hide days' : 'Days')));
+        const cols = rep.usesSignIns ? 9 : 6;
+        return open ? [row, h('tr', null, h('td', { colspan: cols }, dayGrid(p)))] : [row];
+      }))));
+
+    // Sources: activity always works; Microsoft sign-ins need an Entra app.
+    const err = h('p', { class: 'error', role: 'alert' });
+    const src = h('select', { 'aria-label': 'Evidence source', style: 'width:auto' }, Object.entries(SOURCE).map(([v, l]) => h('option', { value: v, selected: c.source === v ? true : null, disabled: v !== 'activity' && !c.entra ? true : null }, l)));
+    const tenantId = h('input', { type: 'text', value: c.entra?.tenantId || '', placeholder: 'Directory (tenant) ID', 'aria-label': 'Tenant ID' });
+    const clientId = h('input', { type: 'text', value: c.entra?.clientId || '', placeholder: 'Application (client) ID', 'aria-label': 'Client ID' });
+    const secret = h('input', { type: 'password', autocomplete: 'new-password', placeholder: c.entra?.hasSecret ? 'Stored — leave empty to keep it' : 'Client secret', 'aria-label': 'Client secret' });
+    const appFilter = h('input', { type: 'text', value: c.entra?.appFilter || 'Autotask', placeholder: 'Autotask', 'aria-label': 'Autotask app name in Entra' });
+    const save = async (b, ok) => { err.textContent = ''; try { const x = await api('PUT', '/api/staff/config', b); toast(x.message || ok); await draw(); } catch (e) { err.textContent = e.message; } };
+    const sync = r.sync;
+    const sourcesPanel = h('section', { class: 'panel' },
+      h('h2', null, 'Sources'),
+      h('p', { class: 'muted' }, 'Autotask has no login history for staff, so the evidence comes from two places. Activity in Autotask (from the mirror, no setup): time entries, ticket notes, tickets created, tasks completed and ticket changes, per person and day. Microsoft sign-ins: if your staff sign in to Autotask with Microsoft, Entra records every sign-in to the Autotask app; PSArelay copies them every 15 minutes (Microsoft keeps them about 30 days). Microsoft does not record sign-outs.'),
+      h('div', { class: 'row', style: 'gap:8px;align-items:center' }, h('label', { style: 'margin:0' }, 'Use ', src), h('button', { class: 'small primary', type: 'button', onclick: () => save({ source: src.value }, 'Saved.') }, 'Save')),
+      h('h3', null, 'Microsoft sign-ins (Entra)'),
+      h('p', { class: 'muted' }, 'In Entra: App registrations → New registration → API permissions → Microsoft Graph → Application permissions: AuditLog.Read.All and Directory.Read.All → Grant admin consent → Certificates & secrets → New client secret. Reading the sign-in log needs Entra ID P1 (included in Microsoft 365 Business Premium). "Autotask app name" is how the Autotask enterprise app is named in Entra (sign-ins whose app name starts with it are copied).'),
+      h('div', { class: 'grid2', style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px' }, tenantId, clientId, secret, appFilter),
+      h('div', { class: 'row', style: 'gap:8px;margin-top:8px;flex-wrap:wrap' },
+        h('button', { class: 'small primary', type: 'button', onclick: () => save({ entra: { tenantId: tenantId.value, clientId: clientId.value, clientSecret: secret.value, appFilter: appFilter.value }, ...(c.entra ? {} : { source: 'both' }) }, 'Saved.') }, c.entra ? 'Save app' : 'Save app and use both'),
+        c.entra ? h('button', { class: 'small', type: 'button', onclick: async () => { err.textContent = ''; try { const x = await api('POST', '/api/staff/signins/sync', {}); toast(x.message); await draw(); } catch (e) { err.textContent = e.message; } } }, 'Read sign-ins now') : null,
+        c.entra ? h('button', { class: 'small danger', type: 'button', onclick: () => confirm('Remove the Entra app and its stored secret? Sign-ins already copied stay.') && save({ entra: null }, 'Removed.') }, 'Remove app') : null),
+      c.entra && sync.lastAt ? h('p', { class: sync.lastError ? 'error' : 'muted', style: 'font-size:12.5px' }, sync.lastError ? `Last read ${when(sync.lastAt)} failed: ${sync.lastError}` : `Last read ${when(sync.lastAt)}: ${sync.lastAdded} new sign-in(s).`) : null,
+      err);
+
+    fill(body,
+      h('h1', null, 'Staff activity'),
+      h('p', { class: 'muted' }, `Per person and business day (Mon–Fri, ${tz}): what each person did in Autotask${rep.usesSignIns ? ' and when they signed in with Microsoft' : ''}. ${rep.note}`),
+      h('section', { class: 'panel' },
+        h('div', { class: 'row', style: 'justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap' },
+          h('h2', { style: 'margin:0' }, `${rep.from} to ${rep.to} · ${rep.businessDates.length} business days`),
+          h('div', { class: 'row', style: 'gap:8px' }, days, h('a', { class: 'button-link', href: `/api/staff/export?days=${state.days}`, download: '' }, 'Export CSV'))),
+        h('p', { class: 'muted', style: 'font-size:12.5px' }, `Source: ${SOURCE[rep.source]}. Idle = a business day with no recorded action${rep.usesSignIns ? ' and no Microsoft sign-in' : ''}. Click Days for the day-by-day record.`),
+        rep.people.length ? people : h('p', { class: 'muted' }, 'No staff found in the mirror.'),
+        rep.unmatchedSignIns.length ? h('p', { class: 'muted', style: 'font-size:12.5px' }, `Sign-ins that matched nobody (their address isn't an email or username on an Autotask resource): ${rep.unmatchedSignIns.slice(0, 10).map((u) => `${u.upn} (${u.signIns})`).join(', ')}`) : null),
+      sourcesPanel);
+  }
+  try { await draw(); } catch (e) { fill(body, h('h1', null, 'Staff activity'), h('p', { class: 'error' }, e.message)); }
 }
 
 async function users(body) {

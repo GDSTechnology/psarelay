@@ -38,7 +38,7 @@ export const API_CHECK_PRESETS: Array<Omit<HttpCheck, 'id'>> = [
   ...['Concord', 'Vidal', 'Zinfandel', 'Pinotage', 'Merlot', 'Syrah'].map((p) => ({ platform: 'Datto RMM', name: `Datto RMM API (${p})`, url: `https://${p.toLowerCase()}-api.centrastage.net/api/v2/account` })),
 ];
 
-export interface ProbeResult { outcome: 'up' | 'down' | 'skipped' | 'auth'; status?: number; ms: number; error?: string }
+export interface ProbeResult { outcome: 'up' | 'down' | 'skipped' | 'auth'; status?: number; ms: number; error?: string; /** Answered from PSArelay's own recent traffic — no call made. */ reused?: boolean }
 
 type Fetch = (url: string, init: { method: string; redirect: 'manual'; headers: Record<string, string>; signal: AbortSignal }) => Promise<{ status: number; arrayBuffer(): Promise<ArrayBuffer> }>;
 
@@ -87,7 +87,7 @@ export function apiChecksFromInput(b: { autotask?: unknown; http?: unknown }, pr
 
 export interface CheckStatus {
   id: string; platform: string; name: string; target: string;
-  lastAt: string | null; outcome: ProbeResult['outcome'] | null; status: number | null; ms: number | null; error: string | null;
+  lastAt: string | null; outcome: ProbeResult['outcome'] | null; status: number | null; ms: number | null; error: string | null; reused: boolean;
   failingSince: string | null; stoppedReason: string | null;
 }
 const live = new Map<string, CheckStatus>();
@@ -191,7 +191,7 @@ export async function runDueChecks(
     const view = (r: ProbeResult | null, s: CheckState): CheckStatus => ({
       id: c.id, platform: c.platform, name: c.name, target: c.target, lastAt: r ? new Date(now).toISOString() : live.get(c.id)?.lastAt ?? null,
       outcome: r?.outcome ?? live.get(c.id)?.outcome ?? null, status: r ? r.status ?? null : live.get(c.id)?.status ?? null, ms: r ? r.ms : live.get(c.id)?.ms ?? null,
-      error: r ? r.error ?? null : live.get(c.id)?.error ?? null, failingSince: s.failingSince ? new Date(s.failingSince).toISOString() : null, stoppedReason: s.stopped,
+      error: r ? r.error ?? null : live.get(c.id)?.error ?? null, reused: r ? r.reused === true : live.get(c.id)?.reused ?? false, failingSince: s.failingSince ? new Date(s.failingSince).toISOString() : null, stoppedReason: s.stopped,
     });
     if (st.stopped || now < st.nextAt) { states.set(c.id, st); live.set(c.id, view(null, st)); return; }
     const r = await c.run();
