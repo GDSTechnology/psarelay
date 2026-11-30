@@ -70,6 +70,7 @@ import { auditApiUsers } from '../reports/api-user-audit.js';
 import { loadStaffConfig, saveStaffConfig, StaffInputError, staffConfigView, syncSignIns, syncState, usesEntra } from '../staff/signins.js';
 import { staffCsvRows, staffReport } from '../staff/activity.js';
 import { deleteReport } from '../audit/delete-watch.js';
+import { EditInputError, editReport, saveEditConfig } from '../audit/edit-watch.js';
 
 export interface AdminConsoleOptions {
   logger: Logger;
@@ -552,6 +553,33 @@ export function adminHandler(deps: AdminDeps) {
         lastCopy: x.lastCopy ? JSON.stringify(x.lastCopy) : '',
       }));
       return sendFile(res, `psarelay-deletes-last-${days}-days.csv`, 'text/csv; charset=utf-8', toCsv(rows));
+    }
+    // ── Edits (admins): who changed what — ticket history, mirror diffs of time entries / notes / calendar ──
+    if (path.startsWith('/api/audit/edits')) {
+      requireUser(ctx, 'admin');
+      if (!deps.pool) throw new HttpError(503, 'The edit watch needs Postgres and the mirror.', 'no_pg');
+      if (path === '/api/audit/edits/config' && method === 'PUT') {
+        const b = await readJson(req, 8 * 1024);
+        try {
+          const c = await saveEditConfig(deps.pool, b, ctx.user!.username);
+          void log(ctx, 'audit.edits_config', { ticketFields: c.ticketFields.length, timeByOthers: c.timeByOthers, notes: c.notes, calendar: c.calendar, maxCalls: c.maxCalls });
+          return send(res, 200, { ok: true, message: 'Saved.', config: c });
+        } catch (e) { if (e instanceof EditInputError) throw new HttpError(400, e.message, 'invalid'); throw e; }
+      }
+      if ((path === '/api/audit/edits' || path === '/api/audit/edits/export') && method === 'GET') {
+        const days = Math.min(400, Math.max(1, Number(new URL(req.url ?? '/', 'http://x').searchParams.get('days')) || 7));
+        const rep = await editReport(deps.pool, days);
+        if (path === '/api/audit/edits') return send(res, 200, { ...rep, shadow: !!getShadowRuntime() });
+        void log(ctx, 'audit.edits_export', { days });
+        const rows = rep.rows.map((x) => ({
+          changedAt: x.at, kind: x.label, id: x.id, reference: x.reference ?? '',
+          on: x.parent ? `${x.parent.type} ${x.parent.reference ?? `#${x.parent.id}`}` : '', company: x.company ? x.company.name ?? `#${x.company.id}` : '',
+          field: x.field ?? '', apiField: x.apiField ?? '', historyLabel: x.historyField ?? '', from: x.from ?? '', to: x.to ?? '',
+          changedBy: x.by ? x.by.name ?? `#${x.by.id}` : 'not recorded by Autotask', entryOf: x.owner ? x.owner.name ?? `#${x.owner.id}` : '',
+          system: x.system ? 'yes' : '', source: x.source,
+        }));
+        return sendFile(res, `psarelay-edits-last-${days}-days.csv`, 'text/csv; charset=utf-8', toCsv(rows));
+      }
     }
     // ── Staff activity (admins): per person and business day, actions from the mirror + Entra sign-ins (0029) ──
     if (path.startsWith('/api/staff')) {

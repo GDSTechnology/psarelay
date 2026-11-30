@@ -545,6 +545,33 @@ Notification `audit.deleted` per batch (critical at 10+). **Deletes** page (`GET
 `/api/audit/deletes/export`): one row per record (log's who + mirror's copy merged), kind filter, deleted-by counts.
 About 8 calls / 15 min. Full guide: website *Deletes*.
 
+### Edits (admins)
+
+TicketHistory is queryable only per ticket, and most other records keep no history at all. The edit watch
+(`src/audit/edit-watch.ts`, every 15 min inside the shadow sync, skipped with it and at ≥ 65% usage) fills
+`audit_event`:
+
+- **Ticket field changes, with who** (`source = 'ticket_history'`): runs the activity feed's `ingestActivity` (all three
+  feed sources). Every ticket whose `lastTrackedModificationDateTime` moved has its history read, 1 call per ticket,
+  at most `maxCalls` per run (default 40 = ≤ 160 calls/h, 1.6% of the limit). Tickets past the cap wait for the next run
+  (watermark held) and show as "waiting" on the page; raise the cap if that stays high.
+- **Mirror diffs** (`source = 'row_diff'`, 0 calls): ServiceCalls, CompanyToDos, and now TimeEntries (who =
+  `lastModifiedUserID`; `details.ownerResourceID` = whose entry), TicketNotes and Tasks (no editor recorded). Each diff
+  carries its parent ticket / task.
+
+Alerts: notification `audit.edited`, one per run, for the edits ticked under *Alerts and cost*: ticket fields named
+in the settings (default Company, Contract), a time entry changed by someone other than its owner, an edited note, optionally the calendar. System / workflow changes (resource 4) never
+alert. Settings in `admin_setting` 'audit.edits', run state + alert mark in 'audit.edits.state' (the first run sets
+the mark without alerting). Page `GET /api/audit/edits?days=7` (latest 5,000), CSV `/api/audit/edits/export`,
+settings `PUT /api/audit/edits/config`. Full guide: website *Edits*.
+
+Field names: TicketHistory writes the UI's labels, some of them old (the company is **Account**), and writes blanks
+as `[none selected]` or `[Blank]`. `TICKET_HISTORY_FIELDS` (src/utils/ticket-audit.ts) maps each label to the Tickets
+API field and the name shown (Account → companyID "Company", Location → companyLocationID, Primary Resource →
+assignedResourceID, Work Type → billingCodeID …). The ledger keeps the label as written, so event keys don't change.
+Page rows carry `field` (shown), `apiField` and `historyField`; an alert field matches any of the three, whole name
+only. Labels marked *seen* were read from live history rows; unknown labels (UDFs) keep their own name.
+
 ### Staff activity (admins)
 
 Autotask's API has no staff login history, and work in Autotask's web pages never reaches the API. The **Staff

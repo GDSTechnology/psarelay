@@ -106,10 +106,15 @@ export class ShadowStore {
       const old = byId.get(Number(r.id));
       if (!old) continue; // first sight (backfill / create) — not a change
       const at = modifiedAt(entity, r)?.toISOString() ?? new Date().toISOString();
+      const owner = entity.diff.ownerField && r[entity.diff.ownerField] != null ? Number(r[entity.diff.ownerField]) : null;
+      const parent = entity.diff.parent?.(r) ?? null;
       for (const f of entity.diff.fields) {
         const actor = entity.diff.actorField?.(f);
         const by = actor && r[actor] != null ? Number(r[actor]) : null;
-        events.push(...rowDiffEvents(entity.diff.type, Number(r.id), old, r, [f], at, by, { companyId: r.companyID != null ? Number(r.companyID) : null }));
+        events.push(...rowDiffEvents(entity.diff.type, Number(r.id), old, r, [f], at, by, {
+          companyId: r.companyID != null ? Number(r.companyID) : null, parent,
+          ...(owner != null ? { details: { ownerResourceID: owner } } : {}),
+        }));
       }
     }
     if (events.length) await this.onDiff(events);

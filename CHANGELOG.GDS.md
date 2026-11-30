@@ -93,7 +93,28 @@ Each entry lists the merge commit and the PR number. Brief section references
     instead of nightly.
   - Notification `audit.deleted` (critical at 10+ at once); page with kind / period filters, *Last copy*, deleted-by
     counts and CSV export. About 8 Autotask calls every 15 minutes.
-- Docs: website guides *SLA credits*, *Staff activity* and *Deletes*, ADMIN.md.
+- **Edits** (console page, admins; `src/audit/edit-watch.ts`): who changed what in Autotask, kept for good.
+  - Ticket field changes, with who: the activity feed's ingest (`ingestActivity`, tickets / notes / time entries) now
+    runs every 15 min inside the shadow sync, so every ticket the mirror saw change has its TicketHistory read (1 call
+    per ticket, capped: default 40 per run, 5–200 in the console; the rest waits, the watermark holds, shown as
+    "waiting"). Skipped at ≥ 65% API usage and whenever the sync is skipped.
+  - Mirror diffs (0 calls) for more entities: **TimeEntries** (hours, offset, times, date, summary / internal notes,
+    billing code, non-billable, role, contract, resource, ticket / task — with who, `lastModifiedUserID`, and whose
+    entry it is, `details.ownerResourceID`), **TicketNotes** (title, text, visibility, type — no editor in Autotask) and
+    **Tasks** (title, status, assignee, estimate, dates, phase, project). Diff events now carry the parent ticket /
+    task, and a change by resource 4 is marked system-generated.
+  - Notification `audit.edited` for watched edits only: ticket fields named in the settings (default
+    Company / Contract), a time entry changed by someone other than its owner, an edited note, and optionally
+    service calls / To-Dos. Never for workflow / system changes; the first run only sets the mark (`admin_setting`
+    'audit.edits.state').
+  - Canonical ticket field names: TicketHistory writes UI labels (the company is "Account"; blanks are
+    "[none selected]" / "[Blank]"). `TICKET_HISTORY_FIELDS` maps 34 labels, 25 of them seen in live history, to the
+    Tickets API field and a shown name (Account → companyID "Company", Primary Resource → assignedResourceID, Work
+    Type → billingCodeID …). The page and CSV show the name plus `apiField` and the history label; alert fields
+    match any of them, whole name only.
+  - Page: kind / person / period filters and search, system changes hidden by default, most-changed fields, last
+    check with calls used and tickets waiting, alert settings (`PUT /api/audit/edits/config`), CSV export. No migration.
+- Docs: website guides *SLA credits*, *Staff activity*, *Deletes* and *Edits*, ADMIN.md.
 
 ## v6.34.1 — 2026-11-27 — Outage alerts say what failed, and always say when it's back
 

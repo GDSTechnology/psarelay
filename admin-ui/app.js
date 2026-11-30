@@ -91,6 +91,7 @@ const ROUTES = [
   { hash: '#/sla', label: 'SLA credits', view: slaCredits, admin: true },
   { hash: '#/staff', label: 'Staff activity', view: staffActivity, admin: true },
   { hash: '#/deletes', label: 'Deletes', view: deletesPage, admin: true },
+  { hash: '#/edits', label: 'Edits', view: editsPage, admin: true },
   { hash: '#/activity', label: 'Activity', view: activity, admin: true },
   { hash: '#/account', label: 'Account', view: account },
 ];
@@ -1886,6 +1887,80 @@ async function deletesPage(body) {
           })))) : null));
   }
   try { await draw(); } catch (e) { fill(body, h('h1', null, 'Deletes'), h('p', { class: 'error' }, e.message)); }
+}
+
+// ── Edits: who changed what — ticket history (with who), mirror diffs of time entries, notes, tasks and the calendar ──
+async function editsPage(body) {
+  const state = { days: 7, kind: '', person: '', q: '', system: false, settings: false };
+  async function draw() {
+    const r = await api('GET', `/api/audit/edits?days=${state.days}`);
+    const q = state.q.trim().toLowerCase();
+    const rows = r.rows.filter((x) => (state.system || !x.system) && (!state.kind || x.label === state.kind)
+      && (!state.person || (state.person === 'unknown' ? !x.by : String(x.by?.id) === state.person))
+      && (!q || [x.reference, x.field, x.apiField, x.historyField, x.from, x.to, x.parent?.reference, x.company?.name, String(x.id)].some((v) => v && String(v).toLowerCase().includes(q))));
+    const sel = (label, value, opts, on) => h('select', { 'aria-label': label, style: 'width:auto', onchange: (e) => { on(e.target.value); void draw(); } },
+      opts.map(([v, l]) => h('option', { value: v, selected: String(v) === String(value) ? true : null }, l)));
+    const days = sel('Period', state.days, [1, 7, 30, 90, 365].map((d) => [d, d === 1 ? 'Last day' : `Last ${d} days`]), (v) => { state.days = Number(v); });
+    const kind = sel('Kind', state.kind, [['', 'Everything'], ...Object.keys(r.counts).sort().map((k) => [k, `${k} (${r.counts[k]})`])], (v) => { state.kind = v; });
+    const person = sel('Person', state.person, [['', 'Anyone'], ...r.byPerson.map((p) => [String(p.id), `${p.name || `#${p.id}`} (${p.edits})`]), ['unknown', 'Not recorded by Autotask']], (v) => { state.person = v; });
+    const search = h('input', { type: 'search', value: state.q, placeholder: 'Ticket, field or value', 'aria-label': 'Search', style: 'width:200px',
+      onchange: (e) => { state.q = e.target.value; void draw(); } });
+    const sys = h('label', { style: 'margin:0;font-size:13px' }, h('input', { type: 'checkbox', checked: state.system ? true : null, onchange: (e) => { state.system = e.target.checked; void draw(); } }), ' Show workflow / system changes');
+    const run = r.lastRun;
+    const status = !r.shadow ? h('div', { class: 'banner' }, 'The Postgres mirror is not running on this server, so only edits recorded earlier are shown.')
+      : !run ? h('p', { class: 'muted' }, 'The first check runs within 15 minutes of the server starting.')
+      : h('p', { class: run.error ? 'error' : 'muted', style: 'font-size:12.5px' },
+        `Last check ${when(run.at)}: `,
+        run.error ? `failed — ${run.error}` : run.skipped ? run.skipped : `${run.ticketsRead} ticket histories read in ${run.calls} call(s)${run.alerted ? `, ${run.alerted} alert(s) sent` : ''}.`,
+        run.waiting ? h('span', { class: 'badge warn', style: 'margin-left:6px', title: 'More tickets changed than the call cap allows per run; they are read on the next runs. Raise the cap under Settings if this stays high.' }, `${run.waiting} ticket(s) waiting`) : null);
+
+    const c = r.config;
+    const err = h('p', { class: 'error', role: 'alert' });
+    const fields = h('input', { type: 'text', value: c.ticketFields.join(', '), 'aria-label': 'Ticket fields to alert on', style: 'width:100%' });
+    const box = (k, label) => h('label', { style: 'display:block;margin:4px 0' }, h('input', { type: 'checkbox', checked: c[k] ? true : null, 'data-k': k }), ` ${label}`);
+    const boxes = [box('timeByOthers', 'A time entry changed by someone other than the person it belongs to'), box('notes', 'A ticket note’s text or visibility changed after it was written'), box('calendar', 'A service call or to-do rescheduled or changed (many are routine)')];
+    const maxCalls = h('input', { type: 'number', min: 5, max: 200, value: c.maxCalls, 'aria-label': 'Calls per 15 minutes', style: 'width:90px' });
+    const settings = h('section', { class: 'panel' },
+      h('h2', null, 'Alerts and cost'),
+      h('p', { class: 'muted' }, 'Watched edits are sent to Notifications as "A watched edit in Autotask" (tick it there for a channel). Workflow and system changes never alert.'),
+      h('label', null, 'Ticket fields (the whole field name: Company, Contract, Status… or the API name, e.g. companyID; comma-separated)', fields),
+      ...boxes,
+      h('label', { style: 'display:block;margin-top:8px' }, 'Ticket history reads per 15 minutes ', maxCalls, h('span', { class: 'muted', style: 'font-size:12.5px' }, ` One Autotask call per changed ticket. ${c.maxCalls} every 15 minutes is up to ${c.maxCalls * 4} calls an hour, ${Math.round(c.maxCalls * 4 / 100)}% of the 10,000-an-hour limit.`)),
+      h('div', { class: 'row', style: 'gap:8px;margin-top:8px' }, h('button', { class: 'small primary', type: 'button', onclick: async () => {
+        err.textContent = '';
+        const b = { ticketFields: fields.value, maxCalls: Number(maxCalls.value) };
+        for (const el of boxes) { const i = el.querySelector('input'); b[i.dataset.k] = i.checked; }
+        try { const x = await api('PUT', '/api/audit/edits/config', b); toast(x.message); await draw(); } catch (e) { err.textContent = e.message; }
+      } }, 'Save')),
+      err);
+
+    fill(body,
+      h('h1', null, 'Edits'),
+      h('p', { class: 'muted' }, 'Who changed what in Autotask, kept for good. Ticket changes come from Autotask’s ticket history, with who made them: every ticket that changes is read every 15 minutes. Time entries, ticket notes, tasks, service calls and to-dos are compared with the mirror’s last copy, so the old and new values are kept even where Autotask keeps none. Time entries record who changed them; for the others Autotask records nobody.'),
+      status,
+      h('section', { class: 'panel' },
+        h('div', { class: 'row', style: 'justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap' },
+          h('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap' }, ...Object.entries(r.counts).map(([k, v]) => h('span', { class: 'badge' }, `${k}: ${v}`)), !r.rows.length ? h('span', { class: 'muted' }, 'No edits recorded in this period.') : null),
+          h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' }, search, kind, person, days, h('a', { class: 'button-link', href: `/api/audit/edits/export?days=${state.days}`, download: '' }, 'Export CSV'))),
+        h('div', { class: 'row', style: 'justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:6px' }, sys,
+          r.byField.length ? h('span', { class: 'muted', style: 'font-size:12.5px' }, `Most changed: ${r.byField.slice(0, 6).map((f) => `${f.field} ${f.edits}`).join(' · ')}`) : null),
+        r.truncated ? h('p', { class: 'muted' }, 'Showing the latest 5,000 edits of this period; the export has the same rows. Pick a shorter period to see older ones.') : null,
+        rows.length ? h('div', { class: 'table-wrap' }, h('table', null,
+          h('thead', null, h('tr', null, h('th', null, 'Changed'), h('th', null, 'What'), h('th', null, 'Field'), h('th', null, 'From → to'), h('th', null, 'By'))),
+          h('tbody', null, rows.slice(0, 1000).map((x) => h('tr', { style: x.system ? 'opacity:.6' : '' },
+            h('td', null, when(x.at)),
+            h('td', null, h('strong', null, `${x.label} ${x.reference || `#${x.id}`}`),
+              [x.parent ? `on ${x.parent.type} ${x.parent.reference || `#${x.parent.id}`}` : null, x.company ? x.company.name || `company #${x.company.id}` : null].filter(Boolean).length
+                ? h('div', { class: 'muted', style: 'font-size:12px' }, [x.parent ? `on ${x.parent.type} ${x.parent.reference || `#${x.parent.id}`}` : null, x.company ? x.company.name || `company #${x.company.id}` : null].filter(Boolean).join(' · ')) : null),
+            h('td', null, x.field || '—'),
+            h('td', { style: 'font-size:12.5px;max-width:420px;overflow-wrap:anywhere' }, h('span', { class: 'muted' }, x.from ?? '(empty)'), ' → ', x.to ?? '(empty)'),
+            h('td', null, x.by ? (x.by.name || `#${x.by.id}`) : h('span', { class: 'badge warn', title: 'Autotask does not record who changes this kind of record' }, 'not recorded'),
+              x.owner ? h('div', { class: 'badge warn', style: 'margin-top:2px', title: 'Changed by someone other than the person the entry belongs to' }, `${x.owner.name || `#${x.owner.id}`}’s entry`) : null,
+              x.system ? h('div', { class: 'muted', style: 'font-size:12px' }, 'workflow / system') : null)))))) : null,
+        rows.length > 1000 ? h('p', { class: 'muted' }, `Showing 1,000 of ${rows.length}; narrow the filters or export the CSV.`) : null),
+      settings);
+  }
+  try { await draw(); } catch (e) { fill(body, h('h1', null, 'Edits'), h('p', { class: 'error' }, e.message)); }
 }
 
 // ── Staff activity: per person and business day — what they did in Autotask (mirror) and Microsoft sign-ins ──

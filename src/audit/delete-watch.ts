@@ -147,7 +147,7 @@ export async function pollDeleteLogs(d: LogDeps): Promise<AuditEvent[]> {
   return fresh;
 }
 
-async function resourceNames(db: Queryable): Promise<Map<number, string>> {
+export async function resourceNames(db: Queryable): Promise<Map<number, string>> {
   const r = await db.query<{ data: Data }>(`SELECT data FROM shadow_record WHERE entity = 'Resources'`).catch(() => ({ rows: [] as Array<{ data: Data }> }));
   return new Map(r.rows.map((x) => [Number(x.data.id), `${x.data.firstName ?? ''} ${x.data.lastName ?? ''}`.trim() || `#${x.data.id}`]));
 }

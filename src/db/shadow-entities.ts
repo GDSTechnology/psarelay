@@ -28,7 +28,15 @@ export interface ShadowEntity {
    * compared old → new and recorded as audit events (the editor is unknown —
    * these entities aren't webhook-capable and don't record who changed them).
    */
-  diff?: { type: 'serviceCall' | 'todo'; fields: string[]; actorField?: (field: string) => string | null };
+  diff?: {
+    type: 'serviceCall' | 'todo' | 'timeEntry' | 'ticketNote' | 'task'; fields: string[];
+    /** The field naming who made the change, when the entity records it (TimeEntries: lastModifiedUserID). */
+    actorField?: (field: string) => string | null;
+    /** The field naming whose record it is (TimeEntries: resourceID) — an edit by someone else is flagged. */
+    ownerField?: string;
+    /** The parent record (a time entry's / note's ticket or task). */
+    parent?: (row: Record<string, unknown>) => { type: 'ticket' | 'task'; id: number } | null;
+  };
   /**
    * Not verified on every tenant: possible last-modified fields, resolved at
    * sync start from the entity's field list (the first that exists and is
@@ -47,7 +55,13 @@ export interface ShadowEntity {
   refreshEveryMinutes?: number;
 }
 
-const lowerBoundAtLeast = (filters: ShadowFilter[], fields: string[], cutoffDay: string): boolean =>
+const recordParent = (r: Record<string, unknown>): { type: 'ticket' | 'task'; id: number } | null => {
+  const id = (v: unknown) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+  const t = id(r.ticketID), k = id(r.taskID);
+  return t != null ? { type: 'ticket', id: t } : k != null ? { type: 'task', id: k } : null;
+};
+
+const lowerBoundAtLeast =(filters: ShadowFilter[], fields: string[], cutoffDay: string): boolean =>
   filters.some((f) => (f.op === 'gte' || f.op === 'gt') && fields.includes(String(f.field)) && String(f.value ?? '').slice(0, 10) >= cutoffDay);
 
 export const SHADOW_ENTITIES: ShadowEntity[] = [
@@ -64,9 +78,15 @@ export const SHADOW_ENTITIES: ShadowEntity[] = [
     name: 'TimeEntries', watermarkField: 'lastModifiedDateTime', createField: 'createDateTime',
     window: (c) => ({ op: 'gte', field: 'dateWorked', value: c }),
     windowCovers: (fs, c) => lowerBoundAtLeast(fs, ['dateWorked'], c),
+    // Edit watch: hours, times and billing changed after entry, with who (lastModifiedUserID) and whose entry it is.
+    diff: { type: 'timeEntry', fields: ['hoursWorked', 'offsetHours', 'dateWorked', 'startDateTime', 'endDateTime', 'summaryNotes', 'internalNotes', 'billingCodeID', 'isNonBillable', 'roleID', 'contractID', 'resourceID', 'ticketID', 'taskID'],
+      actorField: () => 'lastModifiedUserID', ownerField: 'resourceID', parent: (r) => recordParent(r) },
   },
   // Project work: small (≈1.9k tasks / 160 projects at GDS) — mirrored whole, no window.
-  { name: 'Tasks', watermarkField: 'lastActivityDateTime', createField: 'createDateTime' },
+  {
+    name: 'Tasks', watermarkField: 'lastActivityDateTime', createField: 'createDateTime',
+    diff: { type: 'task', fields: ['title', 'status', 'assignedResourceID', 'estimatedHours', 'startDateTime', 'endDateTime', 'phaseID', 'projectID'] },
+  },
   { name: 'Projects', watermarkField: 'lastActivityDateTime', createField: 'createDateTime' },
   // Scheduling + CRM admin work (≈4.5k service calls / ≈12.8k To-Dos at GDS): whole, with row diffs.
   {
@@ -96,6 +116,8 @@ export const SHADOW_ENTITIES: ShadowEntity[] = [
     watermarkCandidates: ['lastActivityDate', 'lastModifiedDateTime'], refreshEveryMinutes: 60,
     window: (c) => ({ op: 'gte', field: 'createDateTime', value: c }),
     windowCovers: (fs, c) => lowerBoundAtLeast(fs, ['createDateTime'], c),
+    // Edit watch: a note's text or visibility changed after it was written (Autotask records no editor).
+    diff: { type: 'ticketNote', fields: ['title', 'description', 'publish', 'noteType'], parent: (r) => recordParent(r) },
   },
 
   // ── Billing / financial review (2026-10-08) ─────────────────────────────

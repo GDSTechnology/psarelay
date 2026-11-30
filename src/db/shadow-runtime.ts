@@ -24,6 +24,8 @@ import { getPool } from './pool.js';
 import { loadPgFlags } from './config.js';
 import { ShadowStore, Freshness } from './shadow-store.js';
 import { DELETE_CHECK_MS, FAST_WINDOW_DAYS, handleGone, pollDeleteLogs } from '../audit/delete-watch.js';
+import { EDIT_CHECK_MS, runEditWatch } from '../audit/edit-watch.js';
+import { defaultTimeZone } from '../utils/timezone.js';
 import { AuditLedger } from './audit-ledger.js';
 import { ShadowSync, RunReport } from './shadow-sync.js';
 import { SHADOW_ENTITIES, shadowEntity } from './shadow-entities.js';
@@ -107,6 +109,7 @@ export function initShadow(service: AutotaskService, logger: Logger, env: NodeJS
     insert: (events) => ledger.insert(events),
   }).catch((err) => logger.warn('delete watch: could not check vanished records (continuing)', err));
   let lastDeleteCheck = 0;
+  let lastEditCheck = 0;
   const sync = new ShadowSync(() => service.httpClient(), store, logger, {
     maxCallsPerRun: intEnv(env.MCP_PG_SHADOW_MAX_CALLS_PER_RUN, 100),
     pauseAtPct: intEnv(env.MCP_PG_SHADOW_PAUSE_AT_PCT, 85),
@@ -184,6 +187,18 @@ export function initShadow(service: AutotaskService, logger: Logger, env: NodeJS
             db: pool, insert: (events) => ledger.insert(events),
             query: (entity, filter) => http.query<Record<string, unknown>>(entity, filter as never, { maxRecords: 500, noCache: true }),
           })).catch((err) => logger.warn('delete watch: delete logs could not be read (continuing)', err));
+        }
+        // Edit watch, every 15 min (src/audit/edit-watch.ts): history of the tickets that changed (capped), then alerts.
+        if (!report.skipped && now.getTime() - lastEditCheck >= EDIT_CHECK_MS) {
+          lastEditCheck = now.getTime();
+          const http = await service.httpClient();
+          const run = await runJob('edit watch', () => runEditWatch({
+            db: pool, timeZone: defaultTimeZone(),
+            feed: { ledger, store, http, service },
+            usagePct: async () => { const u = await service.getApiUsage(); return 'usedPct' in u.autotask ? (u.autotask.usedPct ?? null) : null; },
+          }));
+          if (run.error) logger.warn(`edit watch: ${run.error} (continuing)`);
+          else if (!run.skipped) logger.info(`edit watch: ${run.calls} call(s), ${run.ticketsRead} ticket histories read${run.waiting ? `, ${run.waiting} waiting for the next run` : ''}${run.alerted ? `, ${run.alerted} alert(s)` : ''}`);
         }
         // Nightly deletion sweep for the big tables, once per day in the configured hour.
         if (!report.skipped && now.getUTCHours() === reconcileHour) {

@@ -39,6 +39,7 @@ export default defineConfig({
 						{ label: 'SLA credits', slug: 'guides/sla-credits' },
 						{ label: 'Staff activity', slug: 'guides/staff-activity' },
 						{ label: 'Deletes', slug: 'guides/deletes' },
+						{ label: 'Edits', slug: 'guides/edits' },
 					],
 				},
 				{

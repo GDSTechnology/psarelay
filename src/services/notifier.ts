@@ -30,7 +30,7 @@ export type NotifyEventType =
   | 'sla.claim_ready'
   | 'sla.incident' | 'sla.incident_resolved' | 'sla.check_down' | 'sla.check_back' | 'sla.monthly_review'
   | 'api.others_spike' | 'api.others_back'
-  | 'audit.deleted';
+  | 'audit.deleted' | 'audit.edited';
 
 export const NOTIFY_EVENTS: Array<{ type: Exclude<NotifyEventType, 'test'>; label: string; severity: NotifySeverity }> = [
   { type: 'auth.held', label: 'Autotask login HELD (needs Retry now)', severity: 'critical' },
@@ -68,6 +68,7 @@ export const NOTIFY_EVENTS: Array<{ type: Exclude<NotifyEventType, 'test'>; labe
   { type: 'api.others_spike', label: 'Other integrations are using a large share of the Autotask API limit (a spike)', severity: 'warning' },
   { type: 'api.others_back', label: 'Their usage dropped back (always sent where the spike alert went)', severity: 'info' },
   { type: 'audit.deleted', label: 'Something was deleted in Autotask (service calls, to-dos, tasks, notes, time entries…)', severity: 'warning' },
+  { type: 'audit.edited', label: 'A watched edit in Autotask (ticket company / contract, someone else’s time entry, an edited note…)', severity: 'warning' },
   { type: 'vendor.notice_due', label: 'A customer price change takes effect within 30 days with no notice recorded', severity: 'warning' },
 ];
 

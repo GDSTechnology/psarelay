@@ -94,6 +94,63 @@ export const HISTORY_FIELD_PICKLIST: Record<string, string> = {
   'issue type': 'issueType', 'sub-issue type': 'subIssueType', 'ticket type': 'ticketType',
 };
 
+/**
+ * TicketHistory field label → the Tickets API field and the name PSArelay shows. TicketHistory writes the
+ * Autotask UI's labels, not API names, and some are old: the company is "Account". The labels marked (seen)
+ * were read from live TicketHistory rows (2026-02 → 2026-11); the rest follow the UI's label for the field.
+ * Blank values are written "[none selected]" or "[Blank]".
+ */
+export const TICKET_HISTORY_FIELDS: Record<string, { apiField: string; label: string }> = {
+  account: { apiField: 'companyID', label: 'Company' }, // seen
+  location: { apiField: 'companyLocationID', label: 'Company location' }, // seen
+  contact: { apiField: 'contactID', label: 'Contact' }, // seen
+  contract: { apiField: 'contractID', label: 'Contract' }, // seen
+  opportunity: { apiField: 'opportunityID', label: 'Opportunity' }, // seen
+  status: { apiField: 'status', label: 'Status' }, // seen
+  queue: { apiField: 'queueID', label: 'Queue' }, // seen
+  priority: { apiField: 'priority', label: 'Priority' }, // seen
+  'ticket type': { apiField: 'ticketType', label: 'Ticket type' }, // seen
+  'primary resource': { apiField: 'assignedResourceID', label: 'Primary resource' }, // seen
+  'primary resource role': { apiField: 'assignedResourceRoleID', label: 'Primary resource role' }, // seen
+  'secondary resources': { apiField: 'TicketSecondaryResources', label: 'Secondary resources' }, // seen
+  'work type': { apiField: 'billingCodeID', label: 'Work type' }, // seen
+  'purchase order number': { apiField: 'purchaseOrderNumber', label: 'Purchase order number' }, // seen
+  'estimated hours': { apiField: 'estimatedHours', label: 'Estimated hours' }, // seen
+  'due date': { apiField: 'dueDateTime', label: 'Due date' }, // seen
+  'complete date': { apiField: 'completedDate', label: 'Complete date' }, // seen
+  'completed by': { apiField: 'completedByResourceID', label: 'Completed by' }, // seen
+  'first response date/time': { apiField: 'firstResponseDateTime', label: 'First response' }, // seen
+  'resolution plan date/time': { apiField: 'resolutionPlanDateTime', label: 'Resolution plan' }, // seen
+  'last customer notification date': { apiField: 'lastCustomerNotificationDateTime', label: 'Last customer notification' }, // seen; API name from the REST reference, not checked live
+  'co-managed visibility': { apiField: 'isVisibleToComanaged', label: 'Co-managed visibility' }, // seen; API name from the REST reference, not checked live
+  'checklist item deleted': { apiField: 'TicketChecklistItems', label: 'Checklist item deleted' }, // seen
+  'last activity date': { apiField: 'lastActivityDate', label: 'Last activity' }, // seen (noise)
+  'last tracked modification date': { apiField: 'lastTrackedModificationDateTime', label: 'Last tracked change' }, // seen (noise)
+  source: { apiField: 'source', label: 'Source' },
+  'issue type': { apiField: 'issueType', label: 'Issue type' },
+  'sub-issue type': { apiField: 'subIssueType', label: 'Sub-issue type' },
+  title: { apiField: 'title', label: 'Title' },
+  description: { apiField: 'description', label: 'Description' },
+  resolution: { apiField: 'resolution', label: 'Resolution' },
+  'service level agreement': { apiField: 'serviceLevelAgreementID', label: 'SLA' },
+  'configuration item': { apiField: 'configurationItemID', label: 'Configuration item' },
+  project: { apiField: 'projectID', label: 'Project' },
+};
+
+/** A TicketHistory field label's canonical names; an unknown label (a UDF, say) keeps its own name. */
+export function canonicalHistoryField(field: string | null | undefined): { apiField: string | null; label: string } | null {
+  if (field == null || String(field).trim() === '') return null;
+  const hit = TICKET_HISTORY_FIELDS[String(field).trim().toLowerCase()];
+  return hit ? { apiField: hit.apiField, label: hit.label } : { apiField: null, label: String(field).trim() };
+}
+
+/** TicketHistory's blank markers ("[none selected]", "[Blank]", "[none]") → null. */
+export const historyBlank = (v: string | null | undefined): string | null => {
+  if (v == null) return null;
+  const t = String(v).trim();
+  return t === '' || /^\[(none\b.*|blank)\]$/i.test(t) ? null : t;
+};
+
 /** Reference fields on Tickets resolved to names, grouped by the entity that names them. */
 export const TICKET_RESOURCE_FIELDS = [
   'assignedResourceID', 'creatorResourceID', 'completedByResourceID', 'lastActivityResourceID',
