@@ -4,6 +4,14 @@ Task management: Task Master (`task-master` CLI; config in `.taskmaster/`).
 Workflow defaults (commits, changelog, memory) come from the global `~/.claude/CLAUDE.md`.
 
 ## Learnings
+## Learnings - 2026-11-30
+
+- **TicketHistory names fields by their UI label, not the API name, and some labels are old**: the company is
+  "Account", the company location "Location", the assignee "Primary Resource", the billing code "Work Type".
+  Blanks are written "[none selected]" or "[Blank]". `TICKET_HISTORY_FIELDS` (utils/ticket-audit.ts) is the
+  canonical label → API field / shown name map; 25 labels there were seen in real rows. Never rewrite the stored
+  `field` / values in `audit_event`: they feed `historyEventKey`, so a change would duplicate re-read history.
+
 ## Learnings - 2026-11-19
 
 - **`TicketAdditionalContacts` is a child entity of Tickets** (`id`, `ticketID`, `contactID`; create / query /

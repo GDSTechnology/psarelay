@@ -463,6 +463,130 @@ A list of capabilities to build, so a missing tool is captured instead of worked
 
 The same request again (same title, ignoring case and punctuation) counts another occurrence instead of adding a row. Admins set the status (open → planned → built, or declined / duplicate) and priority. A resolution note says which tool or release covers it. A request marked built or declined that is reported again reopens. Stored in Postgres (migration 0014).
 
+### SLA credits (admins)
+
+Downtime on the Kaseya platforms you watch is logged (migration 0027), from three sources:
+
+- **Kaseya's status page** (`status.kaseya.com`, every Kaseya platform: Autotask zones, Datto RMM, IT Glue, BCDR,
+  VSA, …). Under **What to watch**, tick whole platforms or single components (your Autotask zone, your RMM platform,
+  your IT Glue region). Open incidents are read every 2 min, the recent list (with resolution times) every 30 min,
+  into `kaseya_incident`. An incident belongs to a platform when it names a ticked component.
+- **This server's own Autotask measurement** (checkbox, on by default): every tenant-wide outage breaker opening
+  (5+ network errors / 5xx in a minute across 3+ modules), from detection until a call gets through
+  (`autotask_outage`). Filed under *Autotask PSA*.
+- **API checks** (`src/sla/api-checks.ts`, panel **API checks**): this server calls each API itself every minute
+  (every 15 s while failing) — catches blips Kaseya never posts. Autotask: signed-in `GET /ThresholdInformation`
+  (~1,440 calls/day; never while the API login is paused; a 401 stops the check until the settings are saved again).
+  Other platforms: an unauthenticated GET of the API address (presets for Kaseya Quote Manager, myITprocess, ConnectBooster, IT Glue and each Datto RMM platform); any
+  answer below 500 (401 included) = up. A run of failures is one `api_check_outage` row, first failure → first success.
+
+Major and critical incidents count; minor (degraded) ones only when **Also count minor incidents** is on;
+advisories never. Measured outages count when Autotask answered HTTP 5xx (no-answer ones may be this server's own
+connection). Kaseya's impact rating is not always right — a long feature bug can be "Critical", an API outage
+"Minor" — so every period has a **Count / Don't count** switch (kept in the settings, logged). Overlaps are merged
+and clipped to the month.
+
+On the 1st at 06:00 UTC, when **Draft last month's claims** is on, each watched platform whose counted downtime
+reaches the threshold gets a draft (`sla_claim`, one per month and platform) and the **SLA credit claim ready**
+notification fires. **Claim settings → Submit claims by** picks how it reaches Kaseya: **Kaseya's portal** (default —
+**Copy** / **Copy text**, an **Open Kaseya portal** button when the portal address is set, then **Mark as submitted**
+with the portal's case number, `sla_claim.sent_ref`) or **email from Microsoft 365** (**Send by email** from a mailbox
+set up under *Send by email (Microsoft 365)*: Entra app with the Mail.Send application permission + an application
+access policy limiting it to that mailbox; secret encrypted with `MCP_SECRET_KEY`; **Send test** mails the mailbox
+itself; a `sending` state blocks a double send, a failure goes back to draft). A submitted claim is never rebuilt.
+
+**Alerts** (Notifications): *Kaseya posted an incident on a platform you watch* (new incident on a ticked component,
+or its impact rose) with *That Kaseya incident is resolved*; *An SLA API check is failing* (2 failed checks in a row)
+with *That API check works again*. Each all-clear is paired with its own incident / check run (`pairKey`) and goes
+where the alert went. Incidents already resolved when first read don't alert. **SLA review on the 1st**
+(`sla.monthly_review`, 06:00 UTC, once a month — remembered in `admin_setting` 'sla.config' → `review`): per watched
+platform last month's downtime, uptime and claim state, plus older drafts still to submit — sent even for a clean
+month. The page's **Alerts and webhooks** panel ticks these events per notification channel (it edits the channels'
+event lists, other events kept). JSON-webhook channels also get a `data` object with the details. **Build claim draft**
+works for this or last month at any time. Every change is in the Activity log. `SLA_STATUS_PAGE_URL` overrides the
+status page address (default `https://status.kaseya.com`).
+
+The Autotask API check is free while PSArelay is busy: an Autotask answer (< 500) to any PSArelay call in the last
+minute is the check. Otherwise it makes one `GET /ThresholdInformation` (≤ ~60/h), recorded as a usage reading.
+
+**API usage log** (migration 0028 `api_usage_sample`, `src/sla/api-usage.ts`): Autotask's limit is 10,000 calls an
+hour per database, shared by all integrations, and the API gives only the total. At most one row a minute from usage
+reads PSArelay already makes: total, PSArelay's own calls, others = total − PSArelay (`psarelay_partial` for an hour
+after a restart). Kept 400 days. Autotask claim periods PSArelay measured get the peak usage at the time ("not a rate
+limit", left out at 90%+). **API usage — other integrations** panel: now / 30 days, burst hours (after-hours marked;
+business hours = the bulk default, Mon–Fri 07–19 America/New_York), the spike alert level (`usageAlertPct`, default 60,
+0 = off; `api.others_spike` after two readings at the level, `api.others_back` 10 points under, paired) and **Draft
+notice** — copy-and-paste text asking an integration's vendor to spread its load. Whose calls they were is only in
+Autotask's API Activity By Hour report.
+
+**API users — still in use?** (Actors page, `GET /api/actors/api-users?days=90`, `src/reports/api-user-audit.ts`):
+every API user (licenseType 7, not resource 4) with its last write in the mirror (Tickets, TicketNotes, TimeEntries,
+Tasks, Projects, CompanyToDos, ServiceCalls, Companies creator / last-activity fields, plus `audit_event`), 30 / 90-day
+counts and Active / Quiet / No writes seen / Deactivated. Postgres only. Reads are invisible to it.
+Full setup: website guide *SLA credits*.
+
+### Deletes (admins)
+
+Autotask logs who deleted tickets, and time entries / notes on tickets and tasks (DeletedTicketLogs,
+DeletedTicketActivityLogs, DeletedTaskActivityLogs); service calls, To-Dos, tasks, projects and contacts vanish without
+a record. The delete watch (`src/audit/delete-watch.ts`, run inside the shadow sync, skipped with it under high usage)
+keeps both in `audit_event` (`action = 'delete'`), permanently:
+
+- `source = 'delete_log'`: the three logs every 15 min from a checkpoint (`admin_setting` 'audit.deletes', 15-min
+  overlap; the first read 30 days back, stored without alerts), with `resource_id` = who, plus the mirror's last copy
+  of the time entry / note / ticket when it has one.
+- `source = 'mirror_gone'`: every row `ShadowStore.markDeleted` marks (`onGone`), confirmed first by an `id in` query
+  (rows still in Autotask are restored), for ServiceCalls, CompanyToDos, Tasks, Projects, Tickets, TimeEntries,
+  TicketNotes and Contacts — with the last copy (`details.lastCopy`) and `details.lastSeenAt`; no actor.
+- ServiceCalls / CompanyToDos with `startDateTime` in the last 30 days or later: id-only check every 15 min
+  (`ShadowSync.reconcileWindow`, ≤ 20 calls each), not just nightly.
+
+Notification `audit.deleted` per batch (critical at 10+). **Deletes** page (`GET /api/audit/deletes?days=30`, CSV
+`/api/audit/deletes/export`): one row per record (log's who + mirror's copy merged), kind filter, deleted-by counts.
+About 8 calls / 15 min. Full guide: website *Deletes*.
+
+### Edits (admins)
+
+TicketHistory is queryable only per ticket, and most other records keep no history at all. The edit watch
+(`src/audit/edit-watch.ts`, every 15 min inside the shadow sync, skipped with it and at ≥ 65% usage) fills
+`audit_event`:
+
+- **Ticket field changes, with who** (`source = 'ticket_history'`): runs the activity feed's `ingestActivity` (all three
+  feed sources). Every ticket whose `lastTrackedModificationDateTime` moved has its history read, 1 call per ticket,
+  at most `maxCalls` per run (default 40 = ≤ 160 calls/h, 1.6% of the limit). Tickets past the cap wait for the next run
+  (watermark held) and show as "waiting" on the page; raise the cap if that stays high.
+- **Mirror diffs** (`source = 'row_diff'`, 0 calls): ServiceCalls, CompanyToDos, and now TimeEntries (who =
+  `lastModifiedUserID`; `details.ownerResourceID` = whose entry), TicketNotes and Tasks (no editor recorded). Each diff
+  carries its parent ticket / task.
+
+Alerts: notification `audit.edited`, one per run, for the edits ticked under *Alerts and cost*: ticket fields named
+in the settings (default Company, Contract), a time entry changed by someone other than its owner, an edited note, optionally the calendar. System / workflow changes (resource 4) never
+alert. Settings in `admin_setting` 'audit.edits', run state + alert mark in 'audit.edits.state' (the first run sets
+the mark without alerting). Page `GET /api/audit/edits?days=7` (latest 5,000), CSV `/api/audit/edits/export`,
+settings `PUT /api/audit/edits/config`. Full guide: website *Edits*.
+
+Field names: TicketHistory writes the UI's labels, some of them old (the company is **Account**), and writes blanks
+as `[none selected]` or `[Blank]`. `TICKET_HISTORY_FIELDS` (src/utils/ticket-audit.ts) maps each label to the Tickets
+API field and the name shown (Account → companyID "Company", Location → companyLocationID, Primary Resource →
+assignedResourceID, Work Type → billingCodeID …). The ledger keeps the label as written, so event keys don't change.
+Page rows carry `field` (shown), `apiField` and `historyField`; an alert field matches any of the three, whole name
+only. Labels marked *seen* were read from live history rows; unknown labels (UDFs) keep their own name.
+
+### Staff activity (admins)
+
+Autotask's API has no staff login history, and work in Autotask's web pages never reaches the API. The **Staff
+activity** page (`GET /api/staff?days=30`, CSV `GET /api/staff/export`, `src/staff/`) shows, per person and business
+day (Mon–Fri, bulk default time zone): actions from the mirror (TimeEntries `resourceID`, TicketNotes / Tickets
+`creatorResourceID`, Tasks `completedByResourceID`, non-system `audit_event` rows) with first / last time, and — when
+set up — Microsoft Entra sign-ins to the Autotask app (migration 0029 `staff_signin`; Graph `auditLogs/signIns`
+filtered by `startswith(appDisplayName, <app name>)`, every 15 min with a 15-min overlap, the first read 30 days back;
+app-only token, AuditLog.Read.All + Directory.Read.All, Entra ID P1; secret encrypted with `MCP_SECRET_KEY`; kept 400
+days). **Sources → Use**: activity / Microsoft sign-ins / both (`admin_setting` 'staff.config'). People: active
+resources, not licenseType 7, not resource 4, not non-human in the actor registry; sign-ins match by email / email2 /
+email3 / userName. Idle = a business day with no action (and no sign-in when used). Holidays and leave are unknown;
+Entra logs no sign-outs. Viewing and exporting are in the Activity log (`staff.view`, `staff.export`).
+Full guide: website *Staff activity*.
+
 ### Notifications (Discord, Teams, Slack, any webhook)
 
 The **Notifications** page posts an alert to a chat channel when something
@@ -477,6 +601,12 @@ trips. Each channel picks its own events:
 | Mirror sync error on an entity; mirror consistency check needs attention | warning |
 | A write **failed after writing** (half-applied: n8n / Hermes change) | critical |
 | A burst of tool errors (5+ in 5 minutes) | warning |
+| Monthly SLA credit claims to Kaseya are drafted, ready to submit | info |
+| SLA review on the 1st: last month per watched platform, and claims still to submit | info |
+| Kaseya posted an incident on a platform you watch (SLA credits) | warning |
+| That Kaseya incident is resolved (always sent where the incident went) | info |
+| An SLA API check is failing (a Kaseya platform API is down) | warning |
+| That API check works again (always sent where its failure went) | info |
 
 **How often you hear about it**
 - The server checks every 20 seconds.

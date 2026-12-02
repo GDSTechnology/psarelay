@@ -13,7 +13,7 @@ const src = (outage: OutageStatus | null, outageSeconds: number, now: number): W
   backpressure: () => assessBackpressure({ usage, auth: null, cooldownSeconds: 0, queued: 0, now, outageSeconds, outage }),
   lastRun: () => null, lastVerify: () => null, toolErrors: () => [],
 });
-const down: OutageStatus = { seconds: 30, awaitingTest: false, since: new Date(NOW).toISOString(), failures: 6, endpoints: ['Tickets', 'Companies', 'TimeEntries'], lastError: 'HTTP 503: Service Unavailable' };
+const down: OutageStatus = { seconds: 30, awaitingTest: false, since: new Date(NOW).toISOString(), failures: 6, endpoints: ['Tickets', 'Companies', 'TimeEntries'], lastError: 'HTTP 503: Service Unavailable', httpStatuses: [503], networkErrors: 0 };
 const waiting: OutageStatus = { ...down, seconds: 0, awaitingTest: true };
 
 beforeEach(() => { process.env.AUTOTASK_OUTAGE_FAILURES = '5'; }); // setup.ts turns the breaker off
@@ -21,9 +21,9 @@ afterEach(() => { _resetUpstreamGuard(); process.env.AUTOTASK_OUTAGE_FAILURES = 
 
 test('the outage breaker reports what failed, and stays "awaiting a test" until a call gets through', () => {
   const t = 'tenant';
-  for (const [i, ep] of ['Tickets', 'Tickets', 'Companies', 'TimeEntries', 'Tickets'].entries()) recordTransientFailure(t, ep, `HTTP 503 #${i}`, NOW + i);
+  for (const [i, ep] of ['Tickets', 'Tickets', 'Companies', 'TimeEntries', 'Tickets'].entries()) recordTransientFailure(t, ep, `HTTP 503 #${i}`, NOW + i, i === 2 ? undefined : 503);
   const o = outageStatus(t, NOW + 10)!;
-  expect(o).toMatchObject({ seconds: 30, awaitingTest: false, failures: 5, endpoints: ['Tickets', 'Companies', 'TimeEntries'], lastError: 'HTTP 503 #4' });
+  expect(o).toMatchObject({ seconds: 30, awaitingTest: false, failures: 5, endpoints: ['Tickets', 'Companies', 'TimeEntries'], lastError: 'HTTP 503 #4', httpStatuses: [503], networkErrors: 1 });
   expect(outageStatus(t, NOW + 31_000)).toMatchObject({ seconds: 0, awaitingTest: true });
   recordSuccess(t, 'Tickets');
   expect(outageStatus(t, NOW + 32_000)).toBeNull();
@@ -73,6 +73,18 @@ test('the all-clear reaches every channel that heard the STOP — even one that 
   n.emit(stop); n.emit(back);
   await n.flush();
   expect(sent).toEqual([]);
+});
+
+test('paired by key: two incidents open at once — each resolution ends only its own incident', async () => {
+  const sent: string[] = [];
+  const fetch = jest.fn(async (_url: string, init: { body: string }) => { sent.push(JSON.parse(init.body).embeds?.[0]?.title ?? ''); return { ok: true, status: 204, headers: { get: () => null }, text: async () => '' }; });
+  const n = new Notifier({ fetch: fetch as never });
+  n.setChannels([{ id: 'c', name: 'c', kind: 'discord', url: 'https://discord.com/api/webhooks/c/x', events: ['sla.incident'], enabled: true }]);
+  const inc = (k: string) => ({ type: 'sla.incident' as const, severity: 'warning' as const, title: `open ${k}`, detail: 'x', dedupeKey: `sla.incident:${k}`, pairKey: k });
+  const res = (k: string) => ({ type: 'sla.incident_resolved' as const, severity: 'info' as const, title: `resolved ${k}`, detail: 'y', clears: ['sla.incident' as const], pairKey: k });
+  n.emit(inc('a')); n.emit(inc('b')); n.emit(res('a')); n.emit(res('a')); n.emit(res('b')); n.emit(res('zzz'));
+  await n.flush();
+  expect(sent.map((t) => t.replace(/^.*?(open|resolved)/, '$1'))).toEqual(['open a', 'open b', 'resolved a', 'resolved b']);
 });
 
 test('spoken durations', () => {

@@ -60,6 +60,17 @@ import { M365Store, notAPerson, resourceName, validTenantId } from '../security/
 import { clearM365Cache, m365Status } from '../security/m365-auth.js';
 import { COPILOT_TOKEN_STORE_CLIENT_ID } from '../security/entra.js';
 import { CHANNEL_KINDS, ChannelInputError, NOTIFY_SETTING_KEY, channelFromInput, channelLogDetails, channelView, parseStoredChannels } from './notifications.js';
+import { notifyIncidentChanges, pollStatusPage, SLA_SETTING_KEY, SlaInputError, SlaStore } from '../sla/store.js';
+import { sendGraphMail } from '../sla/graph-mail.js';
+import { monthStart, previousMonth, selectionFromInput, settingsFromInput, watchedPlatforms } from '../sla/claim.js';
+import { fetchPlatforms as fetchStatusPlatforms, statusPageUrl } from '../sla/status-page.js';
+import { API_CHECK_PRESETS, apiChecksFromInput, checkStatuses } from '../sla/api-checks.js';
+import { USAGE_ALERT_DEFAULT_PCT, usageReport, vendorNotice } from '../sla/api-usage.js';
+import { auditApiUsers } from '../reports/api-user-audit.js';
+import { loadStaffConfig, saveStaffConfig, StaffInputError, staffConfigView, syncSignIns, syncState, usesEntra } from '../staff/signins.js';
+import { staffCsvRows, staffReport } from '../staff/activity.js';
+import { deleteReport } from '../audit/delete-watch.js';
+import { EditInputError, editReport, saveEditConfig } from '../audit/edit-watch.js';
 
 export interface AdminConsoleOptions {
   logger: Logger;
@@ -527,6 +538,111 @@ export function adminHandler(deps: AdminDeps) {
       const rt = getShadowRuntime();
       return send(res, 200, { runs: rt ? await rt.store.verifyRuns(14).catch(() => []) : [] });
     }
+    // ── Deletes (admins): everything deleted in Autotask, with who (where Autotask records it) and the last copy ──
+    if ((path === '/api/audit/deletes' || path === '/api/audit/deletes/export') && method === 'GET') {
+      requireUser(ctx, 'admin');
+      if (!deps.pool) throw new HttpError(503, 'The delete watch needs Postgres and the mirror.', 'no_pg');
+      const days = Math.min(400, Math.max(1, Number(new URL(req.url ?? '/', 'http://x').searchParams.get('days')) || 30));
+      const rep = await deleteReport(deps.pool, days);
+      if (path === '/api/audit/deletes') return send(res, 200, { ...rep, shadow: !!getShadowRuntime() });
+      void log(ctx, 'audit.deletes_export', { days });
+      const rows = rep.rows.map((x) => ({
+        deletedAt: x.at, kind: x.label, id: x.id, reference: x.reference ?? '', what: x.summary ?? '',
+        parent: x.parent ? `${x.parent.type} ${x.parent.reference ?? `#${x.parent.id}`}` : '', company: x.company ? x.company.name ?? `#${x.company.id}` : '',
+        deletedBy: x.deletedBy ? x.deletedBy.name ?? `#${x.deletedBy.id}` : 'not recorded by Autotask', lastSeenBeforeDelete: x.lastSeenAt ?? '', source: x.sources.join(' + '),
+        lastCopy: x.lastCopy ? JSON.stringify(x.lastCopy) : '',
+      }));
+      return sendFile(res, `psarelay-deletes-last-${days}-days.csv`, 'text/csv; charset=utf-8', toCsv(rows));
+    }
+    // ── Edits (admins): who changed what — ticket history, mirror diffs of time entries / notes / calendar ──
+    if (path.startsWith('/api/audit/edits')) {
+      requireUser(ctx, 'admin');
+      if (!deps.pool) throw new HttpError(503, 'The edit watch needs Postgres and the mirror.', 'no_pg');
+      if (path === '/api/audit/edits/config' && method === 'PUT') {
+        const b = await readJson(req, 8 * 1024);
+        try {
+          const c = await saveEditConfig(deps.pool, b, ctx.user!.username);
+          void log(ctx, 'audit.edits_config', { ticketFields: c.ticketFields.length, timeByOthers: c.timeByOthers, notes: c.notes, calendar: c.calendar, maxCalls: c.maxCalls });
+          return send(res, 200, { ok: true, message: 'Saved.', config: c });
+        } catch (e) { if (e instanceof EditInputError) throw new HttpError(400, e.message, 'invalid'); throw e; }
+      }
+      if ((path === '/api/audit/edits' || path === '/api/audit/edits/export') && method === 'GET') {
+        const days = Math.min(400, Math.max(1, Number(new URL(req.url ?? '/', 'http://x').searchParams.get('days')) || 7));
+        const rep = await editReport(deps.pool, days);
+        if (path === '/api/audit/edits') return send(res, 200, { ...rep, shadow: !!getShadowRuntime() });
+        void log(ctx, 'audit.edits_export', { days });
+        const rows = rep.rows.map((x) => ({
+          changedAt: x.at, kind: x.label, id: x.id, reference: x.reference ?? '',
+          on: x.parent ? `${x.parent.type} ${x.parent.reference ?? `#${x.parent.id}`}` : '', company: x.company ? x.company.name ?? `#${x.company.id}` : '',
+          field: x.field ?? '', apiField: x.apiField ?? '', historyLabel: x.historyField ?? '', from: x.from ?? '', to: x.to ?? '',
+          changedBy: x.by ? x.by.name ?? `#${x.by.id}` : 'not recorded by Autotask', entryOf: x.owner ? x.owner.name ?? `#${x.owner.id}` : '',
+          system: x.system ? 'yes' : '', source: x.source,
+        }));
+        return sendFile(res, `psarelay-edits-last-${days}-days.csv`, 'text/csv; charset=utf-8', toCsv(rows));
+      }
+    }
+    // ── Staff activity (admins): per person and business day, actions from the mirror + Entra sign-ins (0029) ──
+    if (path.startsWith('/api/staff')) {
+      requireUser(ctx, 'admin');
+      if (!deps.pool) throw new HttpError(503, 'Staff activity reads the Postgres mirror.', 'no_pg');
+      const tenant = (opts.apiUsername ?? '').toLowerCase();
+      const pool = deps.pool;
+      const q = new URL(req.url ?? '/', 'http://x').searchParams;
+      const wrapStaff = async <T>(f: () => Promise<T>): Promise<T> => {
+        try { return await f(); } catch (e) {
+          if (e instanceof StaffInputError) throw new HttpError(400, e.message, 'invalid');
+          if (/staff_signin/.test(String(e))) throw new HttpError(503, 'Run the database migrations (0029) first.', 'migration');
+          throw e;
+        }
+      };
+      const report = async () => {
+        const c = await loadStaffConfig(pool);
+        const days = Math.min(180, Math.max(1, Number(q.get('days')) || 30));
+        return { c, r: await staffReport(pool, tenant, { days, source: c.source, usesSignIns: usesEntra(c) }) };
+      };
+      if (path === '/api/staff' && method === 'GET') {
+        return wrapStaff(async () => {
+          const { c, r } = await report();
+          void log(ctx, 'staff.view', { days: r.days });
+          return send(res, 200, { config: staffConfigView(c), sync: syncState(), report: r });
+        });
+      }
+      if (path === '/api/staff/export' && method === 'GET') {
+        return wrapStaff(async () => {
+          const { r } = await report();
+          void log(ctx, 'staff.export', { days: r.days });
+          return sendFile(res, `psarelay-staff-activity-${r.from}-to-${r.to}.csv`, 'text/csv; charset=utf-8', toCsv(staffCsvRows(r)));
+        });
+      }
+      if (path === '/api/staff/config' && method === 'PUT') {
+        return wrapStaff(async () => {
+          const b = await readJson(req, 8 * 1024);
+          const c = await saveStaffConfig(pool, b, ctx.user!.username);
+          void log(ctx, 'staff.config', { source: c.source, entra: !!c.entra });
+          return send(res, 200, { ok: true, message: 'Saved.', config: staffConfigView(c) });
+        });
+      }
+      if (path === '/api/staff/signins/sync' && method === 'POST') {
+        return wrapStaff(async () => {
+          let added: number;
+          try { added = await syncSignIns(pool, tenant); } catch (e) {
+            if (e instanceof StaffInputError) throw e;
+            throw new HttpError(502, e instanceof Error ? e.message : String(e), 'graph');
+          }
+          void log(ctx, 'staff.signins_sync', { added });
+          return send(res, 200, { ok: true, message: `Read Microsoft's sign-in log: ${added} new sign-in(s).` });
+        });
+      }
+      throw new HttpError(404, 'Not found.');
+    }
+    if (path === '/api/actors/api-users' && method === 'GET') {
+      requireUser(ctx);
+      if (!deps.pool) throw new HttpError(503, 'The API-user audit reads the Postgres mirror.', 'no_pg');
+      const q = new URL(req.url ?? '/', 'http://x').searchParams;
+      const quietDays = Math.min(365, Math.max(7, Number(q.get('days')) || 90));
+      const mcpApiUserId = await opts.service.resolveApiUserResourceId().catch(() => null);
+      try { return send(res, 200, await auditApiUsers(deps.pool, { mcpApiUserId, quietDays })); } catch (e) { throw new HttpError(503, e instanceof Error ? e.message : String(e)); }
+    }
     if (path === '/api/actors' && method === 'GET') {
       requireUser(ctx);
       const q = new URL(req.url ?? '/', 'http://x').searchParams;
@@ -618,6 +734,180 @@ export function adminHandler(deps: AdminDeps) {
       void log(ctx, 'action.shadow_sync');
       void rt.runNow().catch((e) => opts.logger.error('admin: manual shadow sync failed', e));
       return send(res, 202, { ok: true, message: 'Sync started. Refresh the status in a minute to see the result.' });
+    }
+
+    // ── SLA credits (Kaseya platform downtime → monthly credit claims, copied into an email by an admin) ──
+    if (path.startsWith('/api/sla')) {
+      requireUser(ctx, 'admin');
+      if (!deps.pool) throw new HttpError(503, 'SLA credits need Postgres.', 'no_pg');
+      const tenant = (opts.apiUsername ?? '').toLowerCase();
+      if (!tenant) throw new HttpError(503, 'No Autotask API user is configured.', 'no_tenant');
+      const pool = deps.pool;
+      const sla = new SlaStore(pool, tenant);
+      const wrap = async <T>(f: () => Promise<T>): Promise<T> => {
+        try { return await f(); } catch (e) {
+          if (e instanceof SlaInputError) throw new HttpError(400, e.message, 'invalid');
+          if (/autotask_outage|kaseya_incident|sla_claim/.test(String(e))) throw new HttpError(503, 'Run the database migrations (0027) first.', 'migration');
+          throw e;
+        }
+      };
+      const platformList = async () => {
+        try { return await fetchStatusPlatforms(); } catch (e) {
+          throw new HttpError(502, `Couldn't read Kaseya's status page (${statusPageUrl()}): ${(e as Error).message}`, 'status_page');
+        }
+      };
+      const claimMatch = /^\/api\/sla\/claims\/(\d+)(\/sent|\/send|\/dismiss)?$/.exec(path);
+      if (path === '/api/sla/mail' && (method === 'PUT' || method === 'DELETE')) {
+        return wrap(async () => {
+          const b = method === 'DELETE' ? null : await readJson(req, 16 * 1024) as Record<string, unknown>;
+          await sla.saveMail(b, ctx.user!.username);
+          const v = await sla.mail();
+          void log(ctx, method === 'DELETE' ? 'sla.mail_removed' : 'sla.mail_changed', v ? { tenantId: v.tenantId, clientId: v.clientId, sender: v.sender } : {});
+          return send(res, 200, { ok: true, mail: v });
+        });
+      }
+      if (path === '/api/sla/mail/test' && method === 'POST') {
+        return wrap(async () => {
+          const cfg = await sla.mailConfig();
+          try {
+            await sendGraphMail(cfg, { to: [cfg.sender], subject: 'PSArelay test — SLA credit mail', text: `Sent from the PSArelay console by ${ctx.user!.username}. If this arrived, SLA credit claims can be emailed from ${cfg.sender}.` });
+          } catch (e) {
+            void log(ctx, 'sla.mail_tested', { ok: false, error: (e as Error).message.slice(0, 300) });
+            return send(res, 200, { ok: false, message: (e as Error).message });
+          }
+          void log(ctx, 'sla.mail_tested', { ok: true, sender: cfg.sender });
+          return send(res, 200, { ok: true, message: `Test sent to ${cfg.sender} (to itself). Check that mailbox's inbox.` });
+        });
+      }
+      if (path === '/api/sla' && method === 'GET') {
+        return wrap(async () => {
+          const settings = await sla.load();
+          const thisMonth = monthStart(new Date());
+          const lastMonth = previousMonth(thisMonth);
+          const months = [];
+          for (const m of [thisMonth, lastMonth]) months.push({ month: m.toISOString().slice(0, 10), platforms: await sla.draftsFor(m) });
+          return send(res, 200, { settings, mail: await sla.mail(), statusPage: statusPageUrl(), months, claims: await sla.claims(), checks: checkStatuses(), checkPresets: API_CHECK_PRESETS });
+        });
+      }
+      // The usage log (migration 0028): other integrations' share of the database's API limit, and a vendor notice.
+      if ((path === '/api/sla/usage' && method === 'GET') || (path === '/api/sla/usage/notice' && method === 'POST')) {
+        const q = new URL(req.url ?? '/', 'http://x').searchParams;
+        const b: Record<string, unknown> = method === 'POST' ? await readJson(req, 8 * 1024) : {};
+        const days = Math.min(400, Math.max(1, Math.round(Number(b.days ?? q.get('days') ?? 30)) || 30));
+        try {
+          const settings = await sla.load();
+          const report = await usageReport(pool, tenant, days, settings.usageAlertPct || USAGE_ALERT_DEFAULT_PCT);
+          if (method === 'GET') return send(res, 200, { report: { ...report, hours: undefined }, hours: report.hours.slice(-24 * 7), now: outsideTraffic(), alertPct: settings.usageAlertPct });
+          const str = (k: string) => (typeof b[k] === 'string' ? (b[k] as string).slice(0, 200) : undefined);
+          void log(ctx, 'sla.vendor_notice', { days });
+          return send(res, 200, { notice: vendorNotice(report, { vendor: str('vendor'), integration: str('integration'), from: str('from') ?? (settings.reference || undefined) }), bursts: report.bursts.length });
+        } catch (e) {
+          if (/api_usage_sample/.test(String(e))) throw new HttpError(503, 'Run the database migrations (0028) first.', 'migration');
+          throw e;
+        }
+      }
+      if (path === '/api/sla/platforms' && method === 'GET') {
+        return send(res, 200, { statusPage: statusPageUrl(), platforms: await platformList() });
+      }
+      if (path === '/api/sla/settings' && method === 'PUT') {
+        return wrap(async () => {
+          const b = await readJson(req, 64 * 1024) as Record<string, unknown>;
+          const prev = await sla.load();
+          let s;
+          try {
+            s = settingsFromInput(b, prev);
+            if (b.monitor && typeof b.monitor === 'object') {
+              const m = b.monitor as Record<string, unknown>;
+              const ticked = (Array.isArray(m.platforms) ? m.platforms.length : 0) + (Array.isArray(m.components) ? m.components.length : 0);
+              s.monitor = selectionFromInput(m, ticked ? await platformList() : [], prev.monitor);
+            }
+            if (b.apiChecks && typeof b.apiChecks === 'object') s.apiChecks = apiChecksFromInput(b.apiChecks as Record<string, unknown>, prev.apiChecks);
+          } catch (e) { if (e instanceof HttpError) throw e; throw new HttpError(400, (e as Error).message, 'invalid'); }
+          await sla.saveSettings(s, ctx.user!.username);
+          // Pick up recent incidents for newly ticked platforms right away (the background poll does the rest).
+          if (s.monitor.platforms.length + s.monitor.components.length > 0) {
+            await pollStatusPage(pool, 'recent').then((p) => notifyIncidentChanges(p.changes, s), () => undefined);
+          }
+          void log(ctx, 'sla.settings_changed', {
+            enabled: s.enabled, delivery: s.delivery, thresholdMinutes: s.thresholdMinutes, measuredAutotask: s.monitor.measuredAutotask,
+            platforms: watchedPlatforms(s.monitor, s.apiChecks), apiChecks: { autotask: s.apiChecks.autotask, http: s.apiChecks.http.map((c) => c.url) },
+          });
+          return send(res, 200, { ok: true });
+        });
+      }
+      if (path === '/api/sla/refresh' && method === 'POST') {
+        return wrap(async () => {
+          let n: number;
+          try {
+            const settings = await sla.load();
+            const recent = await pollStatusPage(pool, 'recent');
+            const open = await pollStatusPage(pool, 'unresolved');
+            notifyIncidentChanges([...recent.changes, ...open.changes], settings);
+            n = recent.count + open.count;
+          } catch (e) {
+            throw new HttpError(502, `Couldn't read Kaseya's status page: ${(e as Error).message}`, 'status_page');
+          }
+          return send(res, 200, { ok: true, message: `Read ${n} incident(s) from ${statusPageUrl()}.` });
+        });
+      }
+      if (path === '/api/sla/override' && method === 'POST') {
+        return wrap(async () => {
+          const b = await readJson(req, 4 * 1024) as { key?: unknown; counted?: unknown };
+          const counted = b.counted === true ? true : b.counted === false ? false : null;
+          await sla.setOverride(String(b.key ?? ''), counted, ctx.user!.username);
+          void log(ctx, 'sla.period_override', { key: String(b.key), counted });
+          return send(res, 200, { ok: true, message: counted === null ? 'Back to the rules.' : counted ? 'Counted.' : 'Left out.' });
+        });
+      }
+      if (path === '/api/sla/claims/build' && method === 'POST') {
+        return wrap(async () => {
+          const b = await readJson(req, 4 * 1024) as { month?: string; platform?: string };
+          let month: Date;
+          try { month = monthStart(String(b.month ?? '')); } catch { throw new HttpError(400, 'month must be YYYY-MM.', 'invalid'); }
+          if (month.getTime() > monthStart(new Date()).getTime()) throw new HttpError(400, 'That month hasn\'t started.', 'invalid');
+          const platform = String(b.platform ?? '');
+          const [draft] = await sla.draftsFor(month, Date.now(), platform);
+          if (!draft) throw new HttpError(400, `${platform || 'That platform'} isn't being watched.`, 'invalid');
+          const row = await sla.saveDraft(draft, { force: true });
+          if (!row) throw new HttpError(409, `The ${draft.platform} claim for ${draft.monthLabel} was already sent — it is kept as sent.`, 'sent');
+          void log(ctx, 'sla.claim_built', { month: draft.month, platform: draft.platform, downtimeSeconds: draft.downtimeSeconds, incidents: draft.countedIncidents });
+          return send(res, 200, { ok: true, claim: row, qualifies: draft.qualifies });
+        });
+      }
+      if (claimMatch) {
+        const id = idParam(claimMatch[1]);
+        return wrap(async () => {
+          if (!claimMatch[2] && method === 'PUT') {
+            const b = await readJson(req, 64 * 1024) as Record<string, unknown>;
+            const row = await sla.editDraft(id, { subject: b.subject, bodyText: b.bodyText });
+            void log(ctx, 'sla.claim_edited', { id, month: row.month, platform: row.platform });
+            return send(res, 200, { ok: true, claim: row });
+          }
+          if (claimMatch[2] === '/dismiss' && method === 'POST') {
+            await sla.dismiss(id, ctx.user!.username);
+            void log(ctx, 'sla.claim_dismissed', { id });
+            return send(res, 200, { ok: true });
+          }
+          if (claimMatch[2] === '/sent' && method === 'POST') {
+            const b = await readJson(req, 4 * 1024) as { ref?: unknown };
+            const row = await sla.markSent(id, ctx.user!.username, b.ref == null ? null : String(b.ref));
+            void log(ctx, 'sla.claim_marked_sent', { id, month: row.month, platform: row.platform, ref: row.sentRef });
+            return send(res, 200, { ok: true, message: row.sentRef ? `Marked as sent (case ${row.sentRef}).` : 'Marked as sent.', claim: row });
+          }
+          if (claimMatch[2] === '/send' && method === 'POST') {
+            let row;
+            try { row = await sla.send(id, ctx.user!.username); } catch (e) {
+              if (e instanceof SlaInputError) throw e;
+              void log(ctx, 'sla.claim_send_failed', { id, error: (e as Error).message.slice(0, 300) });
+              return send(res, 200, { ok: false, message: (e as Error).message });
+            }
+            void log(ctx, 'sla.claim_sent', { id, month: row.month, platform: row.platform, to: row.to, cc: row.cc, from: row.sentFrom });
+            return send(res, 200, { ok: true, message: `Sent to ${row.to.join(', ')} from ${row.sentFrom}.`, claim: row });
+          }
+          throw new HttpError(404, 'Not found.');
+        });
+      }
+      throw new HttpError(404, 'Not found.');
     }
 
     // ── notifications (Discord / Teams / Slack / JSON webhooks) ──
@@ -1242,6 +1532,7 @@ export async function startAdminConsole(opts: AdminConsoleOptions): Promise<Admi
       // Notification channels live beside the settings but aren't one (their URLs are secrets).
       getNotifier().setChannels(parseStoredChannels(saved[NOTIFY_SETTING_KEY]));
       delete saved[NOTIFY_SETTING_KEY];
+      delete saved[SLA_SETTING_KEY]; // SLA credit settings + the mail app's sealed secret: read by SlaStore
       const dropped = loadOverrides(saved);
       if (dropped.length) opts.logger.warn(`admin: ignored invalid saved setting(s): ${dropped.join(', ')}`);
       applySettings();

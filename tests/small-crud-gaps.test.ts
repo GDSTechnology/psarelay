@@ -165,6 +165,9 @@ describe('sales follow-up helpers', () => {
 });
 
 describe('createSalesFollowup', () => {
+  // The fixtures plan for 2026-12-01; freeze the clock before it so "in the past" never trips (only Date is faked).
+  beforeAll(() => jest.useFakeTimers({ now: new Date('2026-11-25T12:00:00Z'), doNotFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'setImmediate', 'clearImmediate', 'nextTick', 'queueMicrotask', 'hrtime', 'performance'] }));
+  afterAll(() => jest.useRealTimers());
   const picklist = [{ value: 1, label: 'General' }, { value: 3, label: 'Sales' }];
   const tables = () => ({
     Opportunities: [{ id: 50, companyID: 0, contactID: 60, title: 'Firewall refresh', stage: 2, status: 1 }],
