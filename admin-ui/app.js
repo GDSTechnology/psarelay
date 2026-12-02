@@ -88,6 +88,10 @@ const ROUTES = [
   { hash: '#/integrations', label: 'Integrations', view: integrations, admin: true },
   { hash: '#/users', label: 'Users', view: users, admin: true },
   { hash: '#/m365', label: 'Microsoft 365', view: m365, admin: true },
+  { hash: '#/sla', label: 'SLA credits', view: slaCredits, admin: true },
+  { hash: '#/staff', label: 'Staff activity', view: staffActivity, admin: true },
+  { hash: '#/deletes', label: 'Deletes', view: deletesPage, admin: true },
+  { hash: '#/edits', label: 'Edits', view: editsPage, admin: true },
   { hash: '#/activity', label: 'Activity', view: activity, admin: true },
   { hash: '#/account', label: 'Account', view: account },
 ];
@@ -613,10 +617,35 @@ async function actors(body) {
   const search = h('input', { type: 'text', placeholder: 'Search name or id…', style: 'max-width:240px', oninput: (e) => { state.q = e.target.value.trim(); clearTimeout(search._t); search._t = setTimeout(draw, 250); } });
   const typeSel = h('select', { style: 'max-width:180px', onchange: (e) => { state.type = e.target.value; draw(); } }, h('option', { value: '' }, 'All types'), ...['human', 'service_account', 'integration', 'system', 'unknown'].map((t) => h('option', { value: t }, ACTOR_TYPE_LABEL[t])));
   const inactive = h('label', { style: 'font-weight:500;display:flex;gap:6px;align-items:center;margin:0' }, h('input', { type: 'checkbox', onchange: (e) => { state.inactive = e.target.checked; draw(); } }), 'Show inactive');
+  // API users: last write the mirror saw from each — finds integrations nobody uses any more.
+  const auditBox = h('div', null, h('p', { class: 'muted' }, 'Loading…'));
+  const auditDays = h('select', { 'aria-label': 'Quiet after', style: 'width:auto', onchange: () => loadAudit() }, [30, 90, 180, 365].map((d) => h('option', { value: d, selected: d === 90 ? true : null }, `Quiet after ${d} days`)));
+  const VERDICT = { active: ['Active', 'ok'], quiet: ['Quiet', 'warn'], 'no-writes-seen': ['No writes seen', 'warn'], deactivated: ['Deactivated', ''] };
+  async function loadAudit() {
+    try {
+      const a = await api('GET', `/api/actors/api-users?days=${auditDays.value}`);
+      auditBox.replaceChildren(
+        h('div', { class: 'row', style: 'margin-bottom:8px;gap:6px' }, ...Object.entries(a.counts).map(([k, v]) => h('span', { class: `badge ${VERDICT[k][1]}` }, `${VERDICT[k][0]}: ${v}`))),
+        h('p', { class: 'muted', style: 'font-size:12.5px' }, `${a.note}${a.mirrorFrom ? ` The mirror holds data from ${new Date(a.mirrorFrom).toLocaleDateString()}, so "no writes seen" means none since then.` : ''}`),
+        h('div', { class: 'table-wrap' }, h('table', null,
+          h('thead', null, h('tr', null, h('th', null, 'API user'), h('th', { class: 'num' }, 'ID'), h('th', null, 'Status'), h('th', null, 'Last write seen'), h('th', { class: 'num' }, '30 d'), h('th', { class: 'num' }, '90 d'))),
+          h('tbody', null, a.accounts.map((x) => h('tr', null,
+            h('td', null, h('strong', null, x.label || x.name), x.thisServer ? h('span', { class: 'badge accent', style: 'margin-left:6px' }, 'this PSArelay') : null,
+              h('div', { class: 'muted', style: 'font-size:12px' }, [x.label ? x.name : null, x.userName, x.email].filter(Boolean).join(' · '))),
+            h('td', { class: 'num mono' }, String(x.resourceId)),
+            h('td', null, h('span', { class: `badge ${VERDICT[x.verdict][1]}` }, VERDICT[x.verdict][0])),
+            h('td', null, x.lastSeen ? `${when(x.lastSeen)} — ${x.lastSeenAs}` : '—'),
+            h('td', { class: 'num' }, String(x.writes30d)), h('td', { class: 'num' }, String(x.writes90d))))))));
+    } catch (e) { auditBox.replaceChildren(h('p', { class: 'muted' }, e.message)); }
+  }
   body.replaceChildren(
     h('h1', null, 'Actors'),
+    h('section', { class: 'panel' }, h('div', { class: 'row', style: 'justify-content:space-between;align-items:center' }, h('h2', { style: 'margin:0' }, 'API users — still in use?'), auditDays),
+      h('p', { class: 'muted' }, 'Every integration signs in as an Autotask API user with access to the whole database. This shows the last change each one made that the mirror has seen (tickets, notes, time entries, tasks, projects, to-dos, service calls, companies, ticket history) — no Autotask calls. Deactivate the ones nothing uses in Autotask (Admin → Resources/Users), after checking the API Activity By Hour report for reads.'),
+      auditBox),
     h('p', { class: 'muted' }, 'Who changed a ticket: a person, or automation. Ticket history and the activity feed use this, and anything learning from technicians (Hermes) must only learn from "Person" — never from automation, including this MCP\'s own n8n / Nexus changes. "Unknown" needs confirming. ★ Reference technicians are the trusted standard.'),
     h('section', { class: 'panel' }, h('div', { class: 'row', style: 'margin-bottom:10px' }, search, typeSel, inactive), content));
+  void loadAudit();
   await draw();
 }
 
@@ -1473,6 +1502,545 @@ async function notifications(body) {
     ].filter(Boolean));
   }
   await draw();
+}
+
+// SLA credits: Autotask outages this server logged, the monthly credit claim to Kaseya (review → Send),
+// the claim settings, and the Microsoft 365 mailbox it is sent from.
+async function slaCredits(body) {
+  const act = async (fn, ok) => { try { const r = await fn(); toast((r && r.message) || ok); await draw(); } catch (x) { toast(x.message); } };
+  const fmtDur = (s) => { s = Math.round(s || 0); if (s < 60) return `${s} s`; const m = Math.floor(s / 60), r = s % 60; if (m < 60) return r ? `${m} min ${r} s` : `${m} min`; const hr = Math.floor(m / 60), rm = m % 60; return rm ? `${hr} h ${rm} min` : `${hr} h`; };
+  const monthName = (iso) => new Date(iso + 'T00:00:00Z').toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  // Copy a field: the clipboard API where allowed, else select it and use the older copy command, else leave it selected.
+  const copyText = async (el, what) => {
+    try { await navigator.clipboard.writeText(el.value); toast(`${what} copied.`); return; } catch { /* not allowed here: fall back */ }
+    el.focus(); el.select();
+    let ok = false; try { ok = document.execCommand('copy'); } catch { ok = false; }
+    toast(ok ? `${what} copied.` : `${what} selected — press Ctrl+C (⌘C) to copy.`);
+  };
+  let platforms = null; // the status page's platform list, loaded once per visit
+
+  async function draw() {
+    const r = await api('GET', '/api/sla');
+    const s = r.settings;
+    const watching = (s.monitor.measuredAutotask ? 1 : 0) + s.monitor.platforms.length + s.monitor.components.length + (s.apiChecks.autotask ? 1 : 0) + s.apiChecks.http.length;
+
+    // ── claims: copy into an email, then mark sent ──
+    const claimPanels = r.claims.filter((c) => c.status !== 'dismissed' || Date.now() - Date.parse(c.updatedAt) < 45 * 86400_000).map((c) => {
+      const draft = c.status === 'draft';
+      const subj = h('input', { type: 'text', value: c.subject, readonly: !draft, maxlength: 250, 'aria-label': 'Subject' });
+      const txt = h('textarea', { rows: 16, readonly: !draft, 'aria-label': 'Email text', style: 'width:100%;font-family:ui-monospace,monospace;font-size:13px' });
+      txt.value = c.bodyText;
+      const mailto = () => `mailto:${c.to.map(encodeURIComponent).join(',')}?${[c.cc.length ? `cc=${c.cc.map(encodeURIComponent).join(',')}` : null, `subject=${encodeURIComponent(subj.value)}`, `body=${encodeURIComponent(txt.value.replace(/\r?\n/g, '\r\n'))}`].filter(Boolean).join('&')}`;
+      const badge = { draft: 'warn', sending: 'warn', sent: 'ok', dismissed: '' }[c.status] || '';
+      const byEmail = s.delivery === 'email';
+      const markSent = () => {
+        const ref = prompt(byEmail ? 'Mark this claim as sent? It is then kept as sent and never rebuilt.\n\nA reference (optional), e.g. Kaseya\'s reply or case number:' : 'Mark this claim as submitted? It is then kept as sent and never rebuilt.\n\nThe case / ticket number Kaseya\'s portal gave it (optional):', '');
+        if (ref === null) return;
+        act(() => api('POST', `/api/sla/claims/${c.id}/sent`, { ref: ref.trim() || null }));
+      };
+      return h('section', { class: 'panel' },
+        h('h2', null, `${c.platform} — ${monthName(c.month)} `, h('span', { class: `badge ${badge}` }, c.status)),
+        h('p', { class: 'muted' }, `${c.incidents} period(s), ${fmtDur(c.downtimeSeconds)} down, ${Number(c.uptimePct).toFixed(3)}% up`,
+          byEmail ? (c.to.length ? ` · to ${c.to.join(', ')}${c.cc.length ? `, cc ${c.cc.join(', ')}` : ''}` : ' · no address yet — add it under Claim settings, then Build claim draft again') : ' · submit it in Kaseya\'s portal',
+          c.sentAt ? ` · sent ${when(c.sentAt)} by ${c.sentBy}${c.sentFrom ? ` from ${c.sentFrom}` : ''}${c.sentRef ? ` · case ${c.sentRef}` : ''}` : '', c.dismissedBy ? ` · dismissed by ${c.dismissedBy}` : ''),
+        h('label', null, 'Subject'),
+        h('div', { class: 'row', style: 'flex-wrap:nowrap' }, h('div', { style: 'flex:1' }, subj), h('button', { class: 'small secondary', type: 'button', onclick: () => copyText(subj, 'Subject') }, 'Copy')),
+        h('label', { style: 'margin-top:8px' }, 'Text'), txt,
+        h('div', { class: 'row', style: 'margin-top:8px' },
+          h('button', { class: `small ${byEmail ? 'secondary' : 'primary'}`, type: 'button', onclick: () => copyText(txt, 'Text') }, 'Copy text'),
+          !byEmail && s.portalUrl ? h('a', { class: 'button-link', href: s.portalUrl, target: '_blank', rel: 'noopener noreferrer', style: 'padding:4px 10px;font-size:13px' }, 'Open Kaseya portal') : null,
+          byEmail && draft ? h('button', { class: 'small primary', type: 'button', disabled: !r.mail || !c.to.length, title: !r.mail ? 'Set up the Microsoft 365 mailbox below first' : '',
+            onclick: () => confirm(`Email this claim to ${c.to.join(', ')}${r.mail ? ` from ${r.mail.sender}` : ''}?\n\nSave your edits first — the saved text is what is sent.`) && act(() => api('POST', `/api/sla/claims/${c.id}/send`, {})) }, 'Send by email') : null,
+          byEmail && c.to.length ? h('button', { class: 'small secondary', type: 'button', title: 'Very long claims can be cut short by some email apps — Copy text is the safe way', onclick: () => { location.href = mailto(); } }, 'Open in email app') : null,
+          draft ? h('button', { class: 'small', type: 'button', onclick: () => act(() => api('PUT', `/api/sla/claims/${c.id}`, { subject: subj.value, bodyText: txt.value }), 'Draft saved.') }, 'Save changes') : null,
+          draft ? h('button', { class: 'small', type: 'button', onclick: markSent }, byEmail ? 'Mark as sent' : 'Mark as submitted') : null,
+          draft ? h('button', { class: 'small', type: 'button', onclick: () => confirm('Dismiss this claim? You can build it again later.') && act(() => api('POST', `/api/sla/claims/${c.id}/dismiss`, {}), 'Dismissed.') }, 'Dismiss') : null));
+    });
+
+    // ── this month / last month, per platform ──
+    const platformBlock = (p) => h('div', { style: 'margin-top:14px' },
+      h('h3', { style: 'margin:0 0 4px' }, p.platform, ' ', p.qualifies ? h('span', { class: 'badge warn' }, 'Qualifies for a claim') : h('span', { class: 'badge ok' }, 'Under the threshold')),
+      h('p', { class: 'muted', style: 'margin:0 0 6px' }, `${p.countedIncidents} period(s) counted, ${fmtDur(p.downtimeSeconds)} down — ${Number(p.uptimePct).toFixed(3)}% up`),
+      p.incidents.length ? h('div', { class: 'table-wrap' }, h('table', null,
+        h('thead', null, h('tr', null, h('th', null, 'Started'), h('th', null, 'Ended'), h('th', null, 'Length'), h('th', null, 'What'), h('th', null, 'Counted'))),
+        h('tbody', null, p.incidents.map((i) => h('tr', null,
+          h('td', null, when(i.start)), h('td', null, when(i.end)), h('td', null, fmtDur(i.seconds)),
+          h('td', null, i.link ? h('a', { href: i.link, target: '_blank', rel: 'noopener noreferrer' }, i.title) : i.title,
+            h('div', { class: 'muted', style: 'font-size:12px' }, `${{ measured: 'Measured by PSArelay · ', api_check: 'PSArelay API check · ' }[i.source] || 'status.kaseya.com · '}${i.detail}`)),
+          h('td', null, i.counted ? 'yes' : h('span', { class: 'muted' }, 'no'), i.overridden ? h('div', { class: 'muted', style: 'font-size:12px' }, i.counted ? 'counted by an admin' : 'left out by an admin') : null, i.note ? h('div', { class: 'muted', style: 'font-size:12px' }, i.note) : null,
+            h('div', { class: 'row', style: 'margin-top:4px;gap:4px' },
+              h('button', { class: 'small secondary', type: 'button', onclick: () => act(() => api('POST', '/api/sla/override', { key: i.key, counted: !i.counted })) }, i.counted ? 'Don\x27t count' : 'Count'),
+              i.overridden ? h('button', { class: 'small secondary', type: 'button', onclick: () => act(() => api('POST', '/api/sla/override', { key: i.key, counted: null })) }, 'Reset') : null))))))) : h('p', { class: 'muted', style: 'margin:0' }, 'Nothing logged.'),
+      h('div', { class: 'row', style: 'margin-top:6px' },
+        h('button', { class: 'small', type: 'button', onclick: () => act(() => api('POST', '/api/sla/claims/build', { month: p.month.slice(0, 7), platform: p.platform }), 'Draft built — it is at the top of the page.') }, 'Build claim draft')));
+    const monthPanels = r.months.map((m) => h('section', { class: 'panel' },
+      h('h2', null, monthName(m.month)),
+      m.platforms.length ? m.platforms.map(platformBlock) : h('p', { class: 'muted' }, 'Nothing is being watched — tick platforms under "What to watch".')));
+
+    // ── API checks: PSArelay calls each platform's API itself (catches blips Kaseya never posts) ──
+    const cerr = h('p', { class: 'error', role: 'alert' });
+    const atChk = h('input', { type: 'checkbox', id: 'slaatchk', checked: s.apiChecks.autotask });
+    const httpChecks = s.apiChecks.http.map((c) => ({ ...c }));
+    const saveChecks = async (list, ok) => {
+      cerr.textContent = '';
+      try { await api('PUT', '/api/sla/settings', { apiChecks: { autotask: atChk.checked, http: list } }); toast(ok); await draw(); }
+      catch (x) { cerr.textContent = x.message; }
+    };
+    const statusOf = (id) => (r.checks || []).find((c) => c.id === id);
+    const statusCell = (id) => {
+      const st = statusOf(id);
+      if (!st) return h('span', { class: 'muted' }, 'not run yet');
+      if (st.stoppedReason) return h('span', { class: 'badge bad', title: st.stoppedReason }, 'stopped');
+      if (!st.outcome) return h('span', { class: 'muted' }, 'waiting');
+      const b = { up: ['ok', 'up'], down: ['bad', 'DOWN'], skipped: ['', 'skipped'], auth: ['bad', 'login rejected'] }[st.outcome] || ['', st.outcome];
+      return h('span', null, h('span', { class: `badge ${b[0]}` }, b[1]), ' ',
+        h('span', { class: 'muted', style: 'font-size:12px' }, [st.reused ? 'answered by PSArelay’s own traffic (no extra call)' : st.status ? `HTTP ${st.status}` : st.error, !st.reused && st.ms != null ? `${st.ms} ms` : null, st.lastAt ? ago(st.lastAt) : null, st.failingSince ? `failing since ${when(st.failingSince)}` : null].filter(Boolean).join(' · ')));
+    };
+    const plat = h('input', { type: 'text', id: 'slacp', placeholder: 'Platform, e.g. IT Glue', list: 'slaplats', style: 'min-width:160px' });
+    const cname = h('input', { type: 'text', id: 'slacn', placeholder: 'Name, e.g. IT Glue API (US)', style: 'min-width:200px' });
+    const curl = h('input', { type: 'text', inputmode: 'url', spellcheck: 'false', id: 'slacu', placeholder: 'https://api.example.com', style: 'min-width:260px;flex:1' });
+    const preset = h('select', { 'aria-label': 'Known API addresses', onchange: () => {
+      const p = (r.checkPresets || [])[Number(preset.value)];
+      if (p) { plat.value = p.platform; cname.value = p.name; curl.value = p.url; }
+    } }, h('option', { value: '' }, 'Known API addresses…'), (r.checkPresets || []).map((p, i) => h('option', { value: String(i) }, `${p.name} — ${p.url}`)));
+    const platNames = [...new Set(['Autotask PSA', ...s.monitor.platforms.map((p) => p.name), ...s.monitor.components.map((c) => c.platformName), ...(r.checkPresets || []).map((p) => p.platform)])];
+    const checksForm = h('section', { class: 'panel' },
+      h('h2', null, 'API checks'),
+      h('p', { class: 'muted' }, 'This server calls each API itself: every minute, and every 15 seconds while it fails. A failed run becomes a period in that platform\'s claim, even when Kaseya posts nothing. For other platforms any HTTP answer below 500 (a 401 included) means the API is up; a 5xx, a timeout or no connection means down.'),
+      h('div', { class: 'table-wrap' }, h('table', null,
+        h('thead', null, h('tr', null, h('th', null, 'Check'), h('th', null, 'Platform'), h('th', null, 'Calls'), h('th', null, 'Last result'), h('th', null, ''))),
+        h('tbody', null,
+          h('tr', null,
+            h('td', null, h('label', { for: 'slaatchk', style: 'display:flex;gap:8px;align-items:center;font-weight:400' }, atChk, 'Autotask API (signed in)')),
+            h('td', null, 'Autotask PSA'), h('td', { class: 'muted' }, 'GET /ThresholdInformation, ~1,440 a day; never while the API login is paused'),
+            h('td', null, statusCell('autotask')), h('td', null)),
+          httpChecks.map((c, i) => h('tr', null,
+            h('td', null, c.name), h('td', null, c.platform), h('td', { class: 'muted', style: 'word-break:break-all' }, c.url), h('td', null, statusCell(c.id)),
+            h('td', null, h('button', { class: 'small danger', type: 'button', onclick: () => confirm(`Stop checking ${c.name}? Its logged failures are kept.`) && saveChecks(httpChecks.filter((_, j) => j !== i), 'Removed.') }, 'Remove'))))))),
+      h('datalist', { id: 'slaplats' }, platNames.map((n) => h('option', { value: n }))),
+      h('h3', { style: 'margin:12px 0 4px' }, 'Add a check'),
+      h('div', { class: 'row' }, preset),
+      h('div', { class: 'row', style: 'margin-top:6px' }, plat, cname, curl),
+      h('div', { class: 'row', style: 'margin-top:8px' },
+        h('button', { class: 'small', type: 'button', onclick: () => saveChecks([...httpChecks, { platform: plat.value, name: cname.value, url: curl.value }], 'Check added — first result within a minute.') }, 'Add check'),
+        h('button', { class: 'primary', type: 'button', onclick: () => saveChecks(httpChecks, 'Saved.') }, 'Save')),
+      cerr);
+
+    // ── the database's API usage: other integrations' share of the shared limit, and a notice to their vendor ──
+    const uerr = h('p', { class: 'error', role: 'alert' });
+    const usageBox = h('div', null, h('p', { class: 'muted' }, 'Loading usage…'));
+    const alertPct = h('input', { type: 'number', min: 0, max: 100, step: 5, value: s.usageAlertPct ?? 60, style: 'width:90px', 'aria-label': 'Spike alert at % of the limit' });
+    const nVendor = h('input', { type: 'text', placeholder: 'Vendor (e.g. the connector\'s maker)', maxlength: 200, 'aria-label': 'Vendor' });
+    const nInteg = h('input', { type: 'text', placeholder: 'Integration / API user, from Autotask\'s API Activity By Hour report', maxlength: 200, 'aria-label': 'Integration' });
+    const nDays = h('select', { 'aria-label': 'Period', style: 'width:auto' }, [7, 30, 90].map((d) => h('option', { value: d, selected: d === 30 ? true : null }, `Last ${d} days`)));
+    const nSubj = h('input', { type: 'text', readonly: true, 'aria-label': 'Notice subject' });
+    const nText = h('textarea', { rows: 14, 'aria-label': 'Notice text', style: 'width:100%;font-family:ui-monospace,monospace;font-size:13px' });
+    const noticeOut = h('div', { hidden: true }, h('label', null, 'Subject', nSubj), nText,
+      h('div', { class: 'row', style: 'gap:8px;margin-top:6px' },
+        h('button', { class: 'small', type: 'button', onclick: () => copyText(nSubj, 'Subject') }, 'Copy subject'),
+        h('button', { class: 'small primary', type: 'button', onclick: () => copyText(nText, 'Notice') }, 'Copy text')));
+    const usagePanel = h('section', { class: 'panel' },
+      h('h2', null, 'API usage — other integrations'),
+      h('p', { class: 'muted' }, 'Autotask allows 10,000 API calls an hour per database, shared by every integration. Autotask only reports the total, so PSArelay logs it about once a minute — from reads it already makes, no extra calls — next to its own count: the rest is other integrations. The log is evidence on Autotask claims (usage at the time of an outage: not a rate limit) and shows which hours other integrations spike. Which integration it was is in Autotask\'s API Activity By Hour report (Admin → Extensions & Integrations).'),
+      usageBox,
+      h('div', { class: 'row', style: 'gap:8px;align-items:center;margin-top:8px' },
+        h('label', { style: 'margin:0' }, 'Alert when other integrations use ', alertPct, ' % of the limit (0 = off)'),
+        h('button', { class: 'small', type: 'button', onclick: () => act(() => api('PUT', '/api/sla/settings', { usageAlertPct: Number(alertPct.value) }), 'Saved.') }, 'Save')),
+      h('h3', null, 'Notice to an integration\'s vendor'),
+      h('p', { class: 'muted' }, 'A draft asking the vendor to spread their load, with the burst hours from the log. Name the vendor and integration as Autotask\'s report shows them, then copy it into an email or their support portal.'),
+      h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' }, nVendor, nInteg, nDays,
+        h('button', { class: 'small primary', type: 'button', onclick: async () => {
+          try {
+            const x = await api('POST', '/api/sla/usage/notice', { vendor: nVendor.value, integration: nInteg.value, days: Number(nDays.value) });
+            nSubj.value = x.notice.subject; nText.value = x.notice.body; noticeOut.hidden = false;
+            toast(x.bursts ? `Draft built from ${x.bursts} burst hour(s).` : 'No bursts in that period — the draft says so.');
+          } catch (e) { toast(e.message); }
+        } }, 'Draft notice')),
+      noticeOut, uerr);
+    const loadUsage = async () => {
+      try {
+        const u = await api('GET', '/api/sla/usage?days=30');
+        const rep = u.report, n = u.now;
+        const pct = (v) => (rep.limit ? ` (${Math.round((v / rep.limit) * 1000) / 10}%)` : '');
+        const tz = rep.timeZone;
+        const at = (iso) => new Date(iso).toLocaleString('en-US', { timeZone: tz, weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+        usageBox.replaceChildren(
+          n ? h('p', null, h('strong', null, 'Now (last hour): '), `other integrations ${n.otherCalls.toLocaleString()} · PSArelay ${n.mcpCalls.toLocaleString()} · total ${n.tenantCalls.toLocaleString()}${n.partial ? ' (PSArelay restarted < 1 h ago — others read high)' : ''}`) : h('p', { class: 'muted' }, 'No usage reading yet since the server started.'),
+          rep.samples
+            ? h('p', null, `Last 30 days (${rep.samples.toLocaleString()} readings): other integrations typically ${rep.summary.typicalOthers.toLocaleString()} calls/hour, peak ${rep.summary.peakOthers.toLocaleString()}${pct(rep.summary.peakOthers)}. ${rep.summary.burstHours} hour(s) at ${rep.burstPct}%+ on ${rep.summary.daysWithBursts} day(s), ${rep.summary.afterHoursBursts} outside business hours (${tz}).`)
+            : h('p', { class: 'muted' }, 'The log is empty — it fills from now on (migration 0028).'),
+          rep.bursts.length ? h('div', { class: 'table-wrap' }, h('table', null,
+            h('thead', null, h('tr', null, h('th', null, `Hour (${tz})`), h('th', { class: 'num' }, 'Other integrations'), h('th', { class: 'num' }, 'PSArelay'), h('th', null, ''))),
+            h('tbody', null, rep.bursts.slice(0, 15).map((b) => h('tr', null,
+              h('td', null, at(b.hour)), h('td', { class: 'num' }, `${b.peakOthers.toLocaleString()}${pct(b.peakOthers)}`), h('td', { class: 'num' }, b.peakPsarelay.toLocaleString()),
+              h('td', null, b.businessHours ? '' : h('span', { class: 'badge warn' }, 'after hours'))))))) : null);
+      } catch (e) { usageBox.replaceChildren(); uerr.textContent = e.message; }
+    };
+
+    // ── alerts & webhooks: which notification channels get each SLA event (the same channels as Notifications) ──
+    const SLA_EVENTS = ['sla.incident', 'sla.incident_resolved', 'sla.check_down', 'sla.check_back', 'sla.monthly_review', 'sla.claim_ready', 'api.others_spike', 'api.others_back'];
+    const aerr = h('p', { class: 'error', role: 'alert' });
+    const alertsBox = h('div', null, h('p', { class: 'muted' }, 'Loading channels…'));
+    const alertsPanel = h('section', { class: 'panel' },
+      h('h2', null, 'Alerts and webhooks'),
+      h('p', { class: 'muted' }, 'Send these to your Discord, Teams or Slack channels for internal alerts, or to any JSON webhook (your PSA, ticketing or automation): it gets the same message plus a "data" object with the details — platform, incident or check, times, link. The 1st-of-month review goes out every month at 06:00 UTC, even when nothing was down. Channels are added and tested under Notifications.'),
+      alertsBox, aerr);
+    const loadAlerts = async () => {
+      try {
+        const n = await api('GET', '/api/notifications');
+        const labels = Object.fromEntries(n.events.map((e) => [e.type, e.label]));
+        if (!n.channels.length) {
+          alertsBox.replaceChildren(h('p', null, 'No channels yet. ', h('a', { href: '#/notifications' }, 'Add a webhook under Notifications'), ', then tick the SLA events here.'));
+          return;
+        }
+        const ticks = new Map(n.channels.map((c) => [c.id, new Set(c.events)]));
+        const kindName = { discord: 'Discord', teams: 'Teams', slack: 'Slack', generic: 'JSON webhook' };
+        alertsBox.replaceChildren(
+          h('div', { class: 'table-wrap' }, h('table', null,
+            h('thead', null, h('tr', null, h('th', null, 'Event'), n.channels.map((c) => h('th', null, c.name, h('div', { class: 'muted', style: 'font-size:12px;font-weight:400' }, `${kindName[c.kind] || c.kind}${c.enabled ? '' : ' · off'}`))))),
+            h('tbody', null, SLA_EVENTS.filter((t) => labels[t]).map((t) => h('tr', null,
+              h('td', null, labels[t]),
+              n.channels.map((c) => {
+                const cb = h('input', { type: 'checkbox', checked: ticks.get(c.id).has(t), 'aria-label': `${labels[t]} → ${c.name}` });
+                cb.onchange = () => { if (cb.checked) ticks.get(c.id).add(t); else ticks.get(c.id).delete(t); };
+                return h('td', { style: 'text-align:center' }, cb);
+              })))))),
+          h('div', { class: 'row', style: 'margin-top:8px' },
+            h('button', { class: 'primary', type: 'button', onclick: async () => {
+              aerr.textContent = '';
+              try {
+                for (const c of n.channels) {
+                  const want = [...ticks.get(c.id)];
+                  if (want.length === c.events.length && want.every((e) => c.events.includes(e))) continue;
+                  await api('PUT', `/api/notifications/${c.id}`, { events: want });
+                }
+                toast('Saved.'); await loadAlerts();
+              } catch (x) { aerr.textContent = x.message; }
+            } }, 'Save alerts'),
+            h('a', { class: 'button-link', href: '#/notifications', style: 'padding:4px 10px;font-size:13px' }, 'Notifications (add / test a channel)')));
+      } catch (x) { alertsBox.replaceChildren(h('p', { class: 'error' }, x.message)); }
+    };
+
+    // ── what to watch ──
+    const werr = h('p', { class: 'error', role: 'alert' });
+    const measured = h('input', { type: 'checkbox', id: 'slameas', checked: s.monitor.measuredAutotask });
+    const pTicked = new Set(s.monitor.platforms.map((p) => p.id));
+    const cTicked = new Set(s.monitor.components.map((c) => c.id));
+    const listBox = h('div', { style: 'max-height:420px;overflow:auto;border:1px solid var(--border,#ddd);border-radius:6px;padding:6px 10px;margin-top:8px' }, h('p', { class: 'muted' }, 'Loading Kaseya\'s platforms…'));
+    const filter = h('input', { type: 'search', placeholder: 'Filter, e.g. Autotask, RMM, IT Glue, AE01', 'aria-label': 'Filter platforms', style: 'max-width:340px' });
+    const renderList = () => {
+      const q = filter.value.trim().toLowerCase();
+      const rows = platforms.filter((p) => !q || p.name.toLowerCase().includes(q) || p.components.some((c) => c.name.toLowerCase().includes(q))).map((p) => {
+        const whole = h('input', { type: 'checkbox', checked: pTicked.has(p.id), 'aria-label': `All of ${p.name}` });
+        const single = p.components.length === 1 && p.components[0].id === p.id;
+        const label = () => { const n = p.components.filter((c) => cTicked.has(c.id)).length, t = p.components.length; return pTicked.has(p.id) ? `all ${t}` : n ? `${n} of ${t}` : `${t} component${t === 1 ? '' : 's'}`; };
+        const count = h('span', { class: 'muted', style: 'font-size:12px' }, label());
+        const kids = single ? [] : p.components.map((c) => {
+          const cb = h('input', { type: 'checkbox', checked: pTicked.has(p.id) || cTicked.has(c.id), disabled: pTicked.has(p.id) });
+          cb.onchange = () => { if (cb.checked) cTicked.add(c.id); else cTicked.delete(c.id); count.textContent = label(); };
+          return { c, cb, el: h('label', { style: 'display:flex;gap:6px;align-items:center;font-weight:400;margin:2px 0 2px 26px' }, cb, c.name) };
+        });
+        whole.onchange = () => {
+          if (whole.checked) pTicked.add(p.id); else pTicked.delete(p.id);
+          for (const k of kids) { k.cb.disabled = whole.checked; k.cb.checked = whole.checked || cTicked.has(k.c.id); }
+          count.textContent = label();
+        };
+        const head = h('span', { style: 'display:inline-flex;gap:6px;align-items:center' }, whole, h('strong', null, p.name), single ? null : count);
+        if (single) return h('div', { style: 'margin:4px 0' }, h('label', { style: 'font-weight:400' }, head));
+        return h('details', { style: 'margin:4px 0', open: !!q || (!pTicked.has(p.id) && p.components.some((c) => cTicked.has(c.id))) }, h('summary', null, head), kids.map((k) => k.el));
+      });
+      listBox.replaceChildren(...(rows.length ? rows : [h('p', { class: 'muted' }, 'No platform matches.')]));
+    };
+    filter.oninput = () => { if (platforms) renderList(); };
+    const loadList = async () => {
+      try { platforms = platforms || (await api('GET', '/api/sla/platforms')).platforms; renderList(); }
+      catch (x) { listBox.replaceChildren(h('p', { class: 'error' }, x.message)); }
+    };
+    const watchForm = h('form', { class: 'panel', onsubmit: async (e) => {
+      e.preventDefault(); werr.textContent = '';
+      try {
+        await api('PUT', '/api/sla/settings', { monitor: { measuredAutotask: measured.checked, platforms: [...pTicked], components: [...cTicked] } });
+        toast('Saved — recent incidents on the ticked platforms are being read.'); await draw();
+      } catch (x) { werr.textContent = x.message; }
+    } },
+      h('h2', null, 'What to watch'),
+      h('label', { for: 'slameas', style: 'display:flex;gap:8px;align-items:center;font-weight:400' }, measured, 'Autotask API as this server sees it (outages PSArelay measures itself; filed under Autotask PSA)'),
+      h('p', { class: 'muted', style: 'margin-top:10px' }, `Kaseya platforms from ${r.statusPage}. Tick a whole platform, or open it and tick only your zones / instances (e.g. your Autotask zone, your Datto RMM platform, your IT Glue region). Incidents on the ticked components are logged and become that platform's claim.`),
+      filter, listBox,
+      h('div', { class: 'row', style: 'margin-top:8px' },
+        h('button', { class: 'primary', type: 'submit' }, 'Save what to watch'),
+        h('button', { class: 'small secondary', type: 'button', onclick: () => act(() => api('POST', '/api/sla/refresh', {})) }, 'Read the status page now')),
+      werr);
+
+    // ── claim settings ──
+    const err = h('p', { class: 'error', role: 'alert' });
+    const en = h('input', { type: 'checkbox', id: 'slaen', checked: s.enabled });
+    const to = h('input', { type: 'text', id: 'slato', value: s.to.join(', '), placeholder: 'Kaseya\'s SLA / billing address (optional)' });
+    const cc = h('input', { type: 'text', id: 'slacc', value: s.cc.join(', '), placeholder: 'optional' });
+    const th = h('input', { type: 'number', id: 'slath', min: 0, value: String(s.thresholdMinutes), style: 'width:110px' });
+    const up = h('input', { type: 'number', id: 'slaup', min: 90, max: 100, step: '0.001', value: s.committedUptimePct == null ? '' : String(s.committedUptimePct), placeholder: 'e.g. 99.9', style: 'width:110px' });
+    const minor = h('input', { type: 'checkbox', id: 'slaminor', checked: s.countMinor });
+    const net = h('input', { type: 'checkbox', id: 'slanet', checked: s.includeNetworkOnly });
+    const ref = h('textarea', { id: 'slaref', rows: 3, style: 'width:100%' }); ref.value = s.reference;
+    const viaPortal = h('input', { type: 'radio', name: 'sladeliv', id: 'sladp', value: 'portal', checked: s.delivery !== 'email' });
+    const viaEmail = h('input', { type: 'radio', name: 'sladeliv', id: 'slade', value: 'email', checked: s.delivery === 'email' });
+    const portal = h('input', { type: 'text', inputmode: 'url', spellcheck: 'false', id: 'slaportal', value: s.portalUrl || '', placeholder: 'https://… (the page where you open the claim)' });
+    const settingsForm = h('form', { class: 'panel', onsubmit: async (e) => {
+      e.preventDefault(); err.textContent = '';
+      try {
+        await api('PUT', '/api/sla/settings', { enabled: en.checked, delivery: viaEmail.checked ? 'email' : 'portal', portalUrl: portal.value, to: to.value, cc: cc.value, thresholdMinutes: Number(th.value), committedUptimePct: up.value === '' ? null : Number(up.value), countMinor: minor.checked, includeNetworkOnly: net.checked, reference: ref.value });
+        toast('Saved.'); await draw();
+      } catch (x) { err.textContent = x.message; }
+    } },
+      h('h2', null, 'Claim settings'),
+      h('label', { for: 'slaen', style: 'display:flex;gap:8px;align-items:center;font-weight:400' }, en, 'Draft last month\'s claims on the 1st (one per platform; you review and submit them)'),
+      h('label', { style: 'margin-top:10px' }, 'Submit claims by'),
+      h('label', { for: 'sladp', style: 'display:flex;gap:8px;align-items:center;font-weight:400' }, viaPortal, 'Kaseya\'s portal — copy the draft into it, then Mark as submitted (with the case number)'),
+      h('label', { for: 'slade', style: 'display:flex;gap:8px;align-items:center;font-weight:400' }, viaEmail, 'Email from a Microsoft 365 mailbox — Send by email from here (set the mailbox up below)'),
+      h('div', { style: 'margin-top:8px' }, h('label', { for: 'slaportal' }, 'Kaseya portal page (an "Open Kaseya portal" button on each draft; optional)'), portal),
+      h('div', { class: 'row', style: 'margin-top:8px' },
+        h('div', { style: 'flex:1;min-width:220px' }, h('label', { for: 'slato' }, 'Email to (for email; also shown with each draft)'), to),
+        h('div', { style: 'flex:1;min-width:220px' }, h('label', { for: 'slacc' }, 'Cc'), cc)),
+      h('div', { class: 'row', style: 'margin-top:8px' },
+        h('div', null, h('label', { for: 'slath' }, 'Claim from (minutes down)'), th),
+        h('div', null, h('label', { for: 'slaup' }, 'Uptime in your agreement %'), up)),
+      h('label', { for: 'slaminor', style: 'display:flex;gap:8px;align-items:center;font-weight:400;margin-top:8px' }, minor, 'Also count minor incidents (degraded performance) — major and critical always count'),
+      h('label', { for: 'slanet', style: 'display:flex;gap:8px;align-items:center;font-weight:400;margin-top:4px' }, net, 'Also count measured Autotask outages with no HTTP answer (could be this server\'s own connection)'),
+      h('label', { for: 'slaref', style: 'margin-top:8px' }, 'Account reference (put in each email: company, account number, agreement)'), ref,
+      h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { class: 'primary', type: 'submit' }, 'Save settings')), err);
+
+    // ── Microsoft 365 mailbox (only for "Submit claims by: email") ──
+    const merr = h('p', { class: 'error', role: 'alert' });
+    const mt = h('input', { type: 'text', id: 'slamt', value: r.mail?.tenantId || '', placeholder: 'Directory (tenant) ID', autocomplete: 'off', spellcheck: 'false' });
+    const mc = h('input', { type: 'text', id: 'slamc', value: r.mail?.clientId || '', placeholder: 'Application (client) ID', autocomplete: 'off', spellcheck: 'false' });
+    const ms = h('input', { type: 'password', id: 'slams', placeholder: r.mail?.hasSecret ? 'stored — leave empty to keep' : 'client secret value', autocomplete: 'new-password' });
+    const mf = h('input', { type: 'text', id: 'slamf', value: r.mail?.sender || '', placeholder: 'e.g. support@yourcompany.com', autocomplete: 'off' });
+    const mailForm = s.delivery !== 'email' && !r.mail ? null : h('form', { class: 'panel', onsubmit: async (e) => {
+      e.preventDefault(); merr.textContent = '';
+      try { await api('PUT', '/api/sla/mail', { tenantId: mt.value, clientId: mc.value, clientSecret: ms.value, sender: mf.value }); toast('Saved — use "Send test".'); await draw(); }
+      catch (x) { merr.textContent = x.message; }
+    } },
+      h('h2', null, 'Send by email (Microsoft 365)'),
+      h('p', { class: 'muted' }, 'An Entra app registration with the Mail.Send APPLICATION permission (admin consent), limited to this one mailbox by an Exchange application access policy. The secret is stored encrypted. Claims are sent as plain text and saved to the mailbox\'s Sent Items.'),
+      h('div', { class: 'row' },
+        h('div', { style: 'flex:1;min-width:260px' }, h('label', { for: 'slamt' }, 'Tenant ID'), mt),
+        h('div', { style: 'flex:1;min-width:260px' }, h('label', { for: 'slamc' }, 'Client ID'), mc)),
+      h('div', { class: 'row', style: 'margin-top:8px' },
+        h('div', { style: 'flex:1;min-width:260px' }, h('label', { for: 'slams' }, 'Client secret'), ms),
+        h('div', { style: 'flex:1;min-width:260px' }, h('label', { for: 'slamf' }, 'Sender mailbox'), mf)),
+      h('div', { class: 'row', style: 'margin-top:8px' },
+        h('button', { class: 'primary', type: 'submit' }, 'Save mailbox'),
+        r.mail ? h('button', { class: 'small', type: 'button', onclick: () => act(() => api('POST', '/api/sla/mail/test', {})) }, 'Send test (to itself)') : null,
+        r.mail ? h('button', { class: 'small danger', type: 'button', onclick: () => confirm('Remove the mailbox settings and its stored secret?') && act(() => api('DELETE', '/api/sla/mail'), 'Removed.') }, 'Remove') : null),
+      merr);
+
+    fill(body,
+      h('h1', null, 'SLA credits'),
+      h('p', { class: 'muted' }, 'Downtime on the Kaseya platforms you watch is logged from three sources: incidents Kaseya publishes on its status page, this server\'s own API checks (every minute), and the Autotask outages it sees in its normal traffic. On the 1st, each platform whose downtime last month reaches the threshold gets a credit request drafted here — submit it in Kaseya\'s portal (copy and paste) or, if you chose email, send it from your Microsoft 365 mailbox. New incidents on the platforms you watch and failing API checks are sent to Notifications as they happen. Major and critical incidents count; minor ones and advisories are listed apart.'),
+      watching ? null : h('div', { class: 'banner' }, 'Nothing is being watched yet — tick your platforms under "What to watch".'),
+      claimPanels,
+      monthPanels,
+      checksForm,
+      usagePanel,
+      alertsPanel,
+      watchForm,
+      settingsForm,
+      mailForm);
+    void loadList();
+    void loadAlerts();
+    void loadUsage();
+  }
+  await draw();
+}
+
+// ── Deletes: everything deleted in Autotask, who did it (where Autotask records it) and the last copy ──
+async function deletesPage(body) {
+  const state = { days: 30, kind: '', open: null };
+  async function draw() {
+    const r = await api('GET', `/api/audit/deletes?days=${state.days}`);
+    const rows = r.rows.filter((x) => !state.kind || x.label === state.kind);
+    const days = h('select', { 'aria-label': 'Period', style: 'width:auto', onchange: (e) => { state.days = Number(e.target.value); void draw(); } },
+      [7, 30, 90, 365].map((d) => h('option', { value: d, selected: d === state.days ? true : null }, `Last ${d} days`)));
+    const kind = h('select', { 'aria-label': 'Kind', style: 'width:auto', onchange: (e) => { state.kind = e.target.value; void draw(); } },
+      h('option', { value: '' }, 'Everything'), Object.keys(r.counts).sort().map((k) => h('option', { value: k, selected: k === state.kind ? true : null }, `${k} (${r.counts[k]})`)));
+    const copy = (c) => h('pre', { style: 'white-space:pre-wrap;font-size:12px;max-height:260px;overflow:auto;margin:6px 0' }, JSON.stringify(c, null, 2));
+    fill(body,
+      h('h1', null, 'Deletes'),
+      h('p', { class: 'muted' }, 'Everything PSArelay sees deleted in Autotask, kept for good. Autotask records who deleted a ticket, and time entries and notes on tickets and tasks. For service calls, to-dos, tasks, projects and contacts it records nothing, so PSArelay keeps the last copy it had and when it last saw it. Service calls and to-dos are checked every 15 minutes, everything else on each mirror sync or nightly. Each delete is sent to Notifications as "Something was deleted in Autotask".'),
+      r.shadow ? null : h('div', { class: 'banner' }, 'The Postgres mirror is not running on this server, so only deletes recorded earlier are shown.'),
+      h('section', { class: 'panel' },
+        h('div', { class: 'row', style: 'justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap' },
+          h('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap' }, ...Object.entries(r.counts).map(([k, v]) => h('span', { class: 'badge' }, `${k}: ${v}`)), !rows.length ? h('span', { class: 'muted' }, 'Nothing deleted in this period.') : null),
+          h('div', { class: 'row', style: 'gap:8px' }, kind, days, h('a', { class: 'button-link', href: `/api/audit/deletes/export?days=${state.days}`, download: '' }, 'Export CSV'))),
+        r.byPerson.length ? h('p', { class: 'muted', style: 'font-size:12.5px' }, `Deleted by (where Autotask records it): ${r.byPerson.map((p) => `${p.name || `#${p.id}`} ${p.deletes}`).join(' · ')}`) : null,
+        rows.length ? h('div', { class: 'table-wrap' }, h('table', null,
+          h('thead', null, h('tr', null, h('th', null, 'Deleted'), h('th', null, 'What'), h('th', null, 'On'), h('th', null, 'By'), h('th', null, ''))),
+          h('tbody', null, rows.slice(0, 500).flatMap((x) => {
+            const key = `${x.type}|${x.id}`, open = state.open === key;
+            const row = h('tr', null,
+              h('td', null, when(x.at), x.lastSeenAt && x.whoUnknown ? h('div', { class: 'muted', style: 'font-size:12px' }, `last seen ${when(x.lastSeenAt)}`) : null),
+              h('td', null, h('strong', null, `${x.label} #${x.id}`), x.reference ? ` ${x.reference}` : '', x.summary ? h('div', { class: 'muted', style: 'font-size:12.5px' }, x.summary) : null),
+              h('td', null, [x.parent ? `${x.parent.type} ${x.parent.reference || `#${x.parent.id}`}` : null, x.company ? x.company.name || `company #${x.company.id}` : null].filter(Boolean).join(' · ') || '—'),
+              h('td', null, x.deletedBy ? (x.deletedBy.name || `#${x.deletedBy.id}`) : h('span', { class: 'badge warn', title: 'Autotask does not record who deletes this kind of record' }, 'not recorded')),
+              h('td', null, x.lastCopy ? h('button', { class: 'small', type: 'button', onclick: () => { state.open = open ? null : key; void draw(); } }, open ? 'Hide copy' : 'Last copy') : null));
+            return open ? [row, h('tr', null, h('td', { colspan: 5 }, copy(x.lastCopy)))] : [row];
+          })))) : null));
+  }
+  try { await draw(); } catch (e) { fill(body, h('h1', null, 'Deletes'), h('p', { class: 'error' }, e.message)); }
+}
+
+// ── Edits: who changed what — ticket history (with who), mirror diffs of time entries, notes, tasks and the calendar ──
+async function editsPage(body) {
+  const state = { days: 7, kind: '', person: '', q: '', system: false, settings: false };
+  async function draw() {
+    const r = await api('GET', `/api/audit/edits?days=${state.days}`);
+    const q = state.q.trim().toLowerCase();
+    const rows = r.rows.filter((x) => (state.system || !x.system) && (!state.kind || x.label === state.kind)
+      && (!state.person || (state.person === 'unknown' ? !x.by : String(x.by?.id) === state.person))
+      && (!q || [x.reference, x.field, x.apiField, x.historyField, x.from, x.to, x.parent?.reference, x.company?.name, String(x.id)].some((v) => v && String(v).toLowerCase().includes(q))));
+    const sel = (label, value, opts, on) => h('select', { 'aria-label': label, style: 'width:auto', onchange: (e) => { on(e.target.value); void draw(); } },
+      opts.map(([v, l]) => h('option', { value: v, selected: String(v) === String(value) ? true : null }, l)));
+    const days = sel('Period', state.days, [1, 7, 30, 90, 365].map((d) => [d, d === 1 ? 'Last day' : `Last ${d} days`]), (v) => { state.days = Number(v); });
+    const kind = sel('Kind', state.kind, [['', 'Everything'], ...Object.keys(r.counts).sort().map((k) => [k, `${k} (${r.counts[k]})`])], (v) => { state.kind = v; });
+    const person = sel('Person', state.person, [['', 'Anyone'], ...r.byPerson.map((p) => [String(p.id), `${p.name || `#${p.id}`} (${p.edits})`]), ['unknown', 'Not recorded by Autotask']], (v) => { state.person = v; });
+    const search = h('input', { type: 'search', value: state.q, placeholder: 'Ticket, field or value', 'aria-label': 'Search', style: 'width:200px',
+      onchange: (e) => { state.q = e.target.value; void draw(); } });
+    const sys = h('label', { style: 'margin:0;font-size:13px' }, h('input', { type: 'checkbox', checked: state.system ? true : null, onchange: (e) => { state.system = e.target.checked; void draw(); } }), ' Show workflow / system changes');
+    const run = r.lastRun;
+    const status = !r.shadow ? h('div', { class: 'banner' }, 'The Postgres mirror is not running on this server, so only edits recorded earlier are shown.')
+      : !run ? h('p', { class: 'muted' }, 'The first check runs within 15 minutes of the server starting.')
+      : h('p', { class: run.error ? 'error' : 'muted', style: 'font-size:12.5px' },
+        `Last check ${when(run.at)}: `,
+        run.error ? `failed — ${run.error}` : run.skipped ? run.skipped : `${run.ticketsRead} ticket histories read in ${run.calls} call(s)${run.alerted ? `, ${run.alerted} alert(s) sent` : ''}.`,
+        run.waiting ? h('span', { class: 'badge warn', style: 'margin-left:6px', title: 'More tickets changed than the call cap allows per run; they are read on the next runs. Raise the cap under Settings if this stays high.' }, `${run.waiting} ticket(s) waiting`) : null);
+
+    const c = r.config;
+    const err = h('p', { class: 'error', role: 'alert' });
+    const fields = h('input', { type: 'text', value: c.ticketFields.join(', '), 'aria-label': 'Ticket fields to alert on', style: 'width:100%' });
+    const box = (k, label) => h('label', { style: 'display:block;margin:4px 0' }, h('input', { type: 'checkbox', checked: c[k] ? true : null, 'data-k': k }), ` ${label}`);
+    const boxes = [box('timeByOthers', 'A time entry changed by someone other than the person it belongs to'), box('notes', 'A ticket note’s text or visibility changed after it was written'), box('calendar', 'A service call or to-do rescheduled or changed (many are routine)')];
+    const maxCalls = h('input', { type: 'number', min: 5, max: 200, value: c.maxCalls, 'aria-label': 'Calls per 15 minutes', style: 'width:90px' });
+    const settings = h('section', { class: 'panel' },
+      h('h2', null, 'Alerts and cost'),
+      h('p', { class: 'muted' }, 'Watched edits are sent to Notifications as "A watched edit in Autotask" (tick it there for a channel). Workflow and system changes never alert.'),
+      h('label', null, 'Ticket fields (the whole field name: Company, Contract, Status… or the API name, e.g. companyID; comma-separated)', fields),
+      ...boxes,
+      h('label', { style: 'display:block;margin-top:8px' }, 'Ticket history reads per 15 minutes ', maxCalls, h('span', { class: 'muted', style: 'font-size:12.5px' }, ` One Autotask call per changed ticket. ${c.maxCalls} every 15 minutes is up to ${c.maxCalls * 4} calls an hour, ${Math.round(c.maxCalls * 4 / 100)}% of the 10,000-an-hour limit.`)),
+      h('div', { class: 'row', style: 'gap:8px;margin-top:8px' }, h('button', { class: 'small primary', type: 'button', onclick: async () => {
+        err.textContent = '';
+        const b = { ticketFields: fields.value, maxCalls: Number(maxCalls.value) };
+        for (const el of boxes) { const i = el.querySelector('input'); b[i.dataset.k] = i.checked; }
+        try { const x = await api('PUT', '/api/audit/edits/config', b); toast(x.message); await draw(); } catch (e) { err.textContent = e.message; }
+      } }, 'Save')),
+      err);
+
+    fill(body,
+      h('h1', null, 'Edits'),
+      h('p', { class: 'muted' }, 'Who changed what in Autotask, kept for good. Ticket changes come from Autotask’s ticket history, with who made them: every ticket that changes is read every 15 minutes. Time entries, ticket notes, tasks, service calls and to-dos are compared with the mirror’s last copy, so the old and new values are kept even where Autotask keeps none. Time entries record who changed them; for the others Autotask records nobody.'),
+      status,
+      h('section', { class: 'panel' },
+        h('div', { class: 'row', style: 'justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap' },
+          h('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap' }, ...Object.entries(r.counts).map(([k, v]) => h('span', { class: 'badge' }, `${k}: ${v}`)), !r.rows.length ? h('span', { class: 'muted' }, 'No edits recorded in this period.') : null),
+          h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' }, search, kind, person, days, h('a', { class: 'button-link', href: `/api/audit/edits/export?days=${state.days}`, download: '' }, 'Export CSV'))),
+        h('div', { class: 'row', style: 'justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:6px' }, sys,
+          r.byField.length ? h('span', { class: 'muted', style: 'font-size:12.5px' }, `Most changed: ${r.byField.slice(0, 6).map((f) => `${f.field} ${f.edits}`).join(' · ')}`) : null),
+        r.truncated ? h('p', { class: 'muted' }, 'Showing the latest 5,000 edits of this period; the export has the same rows. Pick a shorter period to see older ones.') : null,
+        rows.length ? h('div', { class: 'table-wrap' }, h('table', null,
+          h('thead', null, h('tr', null, h('th', null, 'Changed'), h('th', null, 'What'), h('th', null, 'Field'), h('th', null, 'From → to'), h('th', null, 'By'))),
+          h('tbody', null, rows.slice(0, 1000).map((x) => h('tr', { style: x.system ? 'opacity:.6' : '' },
+            h('td', null, when(x.at)),
+            h('td', null, h('strong', null, `${x.label} ${x.reference || `#${x.id}`}`),
+              [x.parent ? `on ${x.parent.type} ${x.parent.reference || `#${x.parent.id}`}` : null, x.company ? x.company.name || `company #${x.company.id}` : null].filter(Boolean).length
+                ? h('div', { class: 'muted', style: 'font-size:12px' }, [x.parent ? `on ${x.parent.type} ${x.parent.reference || `#${x.parent.id}`}` : null, x.company ? x.company.name || `company #${x.company.id}` : null].filter(Boolean).join(' · ')) : null),
+            h('td', null, x.field || '—'),
+            h('td', { style: 'font-size:12.5px;max-width:420px;overflow-wrap:anywhere' }, h('span', { class: 'muted' }, x.from ?? '(empty)'), ' → ', x.to ?? '(empty)'),
+            h('td', null, x.by ? (x.by.name || `#${x.by.id}`) : h('span', { class: 'badge warn', title: 'Autotask does not record who changes this kind of record' }, 'not recorded'),
+              x.owner ? h('div', { class: 'badge warn', style: 'margin-top:2px', title: 'Changed by someone other than the person the entry belongs to' }, `${x.owner.name || `#${x.owner.id}`}’s entry`) : null,
+              x.system ? h('div', { class: 'muted', style: 'font-size:12px' }, 'workflow / system') : null)))))) : null,
+        rows.length > 1000 ? h('p', { class: 'muted' }, `Showing 1,000 of ${rows.length}; narrow the filters or export the CSV.`) : null),
+      settings);
+  }
+  try { await draw(); } catch (e) { fill(body, h('h1', null, 'Edits'), h('p', { class: 'error' }, e.message)); }
+}
+
+// ── Staff activity: per person and business day — what they did in Autotask (mirror) and Microsoft sign-ins ──
+async function staffActivity(body) {
+  const state = { days: 30, open: null };
+  const SOURCE = { activity: 'Activity in Autotask only', entra: 'Microsoft sign-ins only', both: 'Both: activity and Microsoft sign-ins' };
+  async function draw() {
+    const r = await api('GET', `/api/staff?days=${state.days}`);
+    const rep = r.report, c = r.config;
+    const tz = rep.timeZone;
+    const t = (v) => (v ? new Date(v).toLocaleTimeString('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit' }) : '');
+    const wd = (d) => new Date(d + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' });
+    const days = h('select', { 'aria-label': 'Period', style: 'width:auto', onchange: (e) => { state.days = Number(e.target.value); void draw(); } },
+      [7, 14, 30, 60, 90].map((d) => h('option', { value: d, selected: d === state.days ? true : null }, `Last ${d} days`)));
+
+    const dayGrid = (p) => h('div', { class: 'table-wrap' }, h('table', null,
+      h('thead', null, h('tr', null, h('th', null, 'Day'), rep.usesSignIns ? h('th', null, 'Signed in') : null, h('th', null, 'First – last action'), h('th', { class: 'num' }, 'Actions'), h('th', null, 'What'))),
+      h('tbody', null, p.days.slice().reverse().map((d) => h('tr', { style: d.business ? '' : 'opacity:.55' },
+        h('td', null, wd(d.date), d.business && !d.actions && (!rep.usesSignIns || !d.signIns) ? h('span', { class: 'badge warn', style: 'margin-left:6px' }, 'idle') : null),
+        rep.usesSignIns ? h('td', null, d.signIns ? `${t(d.firstSignIn)}${d.signIns > 1 ? ` (${d.signIns}×)` : ''}` : '—', d.failedSignIns ? h('span', { class: 'muted' }, ` · ${d.failedSignIns} failed`) : null) : null,
+        h('td', null, d.actions ? `${t(d.firstAction)} – ${t(d.lastAction)}` : '—'),
+        h('td', { class: 'num' }, String(d.actions)),
+        h('td', { class: 'muted', style: 'font-size:12.5px' }, Object.entries(d.byKind).map(([k, n]) => `${n} ${k}${n === 1 ? '' : 's'}`).join(', ')))))));
+
+    const people = h('div', { class: 'table-wrap' }, h('table', null,
+      h('thead', null, h('tr', null, h('th', null, 'Person'), h('th', { class: 'num' }, 'Business days'), h('th', { class: 'num' }, 'Active'),
+        rep.usesSignIns ? h('th', { class: 'num' }, 'Signed in') : null, h('th', { class: 'num' }, 'Idle'),
+        rep.usesSignIns ? h('th', { class: 'num', title: 'Signed in but no recorded action' }, 'In, no action') : null,
+        h('th', null, 'Last action'), rep.usesSignIns ? h('th', null, 'Last sign-in') : null, h('th', null, ''))),
+      h('tbody', null, rep.people.flatMap((p) => {
+        const open = state.open === p.resourceId;
+        const row = h('tr', null,
+          h('td', null, h('strong', null, p.name), p.email ? h('div', { class: 'muted', style: 'font-size:12px' }, p.email) : null),
+          h('td', { class: 'num' }, String(p.businessDays)), h('td', { class: 'num' }, String(p.activeDays)),
+          rep.usesSignIns ? h('td', { class: 'num' }, String(p.signedInDays)) : null,
+          h('td', { class: 'num' }, p.idleDays ? h('span', { class: `badge ${p.idleDays >= 3 ? 'warn' : ''}` }, String(p.idleDays)) : '0'),
+          rep.usesSignIns ? h('td', { class: 'num' }, String(p.signedInNoActionDays)) : null,
+          h('td', null, p.lastAction ? when(p.lastAction) : 'none in period'),
+          rep.usesSignIns ? h('td', null, p.lastSignIn ? when(p.lastSignIn) : 'none in period') : null,
+          h('td', null, h('button', { class: 'small', type: 'button', onclick: () => { state.open = open ? null : p.resourceId; void draw(); } }, open ? 'Hide days' : 'Days')));
+        const cols = rep.usesSignIns ? 9 : 6;
+        return open ? [row, h('tr', null, h('td', { colspan: cols }, dayGrid(p)))] : [row];
+      }))));
+
+    // Sources: activity always works; Microsoft sign-ins need an Entra app.
+    const err = h('p', { class: 'error', role: 'alert' });
+    const src = h('select', { 'aria-label': 'Evidence source', style: 'width:auto' }, Object.entries(SOURCE).map(([v, l]) => h('option', { value: v, selected: c.source === v ? true : null, disabled: v !== 'activity' && !c.entra ? true : null }, l)));
+    const tenantId = h('input', { type: 'text', value: c.entra?.tenantId || '', placeholder: 'Directory (tenant) ID', 'aria-label': 'Tenant ID' });
+    const clientId = h('input', { type: 'text', value: c.entra?.clientId || '', placeholder: 'Application (client) ID', 'aria-label': 'Client ID' });
+    const secret = h('input', { type: 'password', autocomplete: 'new-password', placeholder: c.entra?.hasSecret ? 'Stored — leave empty to keep it' : 'Client secret', 'aria-label': 'Client secret' });
+    const appFilter = h('input', { type: 'text', value: c.entra?.appFilter || 'Autotask', placeholder: 'Autotask', 'aria-label': 'Autotask app name in Entra' });
+    const save = async (b, ok) => { err.textContent = ''; try { const x = await api('PUT', '/api/staff/config', b); toast(x.message || ok); await draw(); } catch (e) { err.textContent = e.message; } };
+    const sync = r.sync;
+    const sourcesPanel = h('section', { class: 'panel' },
+      h('h2', null, 'Sources'),
+      h('p', { class: 'muted' }, 'Autotask has no login history for staff, so the evidence comes from two places. Activity in Autotask (from the mirror, no setup): time entries, ticket notes, tickets created, tasks completed and ticket changes, per person and day. Microsoft sign-ins: if your staff sign in to Autotask with Microsoft, Entra records every sign-in to the Autotask app; PSArelay copies them every 15 minutes (Microsoft keeps them about 30 days). Microsoft does not record sign-outs.'),
+      h('div', { class: 'row', style: 'gap:8px;align-items:center' }, h('label', { style: 'margin:0' }, 'Use ', src), h('button', { class: 'small primary', type: 'button', onclick: () => save({ source: src.value }, 'Saved.') }, 'Save')),
+      h('h3', null, 'Microsoft sign-ins (Entra)'),
+      h('p', { class: 'muted' }, 'In Entra: App registrations → New registration → API permissions → Microsoft Graph → Application permissions: AuditLog.Read.All and Directory.Read.All → Grant admin consent → Certificates & secrets → New client secret. Reading the sign-in log needs Entra ID P1 (included in Microsoft 365 Business Premium). "Autotask app name" is how the Autotask enterprise app is named in Entra (sign-ins whose app name starts with it are copied).'),
+      h('div', { class: 'grid2', style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px' }, tenantId, clientId, secret, appFilter),
+      h('div', { class: 'row', style: 'gap:8px;margin-top:8px;flex-wrap:wrap' },
+        h('button', { class: 'small primary', type: 'button', onclick: () => save({ entra: { tenantId: tenantId.value, clientId: clientId.value, clientSecret: secret.value, appFilter: appFilter.value }, ...(c.entra ? {} : { source: 'both' }) }, 'Saved.') }, c.entra ? 'Save app' : 'Save app and use both'),
+        c.entra ? h('button', { class: 'small', type: 'button', onclick: async () => { err.textContent = ''; try { const x = await api('POST', '/api/staff/signins/sync', {}); toast(x.message); await draw(); } catch (e) { err.textContent = e.message; } } }, 'Read sign-ins now') : null,
+        c.entra ? h('button', { class: 'small danger', type: 'button', onclick: () => confirm('Remove the Entra app and its stored secret? Sign-ins already copied stay.') && save({ entra: null }, 'Removed.') }, 'Remove app') : null),
+      c.entra && sync.lastAt ? h('p', { class: sync.lastError ? 'error' : 'muted', style: 'font-size:12.5px' }, sync.lastError ? `Last read ${when(sync.lastAt)} failed: ${sync.lastError}` : `Last read ${when(sync.lastAt)}: ${sync.lastAdded} new sign-in(s).`) : null,
+      err);
+
+    fill(body,
+      h('h1', null, 'Staff activity'),
+      h('p', { class: 'muted' }, `Per person and business day (Mon–Fri, ${tz}): what each person did in Autotask${rep.usesSignIns ? ' and when they signed in with Microsoft' : ''}. ${rep.note}`),
+      h('section', { class: 'panel' },
+        h('div', { class: 'row', style: 'justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap' },
+          h('h2', { style: 'margin:0' }, `${rep.from} to ${rep.to} · ${rep.businessDates.length} business days`),
+          h('div', { class: 'row', style: 'gap:8px' }, days, h('a', { class: 'button-link', href: `/api/staff/export?days=${state.days}`, download: '' }, 'Export CSV'))),
+        h('p', { class: 'muted', style: 'font-size:12.5px' }, `Source: ${SOURCE[rep.source]}. Idle = a business day with no recorded action${rep.usesSignIns ? ' and no Microsoft sign-in' : ''}. Click Days for the day-by-day record.`),
+        rep.people.length ? people : h('p', { class: 'muted' }, 'No staff found in the mirror.'),
+        rep.unmatchedSignIns.length ? h('p', { class: 'muted', style: 'font-size:12.5px' }, `Sign-ins that matched nobody (their address isn't an email or username on an Autotask resource): ${rep.unmatchedSignIns.slice(0, 10).map((u) => `${u.upn} (${u.signIns})`).join(', ')}`) : null),
+      sourcesPanel);
+  }
+  try { await draw(); } catch (e) { fill(body, h('h1', null, 'Staff activity'), h('p', { class: 'error' }, e.message)); }
 }
 
 async function users(body) {

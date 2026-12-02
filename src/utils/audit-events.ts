@@ -14,7 +14,7 @@ export type AuditAction = 'create' | 'update' | 'delete' | 'complete' | 'reopen'
 export type AuditEntityType =
   | 'ticket' | 'ticketNote' | 'taskNote' | 'projectNote' | 'timeEntry' | 'task' | 'project'
   | 'serviceCall' | 'todo' | 'appointment' | 'ticketCharge' | 'company' | 'contact' | 'configurationItem';
-export type AuditSource = 'ticket_history' | 'record' | 'webhook' | 'row_diff' | 'delete_log';
+export type AuditSource = 'ticket_history' | 'record' | 'webhook' | 'row_diff' | 'delete_log' | 'mirror_gone';
 
 export interface AuditEvent {
   eventId: string;
@@ -246,7 +246,8 @@ export function webhookEvents(p: WebhookPayload, oldRow: Record<string, unknown>
 /** A mirrored row changed between syncs: one event per watched field. The editor is unknown unless given. */
 export function rowDiffEvents(
   type: AuditEntityType, id: number, oldData: Record<string, unknown>, newData: Record<string, unknown>,
-  fields: string[], at: string, by: number | null = null, ctx: { reference?: string | null; companyId?: number | null } = {},
+  fields: string[], at: string, by: number | null = null,
+  ctx: { reference?: string | null; companyId?: number | null; parent?: { type: AuditEntityType; id: number } | null; details?: Record<string, unknown> } = {},
 ): AuditEvent[] {
   const out: AuditEvent[] = [];
   for (const f of fields) {
@@ -256,8 +257,9 @@ export function rowDiffEvents(
       eventId: `rd:${type}:${id}:${f}:${at}`, timestamp: at, resourceId: by,
       action: f === 'canceledDateTime' && b ? 'cancel' : f === 'completedDate' && b ? 'complete' : 'update',
       entityType: type, entityId: id, entityReference: ctx.reference ?? null, companyId: ctx.companyId ?? null,
-      field: f, oldValue: str(a), newValue: str(b), source: 'row_diff', systemGenerated: false,
-      details: by == null ? { editor: 'unknown — Autotask does not record who changed this' } : {},
+      ...(ctx.parent ? { parentEntityType: ctx.parent.type, parentEntityId: ctx.parent.id } : {}),
+      field: f, oldValue: str(a), newValue: str(b), source: 'row_diff', systemGenerated: by === SYSTEM_RESOURCE_ID,
+      details: { ...(ctx.details ?? {}), ...(by == null ? { editor: 'unknown — Autotask does not record who changed this' } : {}) },
     });
   }
   return out;

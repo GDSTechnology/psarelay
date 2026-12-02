@@ -10,6 +10,128 @@ Each entry lists the merge commit and the PR number. Brief section references
 
 ---
 
+## v6.35.0 — 2026-11-28 — SLA credits: Kaseya platform downtime (status page + our own API checks) + monthly claims to copy
+
+- **What to watch** (console → SLA credits): checkboxes for every platform and component on Kaseya's status page
+  (`status.kaseya.com` — Autotask zones, Datto RMM, IT Glue, BCDR, VSA, …), plus this server's own Autotask
+  measurement. `src/sla/status-page.ts` reads the public Statuspage JSON (components cached 1 h; open incidents every
+  2 min, recent incidents with resolutions every 30 min; `SLA_STATUS_PAGE_URL` overrides the address).
+- **Downtime log** (MIGRATION 0027):
+  - `kaseya_incident` — status-page incidents with their affected components; matched to a platform by its ticked
+    components. An incident gone from the open list without a published resolution ends when last seen open.
+  - `autotask_outage` — every time the tenant-wide outage breaker opens, from detection to the first call that gets
+    through (a restart closes an open row at its last sighting), with failing modules, HTTP statuses (the breaker now
+    records each failure's status), network-error count and last error.
+- **Counting:** major / critical incidents count; minor only by setting; advisories never. Measured outages count on
+  HTTP 5xx; no-answer ones only by setting. A **Count / Don't count** switch per period overrides the rule (Kaseya's
+  impact rating can be off either way). Overlaps merged (Kaseya's incident + our measurement count once), clipped
+  to the month.
+- **Monthly claims** (`sla_claim`, one per month and platform): on the 1st at 06:00 UTC, each watched platform whose
+  counted downtime reaches the threshold gets a plain-text draft — reference, total, measured uptime vs the
+  agreement's figure, one UTC line per period with Kaseya's incident link. Notification `sla.claim_ready`.
+- **API checks** (MIGRATION 0027 `api_check_outage`, `src/sla/api-checks.ts`): this server calls each API itself
+  every minute (every 15 s while failing), so blips Kaseya never posts are evidence too. Autotask: free while
+  PSArelay is busy — any Autotask answer (< 500) in the last minute is the check (`lastAutotaskAnswerAt`, shown as
+  "answered by PSArelay's own traffic"); otherwise a signed-in `GET /ThresholdInformation` via
+  `AutotaskHttpClient.healthProbe` (no cache / breaker / retries; at most ~60 calls an hour, 0.6% of the limit, and its
+  answer is recorded as a usage reading; skipped while the API login is paused or in a 429 cooldown; a 401 stops the
+  check). Other platforms: unauthenticated
+  GET of the API address (see presets below); < 500 = up. A failure run → one row,
+  first failure → first success; 5xx counts, no answer only by setting.
+- **Submitting, the admin's choice** (Claim settings → *Submit claims by*): **Kaseya's portal** (default; Kaseya takes
+  claims there) — Copy / Copy text, *Open Kaseya portal* when its address is set, then *Mark as submitted* with the
+  portal's case number (`sla_claim.sent_ref`); or **email from Microsoft 365** (`src/sla/graph-mail.ts`: Graph app-only
+  `sendMail` from the configured mailbox, saved to Sent Items; secret encrypted with `MCP_SECRET_KEY`; *Send test*;
+  `sending` state against double sends, failure → back to draft; errors name the fix).
+- **Alerts** (4 notification types): `sla.incident` (Kaseya posted a new incident on a watched component, or its impact
+  rose) + `sla.incident_resolved`; `sla.check_down` (an API check failed twice in a row) + `sla.check_back`. The notifier
+  now pairs an all-clear with its own alarm by `pairKey`, so several incidents / checks can be open at once. Incidents
+  already resolved at the first read don't alert.
+- **1st-of-month review** (`sla.monthly_review`): every month at 06:00 UTC on the 1st, even for a clean month — per
+  watched platform last month's downtime, uptime and claim state, plus older drafts still to submit. Sent once
+  (remembered in 'sla.config' → `review`, so a restart doesn't resend).
+- **Alerts and webhooks panel** on the SLA page: tick each SLA event per notification channel (edits the channel's
+  event list, keeping its other events). JSON-webhook payloads now carry a `data` object (`NotifyEvent.data`) — incident
+  / check / review details for automation; chat channels are unchanged.
+- **Check presets** for Kaseya Quote Manager, myITprocess, ConnectBooster, IT Glue (US/EU/AU) and each Datto RMM
+  platform; platform names match the status page so checks and incidents share a claim.
+- **API usage log** (MIGRATION 0028 `api_usage_sample`, `src/sla/api-usage.ts`): the database's usage (Autotask's
+  limit is 10,000 calls an hour per DATABASE, shared by every integration) saved at most once a minute from usage
+  reads PSArelay already makes, split into PSArelay's own calls and everyone else's (total − PSArelay; rows marked
+  `psarelay_partial` for an hour after a restart, when PSArelay's count is incomplete). Kept 400 days.
+  - **Claim evidence:** Autotask periods PSArelay measured (outages, API checks) say the database's peak usage at the
+    time — "not a rate limit" — when it was under 90% of the limit (nothing is added at 90%+).
+  - **Spike alert** `api.others_spike` / `api.others_back` (paired): other integrations at the set share of the limit
+    (SLA settings `usageAlertPct`, default 60%, 0 = off) on two readings in a row; the all-clear 10 points under it.
+    Says whether it is outside business hours (bulk job default: Mon–Fri 07–19 America/New_York).
+  - **Console** (SLA credits → *API usage — other integrations*): now / last 30 days, the burst hours, and **Draft
+    notice** — a copy-and-paste request to an integration's vendor to spread its load (limit, burst hours and their
+    local times, the asks: steady rate, back off on ThresholdInformation, fetch only changes). The vendor and
+    integration names come from Autotask's API Activity By Hour report; the API can't say whose calls they were.
+- **API users — still in use?** (console → Actors, `src/reports/api-user-audit.ts`): every API user (licenseType 7)
+  with the last write the mirror saw from it (tickets, notes, time entries, tasks, projects, to-dos, service calls,
+  companies, ticket history), writes in 30 / 90 days, and Active / Quiet / No writes seen / Deactivated. Postgres only,
+  no Autotask calls. Writes only — a read-only integration shows "no writes seen"; check Autotask's report first.
+- **Staff activity** (console page, admins; `src/staff/`): proof of who used Autotask, per person and business day,
+  because Autotask's API has no staff login history. Two sources, both in the code, picked under *Sources*:
+  - **Activity in Autotask** (default, no setup): time entries, ticket notes, tickets created, tasks completed and
+    ticket changes from the mirror, with first / last action per day. No Autotask calls.
+  - **Microsoft sign-ins** (MIGRATION 0029 `staff_signin`): Entra's sign-in log for the Autotask app, copied every
+    15 min (Graph `auditLogs/signIns`, app-only, AuditLog.Read.All + Directory.Read.All, Entra ID P1; the first read
+    30 days back; secret encrypted). No sign-outs exist in Entra's log.
+  - Per person: business days, active, signed in, idle (no action and no sign-in), signed in with no action, last
+    action / sign-in; *Days* for the day-by-day record; *Export CSV* (one row per person and day). Unmatched sign-ins
+    listed. Viewing / exporting logged. `graphAppToken` is now exported from `src/sla/graph-mail.ts` for it.
+- **Deletes** (console page, admins; `src/audit/delete-watch.ts`): a permanent record of what is deleted in Autotask,
+  because Autotask logs who deleted tickets / time entries / notes but nothing for service calls, To-Dos, tasks,
+  projects or contacts.
+  - Autotask's three delete logs read every 15 min into `audit_event` (`delete_log`, with who; first read 30 days
+    back without alerts), with the mirror's last copy of what was deleted.
+  - Every record the mirror sees vanish (`ShadowStore.onGone`) is confirmed gone by id (a moved record is restored,
+    not counted) and kept (`mirror_gone`) with its last copy and when it was last seen.
+  - Service calls and To-Dos on the calendar (from 30 days back) checked every 15 min (`ShadowSync.reconcileWindow`)
+    instead of nightly.
+  - Notification `audit.deleted` (critical at 10+ at once); page with kind / period filters, *Last copy*, deleted-by
+    counts and CSV export. About 8 Autotask calls every 15 minutes.
+- **Edits** (console page, admins; `src/audit/edit-watch.ts`): who changed what in Autotask, kept for good.
+  - Ticket field changes, with who: the activity feed's ingest (`ingestActivity`, tickets / notes / time entries) now
+    runs every 15 min inside the shadow sync, so every ticket the mirror saw change has its TicketHistory read (1 call
+    per ticket, capped: default 40 per run, 5–200 in the console; the rest waits, the watermark holds, shown as
+    "waiting"). Skipped at ≥ 65% API usage and whenever the sync is skipped.
+  - Mirror diffs (0 calls) for more entities: **TimeEntries** (hours, offset, times, date, summary / internal notes,
+    billing code, non-billable, role, contract, resource, ticket / task — with who, `lastModifiedUserID`, and whose
+    entry it is, `details.ownerResourceID`), **TicketNotes** (title, text, visibility, type — no editor in Autotask) and
+    **Tasks** (title, status, assignee, estimate, dates, phase, project). Diff events now carry the parent ticket /
+    task, and a change by resource 4 is marked system-generated.
+  - Notification `audit.edited` for watched edits only: ticket fields named in the settings (default
+    Company / Contract), a time entry changed by someone other than its owner, an edited note, and optionally
+    service calls / To-Dos. Never for workflow / system changes; the first run only sets the mark (`admin_setting`
+    'audit.edits.state').
+  - Canonical ticket field names: TicketHistory writes UI labels (the company is "Account"; blanks are
+    "[none selected]" / "[Blank]"). `TICKET_HISTORY_FIELDS` maps 34 labels, 25 of them seen in live history, to the
+    Tickets API field and a shown name (Account → companyID "Company", Primary Resource → assignedResourceID, Work
+    Type → billingCodeID …). The page and CSV show the name plus `apiField` and the history label; alert fields
+    match any of them, whole name only.
+  - Page: kind / person / period filters and search, system changes hidden by default, most-changed fields, last
+    check with calls used and tickets waiting, alert settings (`PUT /api/audit/edits/config`), CSV export. No migration.
+- Docs: website guides *SLA credits*, *Staff activity*, *Deletes* and *Edits*, ADMIN.md.
+
+## v6.34.1 — 2026-11-27 — Outage alerts say what failed, and always say when it's back
+
+- **STOP after an Autotask outage** (the tenant-wide breaker: 5+ network errors / 5xx in a minute across 3+ modules)
+  now names the failing modules, the error count and the last error, in the text and as fields (`failing`,
+  `errors in the last minute`, `last error`). Seen live 2026-11-26: two STOPs (19:58, 20:17) said only "a run of
+  network errors / 5xx answers".
+- **"Back" is never missing.** The all-clear (`backpressure.recovered`, `auth.cleared`) used to go only to channels
+  that ticked it — a channel with just "Backpressure: stop" heard the STOP and never the recovery. An all-clear now
+  goes to every channel that was sent its alarm (`clears` on the event; past the cooldown) and to channels that
+  ticked it.
+- "Back" waits until a call actually gets through after the pause (the breaker stays open until one does), then says
+  how long calls were stopped ("Autotask back — calls flowing again", `stopped for 1 min 12 s`). With no call to test
+  it for 5 minutes it says "pause over (not yet tested)".
+- `autotask_get_backpressure` / `/health` backpressure gain `outage` (since, failures, endpoints, lastError,
+  awaitingTest). Only fields added.
+
 ## v6.34.0 — 2026-11-26 — Parts from a stock location, the order sheet said up front; every reply names records
 
 - **Verified live (read-only field lists):** `TicketCharges.status` is READ-ONLY. Autotask sets it: Ready to

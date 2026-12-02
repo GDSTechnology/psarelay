@@ -213,6 +213,12 @@ export function noteTenantUsage(s: { tenantUsed: number | null; limit: number | 
   while (usageSamples.length && usageSamples[0]!.at < cutoff) usageSamples.shift();
 }
 
+/** The most recent raw usage sample (for the persisted usage log), or null. */
+export function latestUsageSample(): { at: number; tenantUsed: number; limit: number | null; windowMinutes: number | null; mcp: number; mcpSince: number | null } | null {
+  const s = usageSamples[usageSamples.length - 1];
+  return s ? { at: s.at, tenantUsed: s.tenantUsed, limit: s.limit, windowMinutes: s.windowMinutes, mcp: s.mcp, mcpSince: s.mcpSince ?? null } : null;
+}
+
 /** The most recent tenant usage reading (taken whenever usage is read — the shadow sync does so every run). No Autotask call. */
 export function latestTenantUsage(): { at: string; used: number; limit: number | null; usedPct: number | null; windowMinutes: number | null } | null {
   const s = usageSamples[usageSamples.length - 1];
@@ -379,8 +385,16 @@ export function startApiCall(method: string, path: string): (status: number, err
   if (s?.tool) s.tool.apiCalls++;
   noteRead(entityOfPath(path), isReadCall(method, path) ? 'upstream' : 'write');
   const started = Date.now();
-  return (status, error) => { rec.status = status; rec.durationMs = Date.now() - started; rec.error = clip(error, 200); };
+  return (status, error) => {
+    rec.status = status; rec.durationMs = Date.now() - started; rec.error = clip(error, 200);
+    if (status > 0 && status < 500) lastAnswerAt = Date.now();
+  };
 }
+
+// When Autotask last ANSWERED a call (any HTTP status below 500, a 429 included): the SLA's Autotask check counts
+// Autotask as up from it instead of making its own call.
+let lastAnswerAt = 0;
+export function lastAutotaskAnswerAt(): number { return lastAnswerAt; }
 
 export interface CallQuery { limit?: number; beforeId?: number; tool?: string; source?: string; errorsOnly?: boolean; toolCallId?: number }
 
@@ -508,4 +522,4 @@ export function restoreStats(rows: StatRow[]): number {
   return n;
 }
 
-export function _resetCallLog(): void { tools.length = 0; api.length = 0; nextTool = 1; nextApi = 1; buckets.clear(); gapBuckets.clear(); fallbackBuckets.clear(); usageSamples.length = 0; }
+export function _resetCallLog(): void { tools.length = 0; api.length = 0; nextTool = 1; nextApi = 1; buckets.clear(); gapBuckets.clear(); fallbackBuckets.clear(); usageSamples.length = 0; lastAnswerAt = 0; }

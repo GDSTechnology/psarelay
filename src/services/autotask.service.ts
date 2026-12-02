@@ -11,7 +11,7 @@ import { AutotaskHttpClient, QueryFilter } from './autotask-http';
 import { usageSnapshot, ApiUsageSnapshot } from './http-cache';
 import { classifyActor, parseRegistry, parseReference, type ActorRecord, type ClassifyContext } from '../utils/actor-classify.js';
 import { settingValue, tenantCompanyDefaults } from '../admin/settings.js';
-import { noteTenantUsage } from './call-log.js';
+import { lastAutotaskAnswerAt, noteTenantUsage } from './call-log.js';
 import {
   classifyReferenceMatches,
   ReferenceCandidate,
@@ -257,6 +257,22 @@ export class AutotaskService {
       await this.ensureInitialized();
     }
     return this.http!;
+  }
+
+  /**
+   * SLA API check. Free while PSArelay is busy: when Autotask answered any call in the last minute, that answer is the
+   * check (`reused`). Otherwise one signed-in GET /ThresholdInformation straight to Autotask (see
+   * AutotaskHttpClient.healthProbe), whose answer is also recorded as a usage reading (the usage log).
+   */
+  async healthProbe(now = Date.now()): Promise<{ outcome: 'up' | 'down' | 'skipped' | 'auth'; status?: number; ms: number; error?: string; reused?: boolean }> {
+    if (now - lastAutotaskAnswerAt() < 60_000) return { outcome: 'up', ms: 0, reused: true };
+    const r = await (await this.ensureClient()).healthProbe();
+    if (r.usage) {
+      const server = usageSnapshot(this.config.autotask.username?.toLowerCase() ?? '');
+      noteTenantUsage({ tenantUsed: r.usage.currentTimeframeRequestCount ?? null, limit: r.usage.externalRequestThreshold ?? null, windowMinutes: r.usage.requestThresholdTimeframe ?? null, mcpLastHour: server.upstreamLastHour, mcpCountingSince: Date.parse(server.since) });
+    }
+    const { usage: _usage, ...out } = r;
+    return out;
   }
 
   private async ensureInitialized(): Promise<void> {

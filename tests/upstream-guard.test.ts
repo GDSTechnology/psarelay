@@ -6,6 +6,7 @@ import {
   AutotaskOutageError, _resetUpstreamGuard, acquireUpstream, backoffMs, checkBreaker, isTransient,
   endpointOutages, endpointOutageSeconds, outageSeconds, recordSuccess, recordTransientFailure, upstreamQueueDepth,
 } from '../src/services/upstream-guard';
+import * as guard from '../src/services/upstream-guard';
 import { assessBackpressure } from '../src/services/backpressure';
 import { Logger } from '../src/utils/logger';
 import { _resetZoneUrlCache } from '../src/utils/config';
@@ -20,7 +21,10 @@ const res = (status: number, body?: unknown) => ({
 beforeEach(() => {
   process.env.AUTOTASK_READ_RETRIES = '2'; process.env.AUTOTASK_OUTAGE_FAILURES = '5'; // setup.ts turns them off
   _resetUpstreamGuard(); _resetRateLimitCooldowns(); _resetZoneUrlCache();
-  jest.spyOn(Math, 'random').mockReturnValue(0); // backoff waits 0 ms
+  // Backoff waits 0 ms. Pin only the backoff's randomness: pinning Math.random for everything sends source-map's
+  // random-pivot quicksort (run when a stack trace is mapped) into its worst case → "Maximum call stack size exceeded".
+  const realBackoff = guard.backoffMs;
+  jest.spyOn(guard, 'backoffMs').mockImplementation((attempt, random, base, cap) => realBackoff(attempt, random ?? (() => 0), base, cap));
 });
 afterEach(() => { jest.restoreAllMocks(); process.env.AUTOTASK_READ_RETRIES = '0'; process.env.AUTOTASK_OUTAGE_FAILURES = '100'; delete process.env.MCP_MAX_CONCURRENT_PER_CALLER; delete process.env.AUTOTASK_MAX_CONCURRENT_TOTAL; });
 
