@@ -106,10 +106,10 @@ describe('project/task attachments (create)', () => {
   test('rejects oversized attachments before any HTTP call', async () => {
     const childCreate = jest.fn();
     const s = withHttp({ childCreate });
-    const big = Buffer.alloc(4 * 1024 * 1024).toString('base64');
+    const big = Buffer.alloc(6_000_001).toString('base64');
     await expect(
       s.createTaskAttachment(9, { title: 'huge.bin', fullPath: 'huge.bin', data: big })
-    ).rejects.toThrow(/exceeds the Autotask 3MB/);
+    ).rejects.toThrow(/exceeds the 6000000-byte limit/);
     expect(childCreate).not.toHaveBeenCalled();
   });
 });

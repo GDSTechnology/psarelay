@@ -84,9 +84,10 @@ function attachmentUploadTool(o: { name: string; parentKey: string; parentDesc: 
     name: o.name,
     description:
       `Attach files to an existing ${o.noun}. Give ONE source: \`file\` (a file or photo the user uploaded in the conversation — pass it, don't describe it), ` +
-      '`files` (up to 10 uploaded files in one call), or `data` (the bytes as Base64). Each file: at most 3 MB (Autotask\'s limit; never resized or recompressed), ' +
+      '`files` (up to 10 uploaded files in one call), or `data` (the bytes as Base64). Each file: at most 6 MB (the Autotask API\'s per-file limit; never resized or recompressed). ' +
+      'Autotask takes at most 10 MB of attachments per five minutes: a file past that comes back "deferred" with retryAfterSeconds — call again then with the same files (attached ones are skipped). ' +
       'type checked against its contents, programs and scripts refused. A file already on the record with the same name and size is reported as "exists", not attached again ' +
-      '(allowDuplicate: true overrides). Each file is read back after upload. Result: one row per file — status created / exists / duplicate_in_request / failed, attachmentId, ' +
+      '(allowDuplicate: true overrides). Each file is read back after upload. Result: one row per file — status created / exists / duplicate_in_request / deferred / failed, attachmentId, ' +
       `bytes, contentType, sha256, verified, and an error code when it failed (a failed file never undoes the others). Example: ${o.example}`,
     inputSchema: {
       type: 'object',
@@ -94,7 +95,7 @@ function attachmentUploadTool(o: { name: string; parentKey: string; parentDesc: 
         [o.parentKey]: { type: 'number', description: o.parentDesc },
         file: OPENAI_FILE_SCHEMA,
         files: { type: 'array', items: OPENAI_FILE_SCHEMA, maxItems: 10, description: 'Several uploaded files (at most 10). Each keeps its own file name.' },
-        data: { type: 'string', description: 'The file as Base64 (for callers that have the bytes). Maximum decoded size: 3 MB.' },
+        data: { type: 'string', description: 'The file as Base64 (for callers that have the bytes). Maximum decoded size: 6 MB.' },
         title: { type: 'string', description: 'File name to show in Autotask (e.g. "east-phone-room-1.jpg"). Defaults to the uploaded file\'s name; required with `data`. Ignored for `files` (each keeps its own).' },
         fullPath: { type: 'string', description: 'Original filename (legacy; the shown name comes from `title`).' },
         contentType: { type: 'string', description: 'MIME type (e.g. "image/jpeg"). Optional: detected from the contents; a declared type that contradicts the contents is refused.' },
@@ -3529,7 +3530,7 @@ export const TOOL_DEFINITIONS: McpTool[] = [
   // Ticket Attachments tools
   {
     name: 'autotask_get_ticket_attachment',
-    description: 'Get a ticket attachment. With includeData=false (default) returns metadata only — fast, suitable for browsing. With includeData=true returns the base64 binary content via the top-level /TicketAttachments/{id} endpoint (the child endpoint never populates data). The attachment is verified to belong to the given ticketId. Oversized binaries are stripped from the response with a dataOmittedReason field — Autotask attachments can be up to 3 MB, which is ~4 MB as base64 and may exceed the MCP client tool-result limit (~1 MB).',
+    description: 'Get a ticket attachment. With includeData=false (default) returns metadata only — fast, suitable for browsing. With includeData=true returns the base64 binary content via the top-level /TicketAttachments/{id} endpoint (the child endpoint never populates data). The attachment is verified to belong to the given ticketId. Oversized binaries are stripped from the response with a dataOmittedReason field — Autotask attachments can be up to 10 MB (6 MB through the API), well over that as base64, and may exceed the MCP client tool-result limit (~1 MB).',
     inputSchema: {
       type: 'object',
       properties: {

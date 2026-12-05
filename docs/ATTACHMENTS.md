@@ -61,12 +61,13 @@ conversation. Never substitute other images for them.
    - Every address the host resolves to must be public. This is checked when connecting, so DNS rebinding can't
      swap in a private address afterwards.
    - At most 3 redirects, each checked the same way.
-   - 30 s timeout. The download stops once it passes 3 MB.
+   - 30 s timeout. The download stops once it passes the per-file limit.
    - Optional host allow-list: `MCP_ATTACHMENT_URL_HOSTS` (comma-separated; `*.example.com` covers subdomains).
      Unset, any public HTTPS host is allowed.
    - HTTP 401 / 403 / 404 / 410 → `expired_or_denied` (upload the file again).
-3. **Limit**: 3 MB decoded (3,145,728 bytes), the limit Autotask's create path enforces; exactly 3 MB is accepted
-   (`too_large` above). Files are never resized or recompressed.
+3. **Limit**: 6,000,000 decoded bytes per file by default; exactly the limit is accepted, one byte more is
+   `too_large`. Files are never resized or recompressed. `MCP_ATTACHMENT_MAX_BYTES` moves the limit, up to 10 MB at
+   most. See *Autotask's limits* below.
 4. **Type**: read from the file's own signature (JPEG, PNG, GIF, WebP, HEIC, TIFF, BMP, PDF, zip-based Office
    files, OLE .doc / .xls / .msg). A declared type that contradicts the contents is refused (`type_mismatch`).
    Programs and scripts are refused by signature or extension (`blocked_type`: .exe, .dll, .msi, .bat, .cmd,
@@ -76,11 +77,37 @@ conversation. Never substitute other images for them.
 6. **Already attached?** One listing of the parent's attachments (up to 500). A file with the same name and byte
    size is reported as `exists` and not uploaded again. The same bytes twice in one call give
    `duplicate_in_request`. `allowDuplicate: true` turns both checks off.
-7. **Create**, then **read back** the attachment's metadata and compare its size: `verified` with `size_match`,
+7. **Room in the five-minute window?** If the file would take this server past 9,500,000 bytes of attachments in
+   the last five minutes, it is not sent. It comes back `deferred` (`upload_window_full`) with `retryAfterSeconds`;
+   calling again with the same files then attaches only those still missing.
+8. **Create**, then **read back** the attachment's metadata and compare its size: `verified` with `size_match`,
    `size_mismatch` (reported with `verification_failed`) or `not_readable_yet` (Autotask read lag; not a failure).
-8. **A create that errors** is followed by a second listing. If the file is there (the write landed but the reply
+9. **A create that errors** is followed by a second listing. If the file is there (the write landed but the reply
    was lost), it is reported as created (`reconciled_after_error`), never uploaded twice. Otherwise it fails with
-   `upstream_failed`. Throttling and retries of the Autotask call itself stay with the HTTP client.
+   `upstream_failed` and gives its room in the window back. Throttling and retries of the Autotask call itself stay
+   with the HTTP client.
+
+## Autotask's limits
+
+From Autotask's REST developer help ("Attachment limits" on the AttachmentInfo, REST Attachments and Thresholds
+pages, read 2026-12-04):
+
+| Limit | Value |
+|---|---|
+| One file through the API | "6 to 7 MB" |
+| One file in the Autotask UI | 10 MB; the docs say the UI figure doesn't apply to the API |
+| Volume through the API | 10,000,000 bytes of attachments in any five minutes; past that, the API refuses attachment creates for five minutes |
+| File types | "limited to the file types allowed in Autotask" (the list is in the UI help) |
+
+Other tools that put 10 MB files on a ticket are going through the UI or the email processor, not the REST API.
+The 10 MB "at a time" is the API's five-minute volume.
+
+The docs don't say whether either API figure counts the bytes before or after Base64. PSArelay counts decoded bytes
+and starts at the low end (6,000,000). A file between 6 and 7 MB, or a file the server accepts that Autotask
+refuses, shows the real cut-off: set `MCP_ATTACHMENT_MAX_BYTES` to match.
+
+The five-minute window is counted per PSArelay process, and only for uploads made through it. Uploads by other
+integrations, or by a second instance, aren't seen. 500,000 bytes of the 10,000,000 are left for them.
 
 A batch reports each file separately (`files[]`). A failed file never undoes the others, and the call is an error
 only when every file failed. The result keeps the old single-file fields (`id`, `entityType`, `parentType`,

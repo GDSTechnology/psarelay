@@ -18,18 +18,72 @@ import https from 'https';
 import { BlockList, isIP } from 'net';
 import { lookup as dnsLookup } from 'dns';
 
-/** Autotask's limit on an attachment, decoded bytes (ticket, project and task alike). */
-export const MAX_ATTACHMENT_BYTES = 3 * 1024 * 1024;
+// Autotask's REST attachment limits (developer help "Attachment limits", read 2026-12-04):
+//   - per file: "6 to 7 MB" through the API (the UI allows 10 MB; the UI figure "does not apply to the API");
+//   - volume: at most 10,000,000 bytes of attachments in any five minutes, after which the API refuses attachment
+//     creates for five minutes.
+// Not stated: whether either is counted before or after Base64. The per-file default is the low end (6,000,000
+// decoded bytes); MCP_ATTACHMENT_MAX_BYTES moves it (1 byte – 10 MB) once a live upload shows the real cut-off.
+/** Default per-file limit, decoded bytes. */
+export const MAX_ATTACHMENT_BYTES = 6_000_000;
+/** The most MCP_ATTACHMENT_MAX_BYTES may allow: the Autotask UI's 10 MB. */
+export const ATTACHMENT_BYTES_CEILING = 10 * 1024 * 1024;
+/** Autotask's attachment volume per five minutes, and the share of it this server uses (room for other integrations). */
+export const UPLOAD_WINDOW_MS = 5 * 60_000;
+export const UPLOAD_WINDOW_BYTES = 9_500_000;
 /** Files in one call. */
 export const MAX_FILES_PER_CALL = 10;
 const DOWNLOAD_TIMEOUT_MS = 30_000;
 const MAX_REDIRECTS = 3;
 
+/** The per-file limit in force (MCP_ATTACHMENT_MAX_BYTES, else 6,000,000), decoded bytes. */
+export function maxAttachmentBytes(env: NodeJS.ProcessEnv = process.env): number {
+  const n = Number(String(env.MCP_ATTACHMENT_MAX_BYTES ?? '').trim());
+  return Number.isInteger(n) && n >= 1 ? Math.min(n, ATTACHMENT_BYTES_CEILING) : MAX_ATTACHMENT_BYTES;
+}
+
+/**
+ * Bytes of attachments this server sent to Autotask in the last five minutes. A file that would push the window past
+ * UPLOAD_WINDOW_BYTES is deferred (with the wait) instead of tripping Autotask's five-minute block. In-process: a
+ * second PSArelay instance on the same database keeps its own count.
+ */
+export class UploadWindow {
+  private sent: Array<{ at: number; bytes: number }> = [];
+  constructor(private readonly budget = UPLOAD_WINDOW_BYTES, private readonly windowMs = UPLOAD_WINDOW_MS) {}
+  private prune(now: number): void { this.sent = this.sent.filter((e) => now - e.at < this.windowMs); }
+  used(now = Date.now()): number { this.prune(now); return this.sent.reduce((s, e) => s + e.bytes, 0); }
+  /** Reserve room for a file; false when it doesn't fit yet. A file bigger than the whole budget fits only an empty window. */
+  reserve(bytes: number, now = Date.now()): boolean {
+    const used = this.used(now);
+    if (used > 0 && used + bytes > this.budget) return false;
+    this.sent.push({ at: now, bytes });
+    return true;
+  }
+  /** Give back a reservation whose upload didn't happen. */
+  release(bytes: number, now = Date.now()): void {
+    const i = this.sent.findIndex((e) => e.bytes === bytes && now - e.at < this.windowMs);
+    if (i >= 0) this.sent.splice(i, 1);
+  }
+  /** Seconds until a file of this size would fit. */
+  waitSeconds(bytes: number, now = Date.now()): number {
+    this.prune(now);
+    let used = this.used(now);
+    for (const e of [...this.sent].sort((a, b) => a.at - b.at)) {
+      if (used === 0 || used + bytes <= this.budget) break;
+      used -= e.bytes;
+      if (used === 0 || used + bytes <= this.budget) return Math.max(1, Math.ceil((e.at + this.windowMs - now) / 1000));
+    }
+    return used === 0 || used + bytes <= this.budget ? 0 : Math.ceil(this.windowMs / 1000);
+  }
+}
+/** The server's shared window. */
+export const uploadWindow = new UploadWindow();
+
 export type AttachmentErrorCode =
   | 'no_source' | 'multiple_sources' | 'too_many_files' | 'invalid_file_reference'
   | 'invalid_base64' | 'empty' | 'too_large' | 'type_mismatch' | 'blocked_type'
   | 'url_not_allowed' | 'expired_or_denied' | 'download_failed'
-  | 'upstream_failed' | 'verification_failed';
+  | 'upload_window_full' | 'upstream_failed' | 'verification_failed';
 
 export class AttachmentError extends Error {
   constructor(public readonly code: AttachmentErrorCode, message: string) { super(message); this.name = 'AttachmentError'; }
@@ -43,7 +97,9 @@ export type ParentType = 'ticket' | 'project' | 'task';
 export interface FileResult {
   index: number;
   fileName: string;
-  status: 'created' | 'exists' | 'duplicate_in_request' | 'failed';
+  /** deferred: valid, but Autotask's five-minute attachment volume is used up; send it again after retryAfterSeconds. */
+  status: 'created' | 'exists' | 'duplicate_in_request' | 'deferred' | 'failed';
+  retryAfterSeconds?: number;
   attachmentId: number | null;
   parent: { type: ParentType; id: number };
   bytes: number | null;
@@ -285,13 +341,13 @@ export const httpsDownload: Downloader = async (url, { maxBytes, hosts }) => {
 export interface PreparedFile { index: number; source: 'base64' | 'chatgpt_file'; fileName: string; contentType: string; bytes: number; sha256: string; base64: string }
 
 /** One source → checked bytes, or an AttachmentError. */
-export async function prepareFile(src: Source, index: number, download: Downloader, hosts: string[] | null): Promise<PreparedFile> {
+export async function prepareFile(src: Source, index: number, download: Downloader, hosts: string[] | null, maxBytes = maxAttachmentBytes()): Promise<PreparedFile> {
   let buf: Buffer;
   let fetchedType: string | undefined;
   if (src.kind === 'base64') buf = decodeBase64Strict(src.data);
-  else { const d = await download(src.ref.download_url, { maxBytes: MAX_ATTACHMENT_BYTES, hosts }); buf = d.bytes; fetchedType = d.contentType; }
+  else { const d = await download(src.ref.download_url, { maxBytes, hosts }); buf = d.bytes; fetchedType = d.contentType; }
   if (buf.length === 0) throw new AttachmentError('empty', 'The file is empty.');
-  if (buf.length > MAX_ATTACHMENT_BYTES) throw new AttachmentError('too_large', `The file is ${buf.length} bytes; Autotask's limit is ${MAX_ATTACHMENT_BYTES} bytes (3 MB). Files are never resized or recompressed.`);
+  if (buf.length > maxBytes) throw new AttachmentError('too_large', `The file is ${buf.length} bytes; the limit for one attachment through the Autotask API is ${maxBytes} bytes. Files are never resized or recompressed.`);
   const sniffed = sniffMime(buf);
   const declared = src.contentType ?? (normMime(fetchedType) === 'application/octet-stream' ? undefined : fetchedType);
   const provisional = safeFileName(src.name, normMime(declared) ?? sniffed ?? undefined);
@@ -316,7 +372,13 @@ const nameOfRow = (r: Record<string, any>): string => String(r.title ?? r.fullPa
 const sizeOfRow = (r: Record<string, any>): number | null => (r.fileSize == null || r.fileSize === '' ? null : Number(r.fileSize));
 const matches = (r: Record<string, any>, f: PreparedFile) => nameOfRow(r) === f.fileName.toLowerCase() && sizeOfRow(r) === f.bytes;
 
-export interface IngestOptions { publish?: number; allowDuplicate?: boolean; download?: Downloader; hosts?: string[] | null }
+export interface IngestOptions {
+  publish?: number; allowDuplicate?: boolean; download?: Downloader; hosts?: string[] | null;
+  /** Per-file limit (default: maxAttachmentBytes()). */
+  maxBytes?: number;
+  /** Five-minute volume tracker (default: the server's). */
+  window?: UploadWindow;
+}
 
 /** Attach every source to one parent. Input errors (no / several sources) throw; per-file problems come back in the results. */
 export async function ingestAttachments(args: Record<string, any>, parent: ParentOps, o: IngestOptions = {}): Promise<FileResult[]> {
@@ -324,6 +386,8 @@ export async function ingestAttachments(args: Record<string, any>, parent: Paren
   const download = o.download ?? httpsDownload;
   const hosts = o.hosts === undefined ? allowedHosts() : o.hosts;
   const publish = o.publish ?? 1;
+  const maxBytes = o.maxBytes ?? maxAttachmentBytes();
+  const window = o.window ?? uploadWindow;
   const base = (i: number, src: Source): FileResult => ({
     index: i, fileName: safeFileName(src.name, undefined), status: 'failed', attachmentId: null, parent: { type: parent.type, id: parent.id },
     bytes: null, contentType: null, sha256: null, source: src.kind === 'base64' ? 'base64' : 'chatgpt_file', verified: false,
@@ -334,7 +398,7 @@ export async function ingestAttachments(args: Record<string, any>, parent: Paren
   });
 
   const prepared = await Promise.all(sources.map(async (src, i) => {
-    try { return { r: base(i, src), f: await prepareFile(src, i, download, hosts) }; } catch (e) { return { r: fail(base(i, src), e), f: null }; }
+    try { return { r: base(i, src), f: await prepareFile(src, i, download, hosts, maxBytes) }; } catch (e) { return { r: fail(base(i, src), e), f: null }; }
   }));
 
   let existing: Array<Record<string, any>> | null = null;
@@ -351,6 +415,11 @@ export async function ingestAttachments(args: Record<string, any>, parent: Paren
     seen.set(f.sha256, out.length);
     const already = existing?.find((x) => matches(x, f));
     if (already && !o.allowDuplicate) { out.push({ ...row, status: 'exists', attachmentId: Number(already.id) || null, verified: true, verification: 'size_match' }); continue; }
+    if (!window.reserve(f.bytes)) {
+      const wait = window.waitSeconds(f.bytes);
+      out.push({ ...row, status: 'deferred', retryAfterSeconds: wait, error: { code: 'upload_window_full', message: `Autotask takes at most 10 MB of attachments in five minutes; send this one again in about ${Math.ceil(wait / 60)} min (files already attached won't be attached twice).` } });
+      continue;
+    }
     let id: number;
     try {
       id = await parent.create({ title: f.fileName, fullPath: f.fileName, data: f.base64, contentType: f.contentType, publish });
@@ -359,6 +428,7 @@ export async function ingestAttachments(args: Record<string, any>, parent: Paren
       const after = await parent.list().catch(() => null);
       const landed = after?.find((x) => matches(x, f));
       if (landed) { out.push({ ...row, status: 'created', attachmentId: Number(landed.id) || null, verified: true, verification: 'reconciled_after_error' }); existing?.push(landed); continue; }
+      window.release(f.bytes);
       out.push(fail(row, e));
       continue;
     }
@@ -379,10 +449,15 @@ export function summarize(results: FileResult[], parentLabel: string): string {
   const created = results.filter((r) => r.status === 'created');
   const exists = results.filter((r) => r.status === 'exists' || r.status === 'duplicate_in_request');
   const failed = results.filter((r) => r.status === 'failed');
+  const deferred = results.filter((r) => r.status === 'deferred');
   const names = (rs: FileResult[]) => rs.map((r) => `"${r.fileName}"`).join(', ');
   const parts: string[] = [];
   if (created.length) parts.push(`Attached ${names(created)} to ${parentLabel}${created.some((r) => !r.verified) ? ' (not all read back yet)' : ''}.`);
   if (exists.length) parts.push(`Already on ${parentLabel}, not attached again: ${names(exists)}.`);
+  if (deferred.length) {
+    const wait = Math.max(...deferred.map((r) => r.retryAfterSeconds ?? 0));
+    parts.push(`Waiting on Autotask's 10 MB-per-five-minutes attachment limit: ${names(deferred)} — send ${deferred.length === 1 ? 'it' : 'them'} again in about ${Math.max(1, Math.ceil(wait / 60))} min.`);
+  }
   if (failed.length) parts.push(`Not attached: ${failed.map((r) => `"${r.fileName}" — ${r.error?.message ?? 'failed'}`).join('; ')}`);
   return parts.join(' ');
 }

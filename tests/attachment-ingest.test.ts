@@ -5,7 +5,7 @@
 import { createHash } from 'crypto';
 import {
   AttachmentError, checkDownloadUrl, collectSources, decodeBase64Strict, httpsDownload, ingestAttachments, isPublicAddress,
-  MAX_ATTACHMENT_BYTES, resolveType, safeFileName, sniffMime, summarize, type Downloader, type ParentOps,
+  MAX_ATTACHMENT_BYTES, maxAttachmentBytes, resolveType, safeFileName, sniffMime, summarize, UploadWindow, type Downloader, type ParentOps,
 } from '../src/services/attachment-ingest';
 import { TOOL_DEFINITIONS } from '../src/handlers/tool.definitions';
 
@@ -120,7 +120,7 @@ describe('ingest', () => {
   test('legacy Base64 call: created, read back, size verified', async () => {
     const parent = fakeParent();
     const data = png().toString('base64');
-    const [r] = await ingestAttachments({ ticketId: 40001, title: 'screenshot.png', data }, parent, { hosts: null });
+    const [r] = await ingestAttachments({ ticketId: 40001, title: 'screenshot.png', data }, parent, { window: new UploadWindow(), hosts: null });
     expect(r).toMatchObject({ status: 'created', attachmentId: 1000, fileName: 'screenshot.png', contentType: 'image/png', bytes: 72, source: 'base64', verified: true, verification: 'size_match', publish: 1 });
     expect(r!.sha256).toBe(createHash('sha256').update(png()).digest('hex'));
     expect(parent.create).toHaveBeenCalledWith({ title: 'screenshot.png', fullPath: 'screenshot.png', data, contentType: 'image/png', publish: 1 });
@@ -130,7 +130,7 @@ describe('ingest', () => {
     const parent = fakeParent();
     const files = Array.from({ length: 6 }, (_, i) => ref(i));
     const download = downloaderFor(Object.fromEntries(files.map((f, i) => [f.download_url, jpeg(i + 10)])));
-    const out = await ingestAttachments({ ticketId: 40001, files }, parent, { download, hosts: null });
+    const out = await ingestAttachments({ ticketId: 40001, files }, parent, { download, window: new UploadWindow(), hosts: null });
     expect(out.map((r) => [r.status, r.fileName, r.verified])).toEqual(files.map((f) => ['created', f.file_name, true]));
     expect(new Set(out.map((r) => r.attachmentId)).size).toBe(6);
     expect(parent.list).toHaveBeenCalledTimes(1);
@@ -141,18 +141,18 @@ describe('ingest', () => {
     const parent = fakeParent();
     const files = [ref(0), ref(1)];
     const download = downloaderFor({ [files[0]!.download_url]: jpeg(1), [files[1]!.download_url]: jpeg(2) });
-    await ingestAttachments({ files }, parent, { download, hosts: null });
-    const again = await ingestAttachments({ files }, parent, { download, hosts: null });
+    await ingestAttachments({ files }, parent, { download, window: new UploadWindow(), hosts: null });
+    const again = await ingestAttachments({ files }, parent, { download, window: new UploadWindow(), hosts: null });
     expect(again.map((r) => r.status)).toEqual(['exists', 'exists']);
     expect(parent.create).toHaveBeenCalledTimes(2);
-    const forced = await ingestAttachments({ file: files[0] }, parent, { download, hosts: null, allowDuplicate: true });
+    const forced = await ingestAttachments({ file: files[0] }, parent, { download, window: new UploadWindow(), hosts: null, allowDuplicate: true });
     expect(forced[0]!.status).toBe('created');
   });
 
   test('the same photo twice in one call is attached once', async () => {
     const parent = fakeParent();
     const a = ref(0), b = ref(1, { file_name: '8965.jpg' });
-    const out = await ingestAttachments({ files: [a, b] }, parent, { download: downloaderFor({ [a.download_url]: jpeg(1), [b.download_url]: jpeg(1) }), hosts: null });
+    const out = await ingestAttachments({ files: [a, b] }, parent, { download: downloaderFor({ [a.download_url]: jpeg(1), [b.download_url]: jpeg(1) }), window: new UploadWindow(), hosts: null });
     expect(out.map((r) => r.status)).toEqual(['created', 'duplicate_in_request']);
     expect(out[1]!.attachmentId).toBe(out[0]!.attachmentId);
   });
@@ -161,18 +161,19 @@ describe('ingest', () => {
     const parent = fakeParent();
     const ok = ref(0), expired = ref(1), big = ref(2), wrong = ref(3, { mime_type: 'image/png' });
     const download = downloaderFor({ [ok.download_url]: jpeg(1), [big.download_url]: jpeg(2, MAX_ATTACHMENT_BYTES + 1), [wrong.download_url]: pdf() });
-    const out = await ingestAttachments({ files: [ok, expired, big, wrong] }, parent, { download, hosts: null });
+    const out = await ingestAttachments({ files: [ok, expired, big, wrong] }, parent, { download, window: new UploadWindow(), hosts: null });
     expect(out.map((r) => [r.status, r.error?.code])).toEqual([['created', undefined], ['failed', 'expired_or_denied'], ['failed', 'too_large'], ['failed', 'type_mismatch']]);
     expect(parent.create).toHaveBeenCalledTimes(1);
     expect(summarize(out, 'ticket T20260101.0001')).toMatch(/^Attached "8965.jpg" to ticket T20260101.0001\. Not attached: "8966.jpg" — The file link was refused/);
   });
 
-  test('exactly 3 MB is accepted; one byte more is refused before any write', async () => {
+  test('exactly the per-file limit (6,000,000 bytes) is accepted; one byte more is refused before any write', async () => {
+    expect(MAX_ATTACHMENT_BYTES).toBe(6_000_000);
     const parent = fakeParent();
     const atLimit = jpeg(1, MAX_ATTACHMENT_BYTES);
-    const [ok] = await ingestAttachments({ title: 'a.jpg', data: atLimit.toString('base64') }, parent, { hosts: null });
+    const [ok] = await ingestAttachments({ title: 'a.jpg', data: atLimit.toString('base64') }, parent, { window: new UploadWindow(), hosts: null });
     expect(ok!.status).toBe('created');
-    const [no] = await ingestAttachments({ title: 'b.jpg', data: jpeg(2, MAX_ATTACHMENT_BYTES + 1).toString('base64') }, parent, { hosts: null });
+    const [no] = await ingestAttachments({ title: 'b.jpg', data: jpeg(2, MAX_ATTACHMENT_BYTES + 1).toString('base64') }, parent, { window: new UploadWindow(), hosts: null });
     expect(no).toMatchObject({ status: 'failed', error: { code: 'too_large' } });
     expect(parent.create).toHaveBeenCalledTimes(1);
   });
@@ -180,22 +181,22 @@ describe('ingest', () => {
   test('a create that errors but landed is reconciled, not repeated; one that did not land fails', async () => {
     const landed = fakeParent();
     (landed.create as jest.Mock).mockImplementationOnce(async (f) => { landed.rows.push({ id: 77, title: f.title, fileSize: Buffer.from(f.data, 'base64').length }); throw new Error('socket hang up'); });
-    const [r1] = await ingestAttachments({ title: 'a.png', data: png().toString('base64') }, landed, { hosts: null });
+    const [r1] = await ingestAttachments({ title: 'a.png', data: png().toString('base64') }, landed, { window: new UploadWindow(), hosts: null });
     expect(r1).toMatchObject({ status: 'created', attachmentId: 77, verification: 'reconciled_after_error' });
 
     const lost = fakeParent();
     (lost.create as jest.Mock).mockRejectedValueOnce(new Error('HTTP 500'));
-    const [r2] = await ingestAttachments({ title: 'a.png', data: png().toString('base64') }, lost, { hosts: null });
+    const [r2] = await ingestAttachments({ title: 'a.png', data: png().toString('base64') }, lost, { window: new UploadWindow(), hosts: null });
     expect(r2).toMatchObject({ status: 'failed', error: { code: 'upstream_failed', message: 'HTTP 500' } });
   });
 
   test('read-back: a size mismatch is reported; metadata not visible yet is not a failure', async () => {
     const parent = fakeParent();
     (parent.get as jest.Mock).mockResolvedValueOnce({ id: 1000, fileSize: 5 });
-    const [bad] = await ingestAttachments({ title: 'a.png', data: png().toString('base64') }, parent, { hosts: null });
+    const [bad] = await ingestAttachments({ title: 'a.png', data: png().toString('base64') }, parent, { window: new UploadWindow(), hosts: null });
     expect(bad).toMatchObject({ status: 'created', verified: false, verification: 'size_mismatch', error: { code: 'verification_failed' } });
     (parent.get as jest.Mock).mockResolvedValueOnce(null);
-    const [lag] = await ingestAttachments({ title: 'b.png', data: Buffer.concat([png(), Buffer.from([9])]).toString('base64') }, parent, { hosts: null });
+    const [lag] = await ingestAttachments({ title: 'b.png', data: Buffer.concat([png(), Buffer.from([9])]).toString('base64') }, parent, { window: new UploadWindow(), hosts: null });
     expect(lag).toMatchObject({ status: 'created', verified: false, verification: 'not_readable_yet' });
   });
 
@@ -207,11 +208,66 @@ describe('ingest', () => {
     expect(parent.create).not.toHaveBeenCalled();
   });
 
+  test('a lower per-file limit also stops a download (maxBytes is passed to the downloader)', async () => {
+    const parent = fakeParent();
+    const download = jest.fn(async (_u: string, o: { maxBytes: number }) => { expect(o.maxBytes).toBe(1000); return { bytes: jpeg(1, 1001), contentType: 'image/jpeg' }; });
+    const [r] = await ingestAttachments({ file: ref(0) }, parent, { download, window: new UploadWindow(), hosts: null, maxBytes: 1000 });
+    expect(r).toMatchObject({ status: 'failed', error: { code: 'too_large' } });
+  });
+
+  test('six 2 MB photos: four fit Autotask\'s 10 MB / 5 min volume, two come back deferred; the next call attaches only those two', async () => {
+    const parent = fakeParent();
+    const files = Array.from({ length: 6 }, (_, i) => ref(i));
+    const download = downloaderFor(Object.fromEntries(files.map((f, i) => [f.download_url, jpeg(i + 20, 2_000_000)])));
+    let now = 1_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const window = new UploadWindow();
+    const first = await ingestAttachments({ files }, parent, { download, window, hosts: null });
+    expect(first.map((r) => r.status)).toEqual(['created', 'created', 'created', 'created', 'deferred', 'deferred']);
+    expect(first[4]).toMatchObject({ error: { code: 'upload_window_full' }, retryAfterSeconds: 300 });
+    expect(summarize(first, 'the ticket')).toMatch(/send them again in about 5 min/);
+    expect(parent.create).toHaveBeenCalledTimes(4);
+    now += 5 * 60_000;
+    const second = await ingestAttachments({ files }, parent, { download, window, hosts: null });
+    expect(second.map((r) => r.status)).toEqual(['exists', 'exists', 'exists', 'exists', 'created', 'created']);
+    expect(parent.create).toHaveBeenCalledTimes(6);
+  });
+
+  test('a failed upload gives its room in the window back', async () => {
+    const parent = fakeParent();
+    (parent.create as jest.Mock).mockRejectedValueOnce(new Error('HTTP 500'));
+    const window = new UploadWindow(3000);
+    await ingestAttachments({ title: 'a.jpg', data: jpeg(1, 2000).toString('base64') }, parent, { window, hosts: null });
+    expect(window.used()).toBe(0);
+  });
+
   test('invalid Base64 is refused without a write', async () => {
     const parent = fakeParent();
-    const [r] = await ingestAttachments({ title: 'a.png', data: 'not base64!!' }, parent, { hosts: null });
+    const [r] = await ingestAttachments({ title: 'a.png', data: 'not base64!!' }, parent, { window: new UploadWindow(), hosts: null });
     expect(r).toMatchObject({ status: 'failed', error: { code: 'invalid_base64' } });
     expect(parent.create).not.toHaveBeenCalled();
+  });
+});
+
+describe('limits', () => {
+  test('per-file limit: 6,000,000 by default; MCP_ATTACHMENT_MAX_BYTES moves it, never past 10 MB', () => {
+    expect(maxAttachmentBytes({})).toBe(6_000_000);
+    expect(maxAttachmentBytes({ MCP_ATTACHMENT_MAX_BYTES: '7000000' })).toBe(7_000_000);
+    expect(maxAttachmentBytes({ MCP_ATTACHMENT_MAX_BYTES: '99999999' })).toBe(10 * 1024 * 1024);
+    expect(maxAttachmentBytes({ MCP_ATTACHMENT_MAX_BYTES: 'big' })).toBe(6_000_000);
+    expect(maxAttachmentBytes({ MCP_ATTACHMENT_MAX_BYTES: '0' })).toBe(6_000_000);
+  });
+
+  test('five-minute window: fills, says how long to wait, empties as uploads age out', () => {
+    const w = new UploadWindow(10, 60_000);
+    expect(w.reserve(4, 0)).toBe(true);
+    expect(w.reserve(4, 10_000)).toBe(true);
+    expect(w.reserve(4, 20_000)).toBe(false);
+    expect(w.waitSeconds(4, 20_000)).toBe(40);
+    expect(w.reserve(4, 60_000)).toBe(true);
+    expect(w.used(130_000)).toBe(0);
+    expect(w.reserve(50, 130_000)).toBe(true); // bigger than the budget: only into an empty window
+    expect(w.reserve(1, 130_001)).toBe(false);
   });
 });
 

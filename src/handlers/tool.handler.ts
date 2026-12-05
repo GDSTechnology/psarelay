@@ -1464,7 +1464,7 @@ export class AutotaskToolHandler {
           ...(only?.attachmentId != null ? { id: only.attachmentId } : {}),
           entityType: entity[0], parentType: entity[1], parentId: parent.id,
           attachmentIds: results.map((r) => r.attachmentId).filter((x) => x != null), files: results,
-          created: created.length, alreadyAttached: results.filter((r) => r.status === 'exists' || r.status === 'duplicate_in_request').length, failed: results.filter((r) => r.status === 'failed').length,
+          created: created.length, alreadyAttached: results.filter((r) => r.status === 'exists' || r.status === 'duplicate_in_request').length, deferred: results.filter((r) => r.status === 'deferred').length, failed: results.filter((r) => r.status === 'failed').length,
         },
         message,
       };

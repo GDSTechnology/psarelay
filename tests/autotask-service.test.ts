@@ -296,15 +296,15 @@ describe('AutotaskService', () => {
           .spyOn(service as any, 'ensureClient')
           .mockResolvedValue({ axios: { post: jest.fn() } });
 
-        // 4 MB of zero bytes, base64-encoded
-        const big = Buffer.alloc(4 * 1024 * 1024).toString('base64');
+        // Just over the per-file limit (6,000,000 decoded bytes by default), base64-encoded
+        const big = Buffer.alloc(6_000_001).toString('base64');
         await expect(
           service.createTicketAttachment(123, {
             title: 'huge.bin',
             fullPath: 'huge.bin',
             data: big
           })
-        ).rejects.toThrow(/exceeds the Autotask 3MB/);
+        ).rejects.toThrow(/exceeds the 6000000-byte limit/);
 
         expect(ensureSpy).not.toHaveBeenCalled();
       });

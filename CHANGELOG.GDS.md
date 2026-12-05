@@ -23,23 +23,28 @@ Each entry lists the merge commit and the PR number. Brief section references
 - **One path for all three tools** (`src/services/attachment-ingest.ts`):
   - exactly one source;
   - strict Base64;
-  - the 3 MB limit (3,145,728 decoded bytes; never resized);
+  - the per-file limit raised from 3 MB to 6,000,000 decoded bytes, the low end of the "6 to 7 MB" Autotask's
+    REST docs give (the UI's 10 MB doesn't apply to the API). It is shared with the service layer and can be moved
+    with `MCP_ATTACHMENT_MAX_BYTES` (capped at 10 MB). Files are never resized;
   - the type read from the file's signature, with a contradicting declared type refused;
   - programs and scripts refused;
   - file names cleaned;
   - SHA-256 and byte count in every result.
 - **Downloads:** HTTPS only, public addresses only (checked when connecting, so DNS rebinding can't get round it),
-  at most 3 redirects with each one checked, 30 s timeout, stopped past 3 MB, an optional host allow-list
+  at most 3 redirects with each one checked, 30 s timeout, stopped past the limit, an optional host allow-list
   (`MCP_ATTACHMENT_URL_HOSTS`). Expired links answer `expired_or_denied`. URLs, Base64 and bytes are never logged.
 - **No duplicates:**
   - A file with the same name and size already on the record is `exists`; the same bytes twice in one call are
     `duplicate_in_request`. `allowDuplicate: true` overrides both.
   - A create that errors is followed by a second listing. A write that did land is reported as created, never
     uploaded again.
+- **Autotask's five-minute volume** (10,000,000 bytes of attachments per five minutes, then creates are refused for
+  five minutes): PSArelay keeps its uploads under 9,500,000 bytes per five minutes. A file past that comes back
+  `deferred` with `retryAfterSeconds` rather than tripping the block; calling again sends only the missing files.
 - **Read back:** every new attachment's metadata is read and its size compared (`verified`, `verification`).
 - **Results:** one row per file (status, attachmentId, bytes, contentType, sha256, error code). A failed file never
   undoes the others. The old `{ id, entityType, parentType, parentId }` fields stay for existing callers.
-- Tests: `tests/attachment-ingest.test.ts` (25). Docs: docs/ATTACHMENTS.md, `.env.example`, website tools reference.
+- Tests: `tests/attachment-ingest.test.ts` (30). Docs: docs/ATTACHMENTS.md, `.env.example`, website tools reference.
 
 ## v6.35.0 — 2026-11-28 — SLA credits: Kaseya platform downtime (status page + our own API checks) + monthly claims to copy
 
