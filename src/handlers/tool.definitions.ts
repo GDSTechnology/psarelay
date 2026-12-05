@@ -61,6 +61,52 @@ const SERVICE_FIELD_PROPS = {
   vendorCompanyID: { type: 'number', description: 'Vendor company id (optional).' },
   markupRate: { type: 'number', description: 'Markup rate (optional; only if the tenant uses it).' },
 } as const;
+
+// ChatGPT file params (Apps SDK "openai/fileParams"): for a listed field ChatGPT sends the file the user uploaded in
+// the conversation as { download_url, file_id, mime_type?, file_name? }. The object must declare all four, with
+// download_url and file_id required.
+const OPENAI_FILE_SCHEMA = {
+  type: 'object',
+  description: 'A file the user uploaded in the conversation (ChatGPT passes it; PSArelay downloads the original bytes).',
+  properties: {
+    download_url: { type: 'string', description: 'Temporary download URL for the file.' },
+    file_id: { type: 'string', description: 'The client\'s file id.' },
+    mime_type: { type: 'string', description: 'MIME type, when known.' },
+    file_name: { type: 'string', description: 'Original file name, when known.' },
+  },
+  required: ['download_url', 'file_id'],
+  additionalProperties: false,
+} as const;
+
+/** The upload tools' shared input: one of file / files / data, plus name, type, visibility. */
+function attachmentUploadTool(o: { name: string; parentKey: string; parentDesc: string; noun: string; example: string }): McpTool {
+  return {
+    name: o.name,
+    description:
+      `Attach files to an existing ${o.noun}. Give ONE source: \`file\` (a file or photo the user uploaded in the conversation — pass it, don't describe it), ` +
+      '`files` (up to 10 uploaded files in one call), or `data` (the bytes as Base64). Each file: at most 3 MB (Autotask\'s limit; never resized or recompressed), ' +
+      'type checked against its contents, programs and scripts refused. A file already on the record with the same name and size is reported as "exists", not attached again ' +
+      '(allowDuplicate: true overrides). Each file is read back after upload. Result: one row per file — status created / exists / duplicate_in_request / failed, attachmentId, ' +
+      `bytes, contentType, sha256, verified, and an error code when it failed (a failed file never undoes the others). Example: ${o.example}`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        [o.parentKey]: { type: 'number', description: o.parentDesc },
+        file: OPENAI_FILE_SCHEMA,
+        files: { type: 'array', items: OPENAI_FILE_SCHEMA, maxItems: 10, description: 'Several uploaded files (at most 10). Each keeps its own file name.' },
+        data: { type: 'string', description: 'The file as Base64 (for callers that have the bytes). Maximum decoded size: 3 MB.' },
+        title: { type: 'string', description: 'File name to show in Autotask (e.g. "east-phone-room-1.jpg"). Defaults to the uploaded file\'s name; required with `data`. Ignored for `files` (each keeps its own).' },
+        fullPath: { type: 'string', description: 'Original filename (legacy; the shown name comes from `title`).' },
+        contentType: { type: 'string', description: 'MIME type (e.g. "image/jpeg"). Optional: detected from the contents; a declared type that contradicts the contents is refused.' },
+        publish: { type: 'number', description: 'Visibility: 1 = All Autotask Users (default), 2 = Internal Users Only', default: 1 },
+        allowDuplicate: { type: 'boolean', description: 'Attach even when the same name and size is already on the record. Default false.' },
+      },
+      required: [o.parentKey],
+    },
+    _meta: { 'openai/fileParams': ['file', 'files'] },
+  };
+}
+
 export const TOOL_DEFINITIONS: McpTool[] = [
   // Vendor purchasing & billing reconciliation (P0, read-only toward Autotask)
   {
@@ -3396,22 +3442,7 @@ export const TOOL_DEFINITIONS: McpTool[] = [
     },
     annotations: { title: 'Get project attachment', readOnlyHint: true }
   },
-  {
-    name: 'autotask_create_project_attachment',
-    description: 'Upload a file attachment to an existing project. The file content must be passed as a base64-encoded string in the `data` field (MCP is JSON-RPC, so binary bytes must be base64-encoded). Autotask enforces a 3 MB hard limit; this tool validates the decoded size before calling the API. Example: { projectId: 152, title: "SOW.pdf", data: "JVBERi0xLjc..." }',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        projectId: { type: 'number', description: 'The project ID to attach the file to' },
-        title: { type: 'string', description: 'Display title for the attachment (typically the filename, e.g. "SOW.pdf")' },
-        data: { type: 'string', description: 'Base64-encoded file content. Maximum decoded size: 3 MB.' },
-        fullPath: { type: 'string', description: 'Original filename including any path. Defaults to `title` if not provided.' },
-        contentType: { type: 'string', description: 'MIME type of the file (e.g. "application/pdf", "image/png"). Optional.' },
-        publish: { type: 'number', description: 'Visibility: 1 = All Autotask Users (default), 2 = Internal Users Only', default: 1 }
-      },
-      required: ['projectId', 'title', 'data']
-    }
-  },
+  attachmentUploadTool({ name: 'autotask_create_project_attachment', parentKey: 'projectId', parentDesc: 'The project ID to attach the files to', noun: 'project', example: '{ projectId: 152, file: <the uploaded SOW.pdf> }' }),
   {
     name: 'autotask_get_task_attachment',
     description: 'Get a project-task attachment. With includeData=false (default) returns metadata only. With includeData=true returns the base64 binary content via the top-level /TaskAttachments/{id} endpoint (the child endpoint never populates data). The attachment is verified to belong to the given taskId. Oversized binaries are stripped with a dataOmittedReason field.',
@@ -3427,22 +3458,7 @@ export const TOOL_DEFINITIONS: McpTool[] = [
     },
     annotations: { title: 'Get task attachment', readOnlyHint: true }
   },
-  {
-    name: 'autotask_create_task_attachment',
-    description: 'Upload a file attachment to an existing project task. The file content must be passed as a base64-encoded string in the `data` field. Autotask enforces a 3 MB hard limit; this tool validates the decoded size before calling the API. Example: { taskId: 45678, title: "as-built.pdf", data: "JVBERi0xLjc..." }',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        taskId: { type: 'number', description: 'The task ID to attach the file to' },
-        title: { type: 'string', description: 'Display title for the attachment (typically the filename, e.g. "as-built.pdf")' },
-        data: { type: 'string', description: 'Base64-encoded file content. Maximum decoded size: 3 MB.' },
-        fullPath: { type: 'string', description: 'Original filename including any path. Defaults to `title` if not provided.' },
-        contentType: { type: 'string', description: 'MIME type of the file (e.g. "application/pdf", "image/png"). Optional.' },
-        publish: { type: 'number', description: 'Visibility: 1 = All Autotask Users (default), 2 = Internal Users Only', default: 1 }
-      },
-      required: ['taskId', 'title', 'data']
-    }
-  },
+  attachmentUploadTool({ name: 'autotask_create_task_attachment', parentKey: 'taskId', parentDesc: 'The task ID to attach the files to', noun: 'project task', example: '{ taskId: 45678, files: [<as-built.pdf>, <photo.jpg>] }' }),
 
   // Company Notes tools
   {
@@ -3559,43 +3575,7 @@ export const TOOL_DEFINITIONS: McpTool[] = [
       required: ['ticketId']
     }
   },
-  {
-    name: 'autotask_create_ticket_attachment',
-    description:
-      'Upload a file attachment to an existing ticket. The file content must be passed as a base64-encoded string in the `data` field (MCP is JSON-RPC, so binary bytes must be base64-encoded). Autotask enforces a 3 MB hard limit on ticket attachments; this tool validates the decoded size before calling the API and returns a clear error if the limit is exceeded. Example: { ticketId: 12345, title: "screenshot.png", data: "iVBORw0KGgoAAAANSUhEUgAA..." }',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        ticketId: {
-          type: 'number',
-          description: 'The ticket ID to attach the file to'
-        },
-        title: {
-          type: 'string',
-          description: 'Display title for the attachment (typically the filename, e.g. "screenshot.png")'
-        },
-        data: {
-          type: 'string',
-          description:
-            'Base64-encoded file content. Maximum decoded size: 3 MB (Autotask ticket attachment limit). Example: read a file and pass its base64 representation here.'
-        },
-        fullPath: {
-          type: 'string',
-          description: 'Original filename including any path. Defaults to `title` if not provided.'
-        },
-        contentType: {
-          type: 'string',
-          description: 'MIME type of the file (e.g. "image/png", "application/pdf"). Optional.'
-        },
-        publish: {
-          type: 'number',
-          description: 'Visibility: 1 = All Autotask Users (default), 2 = Internal Users Only',
-          default: 1
-        }
-      },
-      required: ['ticketId', 'title', 'data']
-    }
-  },
+  attachmentUploadTool({ name: 'autotask_create_ticket_attachment', parentKey: 'ticketId', parentDesc: 'The ticket ID (internal id, not the T-number) to attach the files to', noun: 'ticket', example: '{ ticketId: 12345, files: [<photo 1>, <photo 2>] } or { ticketId: 12345, title: "screenshot.png", data: "iVBORw0KGgo..." }' }),
 
   // Expense Reports tools
   {
