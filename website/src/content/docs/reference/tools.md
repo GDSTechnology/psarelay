@@ -131,7 +131,7 @@ Search, create, update tickets and manage ticket notes, attachments, charges, au
 | `autotask_create_ticket_note` | writes | Create a new note for a ticket. |
 | `autotask_get_ticket_attachment` | read-only | Get a ticket attachment. |
 | `autotask_search_ticket_attachments` | read-only | Search for attachments on a specific ticket. |
-| `autotask_create_ticket_attachment` | writes | Upload a file attachment to an existing ticket. |
+| `autotask_create_ticket_attachment` | writes | Attach files to an existing ticket. |
 | `autotask_get_ticket_charge` | read-only | Get a specific ticket charge by ID |
 | `autotask_search_ticket_charges` | read-only | Search ticket charges (materials, costs, expenses). |
 | `autotask_add_ticket_materials` | writes | FINANCIAL — add materials / parts / products used on a ticket as ticket charges, priced from the Autotask product catalog. |
@@ -212,9 +212,9 @@ Search and create projects, tasks, phases, project notes and project charges
 | `autotask_search_project_attachments` | read-only | List attachment metadata on a project (name, type, size, attach date). |
 | `autotask_search_task_attachments` | read-only | List attachment metadata on a project task. |
 | `autotask_get_project_attachment` | read-only | Get a project attachment. |
-| `autotask_create_project_attachment` | writes | Upload a file attachment to an existing project. |
+| `autotask_create_project_attachment` | writes | Attach files to an existing project. |
 | `autotask_get_task_attachment` | read-only | Get a project-task attachment. |
-| `autotask_create_task_attachment` | writes | Upload a file attachment to an existing project task. |
+| `autotask_create_task_attachment` | writes | Attach files to an existing project task. |
 
 ## Time And Billing
 
