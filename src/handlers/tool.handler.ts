@@ -1452,7 +1452,7 @@ export class AutotaskToolHandler {
         if (e instanceof AttachmentError) throw new Error(`${e.message} (${e.code})`, { cause: e });
         throw e;
       }
-      for (const r of results) this.logger.info(`attachment upload: ${parent.type}=${parent.id} #${r.index} ${r.status} bytes=${r.bytes ?? '-'} sha256=${r.sha256?.slice(0, 12) ?? '-'}${r.error ? ` error=${r.error.code}` : ''}`);
+      for (const r of results) this.logger.info(`attachment upload: ${parent.type}=${parent.id} #${r.index} ${r.status} bytes=${r.bytes ?? '-'} sha256=${r.sha256?.slice(0, 12) ?? '-'}${r.orientation ? ` orientation=${r.orientation.tag}` : ''}${r.error ? ` error=${r.error.code}` : ''}`);
       const message = summarize(results, await label());
       if (results.every((r) => r.status === 'failed')) throw new Error(message);
       const created = results.filter((r) => r.status === 'created');

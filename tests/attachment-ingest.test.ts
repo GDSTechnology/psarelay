@@ -1,10 +1,10 @@
-// Attachment ingestion: one source per call (Base64 or ChatGPT file params), strict Base64, the 3 MB limit, type
+// Attachment ingestion: one source per call (Base64 or ChatGPT file params), strict Base64, the 6 MB limit, type
 // from the contents, programs refused, URL checks before any connection, the duplicate check against what's already
 // on the record, read-back verification, and batches that report each file on its own.
 
 import { createHash } from 'crypto';
 import {
-  AttachmentError, checkDownloadUrl, collectSources, decodeBase64Strict, httpsDownload, ingestAttachments, isPublicAddress,
+  AttachmentError, checkDownloadUrl, collectSources, decodeBase64Strict, httpsDownload, ingestAttachments, isPublicAddress, jpegOrientation,
   MAX_ATTACHMENT_BYTES, maxAttachmentBytes, resolveType, safeFileName, sniffMime, summarize, UploadWindow, type Downloader, type ParentOps,
 } from '../src/services/attachment-ingest';
 import { TOOL_DEFINITIONS } from '../src/handlers/tool.definitions';
@@ -246,6 +246,50 @@ describe('ingest', () => {
     const [r] = await ingestAttachments({ title: 'a.png', data: 'not base64!!' }, parent, { window: new UploadWindow(), hosts: null });
     expect(r).toMatchObject({ status: 'failed', error: { code: 'invalid_base64' } });
     expect(parent.create).not.toHaveBeenCalled();
+  });
+});
+
+/** A JPEG whose EXIF block carries Orientation = tag, in Intel (II) or Motorola (MM) byte order. */
+function exifJpeg(tag: number, order: 'II' | 'MM' = 'II'): Buffer {
+  const le = order === 'II';
+  const tiff = Buffer.alloc(8 + 2 + 12 + 4);
+  tiff.write(order, 0, 'latin1');
+  if (le) { tiff.writeUInt16LE(42, 2); tiff.writeUInt32LE(8, 4); tiff.writeUInt16LE(1, 8); tiff.writeUInt16LE(0x0112, 10); tiff.writeUInt16LE(3, 12); tiff.writeUInt32LE(1, 14); tiff.writeUInt16LE(tag, 18); }
+  else { tiff.writeUInt16BE(42, 2); tiff.writeUInt32BE(8, 4); tiff.writeUInt16BE(1, 8); tiff.writeUInt16BE(0x0112, 10); tiff.writeUInt16BE(3, 12); tiff.writeUInt32BE(1, 14); tiff.writeUInt16BE(tag, 18); }
+  const body = Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), tiff]);
+  const app1 = Buffer.alloc(4); app1[0] = 0xff; app1[1] = 0xe1; app1.writeUInt16BE(body.length + 2, 2);
+  return Buffer.concat([Buffer.from([0xff, 0xd8]), app1, body, Buffer.from([0xff, 0xda, 0x00, 0x02]), Buffer.alloc(256, 7), Buffer.from([0xff, 0xd9])]);
+}
+
+describe('photo orientation (EXIF)', () => {
+  test('reads the tag in both byte orders; none, non-JPEG and a cut-off block give null', () => {
+    expect(jpegOrientation(exifJpeg(6))).toBe(6);
+    expect(jpegOrientation(exifJpeg(8, 'MM'))).toBe(8);
+    expect(jpegOrientation(exifJpeg(1))).toBe(1);
+    expect(jpegOrientation(jpeg(1))).toBeNull();
+    expect(jpegOrientation(png())).toBeNull();
+    expect(jpegOrientation(exifJpeg(6).subarray(0, 20))).toBeNull();
+    expect(jpegOrientation(exifJpeg(9))).toBeNull();
+  });
+
+  test('a sideways phone photo is attached byte for byte, and the result says it relies on the tag', async () => {
+    const parent = fakeParent();
+    const photo = exifJpeg(6);
+    const data = photo.toString('base64');
+    const out = await ingestAttachments({ ticketId: 40001, title: 'portrait.jpg', data }, parent, { window: new UploadWindow(), hosts: null });
+    expect(out[0]).toMatchObject({ status: 'created', orientation: { tag: 6, meaning: 'rotate 90° clockwise' } });
+    expect((parent.create as jest.Mock).mock.calls[0][0].data).toBe(data); // never rotated or re-encoded
+    expect(summarize(out, 'T20260101.0001')).toMatch(/"portrait\.jpg": stored sideways or flipped with a rotation tag/);
+  });
+
+  test('an upright photo reports tag 1 and adds no warning; a photo without EXIF has no orientation field', async () => {
+    const parent = fakeParent();
+    const out = await ingestAttachments({ ticketId: 40001, files: [ref(1), ref(2)] }, parent, {
+      download: downloaderFor({ [ref(1).download_url]: exifJpeg(1), [ref(2).download_url]: jpeg(3) }), window: new UploadWindow(), hosts: null,
+    });
+    expect(out[0]!.orientation).toEqual({ tag: 1, meaning: 'upright as stored' });
+    expect(out[1]!.orientation).toBeUndefined();
+    expect(summarize(out, 'T20260101.0001')).not.toMatch(/rotation tag/);
   });
 });
 

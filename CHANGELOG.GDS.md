@@ -44,7 +44,12 @@ Each entry lists the merge commit and the PR number. Brief section references
 - **Read back:** every new attachment's metadata is read and its size compared (`verified`, `verification`).
 - **Results:** one row per file (status, attachmentId, bytes, contentType, sha256, error code). A failed file never
   undoes the others. The old `{ id, entityType, parentType, parentId }` fields stay for existing callers.
-- Tests: `tests/attachment-ingest.test.ts` (30). Docs: docs/ATTACHMENTS.md, `.env.example`, website tools reference.
+- **Photo orientation:** a JPEG's EXIF rotation tag is read and reported per file (`orientation: { tag, meaning }`,
+  and in the log). Phones often store a portrait photo sideways with a "rotate 90°" tag; the bytes, tag included,
+  are sent unchanged (never rotated or re-encoded), and the reply warns when a photo relies on the tag, since a
+  viewer that ignores it shows the photo turned. Checked live: a copy tagged 6 and the original came back
+  byte-identical from Autotask through `autotask_get_ticket_attachment`.
+- Tests: `tests/attachment-ingest.test.ts` (33). Docs: docs/ATTACHMENTS.md, `.env.example`, website tools reference.
 
 ## v6.35.0 — 2026-11-28 — SLA credits: Kaseya platform downtime (status page + our own API checks) + monthly claims to copy
 

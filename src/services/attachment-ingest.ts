@@ -110,6 +110,11 @@ export interface FileResult {
   verified: boolean;
   verification?: 'size_match' | 'size_mismatch' | 'not_readable_yet' | 'reconciled_after_error';
   publish?: number;
+  /**
+   * JPEG photos only: the EXIF Orientation tag, kept as uploaded. Any value but 1 means the pixels are stored
+   * sideways or flipped and only the tag says which way is up; a viewer that ignores the tag shows it turned.
+   */
+  orientation?: { tag: number; meaning: string };
   error?: { code: AttachmentErrorCode; message: string };
 }
 
@@ -199,6 +204,45 @@ const normMime = (t: string | undefined): string | undefined => {
   const m = t.split(';')[0]!.trim().toLowerCase();
   return m === 'image/jpg' || m === 'image/pjpeg' ? 'image/jpeg' : m === 'image/heif' ? 'image/heic' : m || undefined;
 };
+/** EXIF Orientation values 2–8: how a viewer must turn / flip the stored pixels. 1 = upright as stored. */
+const ORIENTATION_MEANING: Record<number, string> = {
+  2: 'mirrored', 3: 'rotate 180°', 4: 'flipped vertically', 5: 'mirrored and rotate 90° counter-clockwise',
+  6: 'rotate 90° clockwise', 7: 'mirrored and rotate 90° clockwise', 8: 'rotate 90° counter-clockwise',
+};
+
+/**
+ * A JPEG's EXIF Orientation tag (1–8), or null when the file isn't a JPEG or has no such tag. Read only: the bytes
+ * are never changed, so a phone photo keeps the tag that tells viewers which way is up.
+ */
+export function jpegOrientation(b: Buffer): number | null {
+  if (b.length < 4 || b[0] !== 0xff || b[1] !== 0xd8) return null;
+  let i = 2;
+  while (i + 4 <= b.length && b[i] === 0xff) {
+    const marker = b[i + 1]!;
+    if (marker === 0xda || marker === 0xd9) return null; // image data starts: no EXIF before it
+    const len = b.readUInt16BE(i + 2);
+    if (len < 2 || i + 2 + len > b.length) return null;
+    if (marker === 0xe1 && len >= 16 && b.toString('latin1', i + 4, i + 10) === 'Exif\0\0') {
+      const t = i + 10; const end = i + 2 + len;
+      const order = b.toString('latin1', t, t + 2);
+      if (order !== 'II' && order !== 'MM') return null;
+      const le = order === 'II';
+      const r16 = (o: number) => (o + 2 <= end ? (le ? b.readUInt16LE(o) : b.readUInt16BE(o)) : -1);
+      const r32 = (o: number) => (o + 4 <= end ? (le ? b.readUInt32LE(o) : b.readUInt32BE(o)) : -1);
+      const ifdOff = r32(t + 4);
+      if (ifdOff < 8) return null;
+      const ifd = t + ifdOff; const n = r16(ifd);
+      for (let k = 0; k < n && n > 0; k++) {
+        const e = ifd + 2 + k * 12;
+        if (r16(e) === 0x0112) { const v = r16(e + 8); return v >= 1 && v <= 8 ? v : null; }
+      }
+      return null;
+    }
+    i += 2 + len;
+  }
+  return null;
+}
+
 /** The family a sniffed signature covers: Office files are zip / OLE containers. */
 const compatible = (declared: string, sniffed: string): boolean => {
   if (declared === sniffed) return true;
@@ -338,7 +382,7 @@ export const httpsDownload: Downloader = async (url, { maxBytes, hosts }) => {
 // ---------------------------------------------------------------------------------------------------------------
 // Ingest
 
-export interface PreparedFile { index: number; source: 'base64' | 'chatgpt_file'; fileName: string; contentType: string; bytes: number; sha256: string; base64: string }
+export interface PreparedFile { index: number; source: 'base64' | 'chatgpt_file'; fileName: string; contentType: string; bytes: number; sha256: string; base64: string; orientation?: number }
 
 /** One source → checked bytes, or an AttachmentError. */
 export async function prepareFile(src: Source, index: number, download: Downloader, hosts: string[] | null, maxBytes = maxAttachmentBytes()): Promise<PreparedFile> {
@@ -352,9 +396,11 @@ export async function prepareFile(src: Source, index: number, download: Download
   const declared = src.contentType ?? (normMime(fetchedType) === 'application/octet-stream' ? undefined : fetchedType);
   const provisional = safeFileName(src.name, normMime(declared) ?? sniffed ?? undefined);
   const contentType = resolveType(buf, declared, provisional);
+  const orientation = contentType === 'image/jpeg' ? jpegOrientation(buf) : null;
   return {
     index, source: src.kind === 'base64' ? 'base64' : 'chatgpt_file', fileName: safeFileName(src.name, contentType), contentType,
     bytes: buf.length, sha256: createHash('sha256').update(buf).digest('hex'), base64: buf.toString('base64'),
+    ...(orientation != null ? { orientation } : {}),
   };
 }
 
@@ -411,6 +457,7 @@ export async function ingestAttachments(args: Record<string, any>, parent: Paren
   for (const { r, f } of prepared) {
     if (!f) { out.push(r); continue; }
     const row: FileResult = { ...r, fileName: f.fileName, bytes: f.bytes, contentType: f.contentType, sha256: f.sha256, publish };
+    if (f.orientation != null) row.orientation = { tag: f.orientation, meaning: ORIENTATION_MEANING[f.orientation] ?? 'upright as stored' };
     if (!o.allowDuplicate && seen.has(f.sha256)) { out.push({ ...row, status: 'duplicate_in_request', attachmentId: out[seen.get(f.sha256)!]?.attachmentId ?? null }); continue; }
     seen.set(f.sha256, out.length);
     const already = existing?.find((x) => matches(x, f));
@@ -459,5 +506,7 @@ export function summarize(results: FileResult[], parentLabel: string): string {
     parts.push(`Waiting on Autotask's 10 MB-per-five-minutes attachment limit: ${names(deferred)} — send ${deferred.length === 1 ? 'it' : 'them'} again in about ${Math.max(1, Math.ceil(wait / 60))} min.`);
   }
   if (failed.length) parts.push(`Not attached: ${failed.map((r) => `"${r.fileName}" — ${r.error?.message ?? 'failed'}`).join('; ')}`);
+  const turned = results.filter((r) => r.status !== 'failed' && r.orientation && r.orientation.tag !== 1);
+  if (turned.length) parts.push(`${names(turned)}: stored sideways or flipped with a rotation tag (kept as uploaded); a viewer that ignores the tag shows ${turned.length === 1 ? 'it' : 'them'} turned.`);
   return parts.join(' ');
 }

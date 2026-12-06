@@ -72,6 +72,11 @@ conversation. Never substitute other images for them.
    files, OLE .doc / .xls / .msg). A declared type that contradicts the contents is refused (`type_mismatch`).
    Programs and scripts are refused by signature or extension (`blocked_type`: .exe, .dll, .msi, .bat, .cmd,
    .ps1, .vbs, .js, .jar, .sh, …).
+   **Orientation** (JPEG): the EXIF rotation tag is read and reported as `orientation: { tag, meaning }`. The file
+   is never rotated or re-encoded, so the tag reaches Autotask as uploaded. Any tag but 1 means the pixels are stored
+   sideways or flipped (phones do this for portrait shots), and the reply says so: a viewer that ignores the tag
+   shows the photo turned. If a ChatGPT upload arrives without the tag, compare its `sha256` with the original:
+   a different hash means the file was rebuilt before it reached PSArelay.
 5. **Name**: folders, control and reserved characters are removed; the name is cut to 200 characters; an
    extension is added from the type when it's missing.
 6. **Already attached?** One listing of the parent's attachments (up to 500). A file with the same name and byte
