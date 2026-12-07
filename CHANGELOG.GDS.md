@@ -26,9 +26,38 @@ Each entry lists the merge commit and the PR number. Brief section references
   (IT Glue, Autotask, Datto RMM, Quote Manager, ConnectBooster, myITprocess, KaseyaOne by default). The first read is a
   baseline; later entries appear under *Possible changes* to log or dismiss.
 - **Migration 0031** (`service_change`, `service_change_file`, `kaseya_release`). Outbound HTTPS to
-  help.one.kaseya.com (`CHANGES_RELEASE_CALENDAR_URL` overrides). Independent of v6.37.0 (SLA claim submitted,
-  migration 0030); either can merge first.
+  help.one.kaseya.com (`CHANGES_RELEASE_CALENDAR_URL` overrides). Comes after v6.37.0 (SLA claim submitted,
+  migration 0030).
 - Docs: docs/ADMIN.md *Service changes*; website guide *Service changes*.
+
+## v6.37.0 — 2026-12-07 — SLA credits: record a submitted claim (case number), so it stops showing as claimable
+
+- **The gap:** after a claim was submitted in Kaseya's portal, the platform's month still said *Qualifies for a
+  claim* — the month view never looked at submitted claims, and `sla_claim` allowed one claim per platform and month,
+  so a period arriving after a submission had nowhere to go.
+- **Mark as submitted** on each platform's month (and on each draft): **case number** (required for the portal;
+  optional for email), **submitted on** (default today), **note**. With no draft yet, one is built from the counted
+  periods not yet claimed. The platform then shows *Submitted — case #…, date*; its periods read *claimed (case #…)*,
+  lose their Count buttons, and are left out of any new claim.
+- **Edit** a submission (case number, date, note, and the vendor's answer: *waiting* → **credited** with the amount,
+  or **denied**); **Undo** a mistaken one (the claim is a draft again and its periods claimable; a claim emailed from
+  PSArelay's mailbox really went out and can't be undone).
+- **Further claims:** a downtime period that arrives (or is counted) later for the same platform and month is
+  claimable on its own — *Further periods qualify for a claim*, **Build further claim draft**. The draft covers only
+  the time not already claimed (overlaps with claimed periods taken out), says it adds to the earlier request (case
+  number), and quotes the month's availability from all counted downtime. The 1st-of-month run makes one when a
+  platform's claims are all submitted and the remainder reaches the threshold.
+- **MIGRATION 0030** (`sla_claim`): `part` (the unique key is now tenant + month + platform + part), `period_keys`
+  (the periods a claim covers), `submitted_on`, `note`, `outcome`, `credit_amount`, `outcome_at` / `outcome_by`,
+  `updated_by`. A claim marked sent before 0030 has no period list: it covers the counted periods that started before
+  it was marked.
+- **Audit:** `sla.claim_submitted`, `sla.claim_marked_sent` (now with date and note), `sla.claim_submission_edited`
+  (with the old values) and `sla.claim_unsubmitted` in the console's activity log; who marked it is `sent_by` /
+  `sent_at`, who last changed it `updated_by`.
+- Routes: `POST /api/sla/claims/submit` (month + platform), `PUT /api/sla/claims/{id}/submission`,
+  `POST /api/sla/claims/{id}/unsubmit`; `POST /api/sla/claims/{id}/sent` takes `submittedOn` / `note` too.
+
+---
 
 ## v6.36.0 — 2026-12-04 — Attach files and photos uploaded in ChatGPT; one checked upload path for tickets, projects and tasks
 

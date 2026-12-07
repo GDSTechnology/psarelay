@@ -752,6 +752,7 @@ export function adminHandler(deps: AdminDeps) {
       const wrap = async <T>(f: () => Promise<T>): Promise<T> => {
         try { return await f(); } catch (e) {
           if (e instanceof SlaInputError) throw new HttpError(400, e.message, 'invalid');
+          if (/column "(part|period_keys|submitted_on|note|outcome|credit_amount|outcome_at|outcome_by|updated_by)"|no unique or exclusion constraint/.test(String(e))) throw new HttpError(503, 'Run the database migrations (0030) first.', 'migration');
           if (/autotask_outage|kaseya_incident|sla_claim/.test(String(e))) throw new HttpError(503, 'Run the database migrations (0027) first.', 'migration');
           throw e;
         }
@@ -761,7 +762,7 @@ export function adminHandler(deps: AdminDeps) {
           throw new HttpError(502, `Couldn't read Kaseya's status page (${statusPageUrl()}): ${(e as Error).message}`, 'status_page');
         }
       };
-      const claimMatch = /^\/api\/sla\/claims\/(\d+)(\/sent|\/send|\/dismiss)?$/.exec(path);
+      const claimMatch = /^\/api\/sla\/claims\/(\d+)(\/sent|\/send|\/dismiss|\/submission|\/unsubmit)?$/.exec(path);
       if (path === '/api/sla/mail' && (method === 'PUT' || method === 'DELETE')) {
         return wrap(async () => {
           const b = method === 'DELETE' ? null : await readJson(req, 16 * 1024) as Record<string, unknown>;
@@ -873,10 +874,24 @@ export function adminHandler(deps: AdminDeps) {
           const platform = String(b.platform ?? '');
           const [draft] = await sla.draftsFor(month, Date.now(), platform);
           if (!draft) throw new HttpError(400, `${platform || 'That platform'} isn't being watched.`, 'invalid');
+          if (draft.submissions.length && !draft.downtimeSeconds) throw new HttpError(409, `Every counted ${draft.platform} period in ${draft.monthLabel} is already in a submitted claim.`, 'sent');
           const row = await sla.saveDraft(draft, { force: true });
-          if (!row) throw new HttpError(409, `The ${draft.platform} claim for ${draft.monthLabel} was already sent — it is kept as sent.`, 'sent');
+          if (!row) throw new HttpError(409, `The ${draft.platform} claim for ${draft.monthLabel} is being sent — reload the page.`, 'sent');
           void log(ctx, 'sla.claim_built', { month: draft.month, platform: draft.platform, downtimeSeconds: draft.downtimeSeconds, incidents: draft.countedIncidents });
           return send(res, 200, { ok: true, claim: row, qualifies: draft.qualifies });
+        });
+      }
+      // Mark a platform's month as submitted to the vendor (case number required): its open draft, or one built now
+      // from the counted periods not yet claimed.
+      if (path === '/api/sla/claims/submit' && method === 'POST') {
+        return wrap(async () => {
+          const b = await readJson(req, 8 * 1024) as { month?: string; platform?: string; ref?: unknown; submittedOn?: unknown; note?: unknown };
+          let month: Date;
+          try { month = monthStart(String(b.month ?? '')); } catch { throw new HttpError(400, 'month must be YYYY-MM.', 'invalid'); }
+          if (month.getTime() > monthStart(new Date()).getTime()) throw new HttpError(400, 'That month hasn\'t started.', 'invalid');
+          const row = await sla.submitFor(month, String(b.platform ?? ''), { ref: b.ref, submittedOn: b.submittedOn, note: b.note }, ctx.user!.username);
+          void log(ctx, 'sla.claim_submitted', { id: row.id, month: row.month, platform: row.platform, part: row.part, ref: row.sentRef, submittedOn: row.submittedOn, periods: row.periodKeys });
+          return send(res, 200, { ok: true, message: `Marked as submitted (case ${row.sentRef}).`, claim: row });
         });
       }
       if (claimMatch) {
@@ -894,10 +909,28 @@ export function adminHandler(deps: AdminDeps) {
             return send(res, 200, { ok: true });
           }
           if (claimMatch[2] === '/sent' && method === 'POST') {
-            const b = await readJson(req, 4 * 1024) as { ref?: unknown };
-            const row = await sla.markSent(id, ctx.user!.username, b.ref == null ? null : String(b.ref));
-            void log(ctx, 'sla.claim_marked_sent', { id, month: row.month, platform: row.platform, ref: row.sentRef });
-            return send(res, 200, { ok: true, message: row.sentRef ? `Marked as sent (case ${row.sentRef}).` : 'Marked as sent.', claim: row });
+            const b = await readJson(req, 8 * 1024) as { ref?: unknown; submittedOn?: unknown; note?: unknown };
+            // Through the portal the case number is what ties the claim to Kaseya's answer: required. By email, optional.
+            const requireRef = (await sla.load()).delivery !== 'email';
+            const row = await sla.markSent(id, ctx.user!.username, { ref: b.ref, submittedOn: b.submittedOn, note: b.note }, { requireRef });
+            void log(ctx, 'sla.claim_marked_sent', { id, month: row.month, platform: row.platform, part: row.part, ref: row.sentRef, submittedOn: row.submittedOn });
+            return send(res, 200, { ok: true, message: row.sentRef ? `Marked as submitted (case ${row.sentRef}).` : 'Marked as sent.', claim: row });
+          }
+          if (claimMatch[2] === '/submission' && method === 'PUT') {
+            const b = await readJson(req, 8 * 1024) as Record<string, unknown>;
+            const before = await sla.claim(id);
+            const row = await sla.updateSubmission(id, { ref: b.ref, submittedOn: b.submittedOn, note: b.note, outcome: b.outcome, creditAmount: b.creditAmount }, ctx.user!.username);
+            void log(ctx, 'sla.claim_submission_edited', {
+              id, month: row.month, platform: row.platform, ref: row.sentRef, submittedOn: row.submittedOn, outcome: row.outcome, creditAmount: row.creditAmount,
+              was: before ? { ref: before.sentRef, submittedOn: before.submittedOn, outcome: before.outcome, creditAmount: before.creditAmount } : null,
+            });
+            return send(res, 200, { ok: true, message: 'Submission updated.', claim: row });
+          }
+          if (claimMatch[2] === '/unsubmit' && method === 'POST') {
+            const before = await sla.claim(id);
+            const row = await sla.unsubmit(id, ctx.user!.username);
+            void log(ctx, 'sla.claim_unsubmitted', { id, month: row.month, platform: row.platform, was: before ? { ref: before.sentRef, submittedOn: before.submittedOn, sentBy: before.sentBy, outcome: before.outcome } : null });
+            return send(res, 200, { ok: true, message: 'Submission undone — the claim is a draft again and its periods are claimable.', claim: row });
           }
           if (claimMatch[2] === '/send' && method === 'POST') {
             let row;

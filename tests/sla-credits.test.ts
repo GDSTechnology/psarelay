@@ -3,11 +3,11 @@
 // monthly draft gate.
 
 import {
-  buildClaim, DEFAULT_SLA_SETTINGS, duration, matchIncident, periodsFromIncidents, periodsFromOutages, selectionFromInput, settingsFromInput, watchedPlatforms,
-  type IncidentRow, type OutageRow, type SlaSettings,
+  buildClaim, claimedBy, DEFAULT_SLA_SETTINGS, duration, matchIncident, periodsFromIncidents, periodsFromOutages, selectionFromInput, settingsFromInput, watchedPlatforms,
+  type IncidentRow, type OutageRow, type SlaSettings, type Submission,
 } from '../src/sla/claim';
 import { _clearPlatformCache, fetchIncidents, fetchPlatforms, platformsFrom, type StatusIncident } from '../src/sla/status-page';
-import { monthlyDraftTick, monthlyReviewTick, notifyIncidentChanges, recordOutageTick, SlaStore, storeIncidents } from '../src/sla/store';
+import { monthlyDraftTick, monthlyReviewTick, notifyIncidentChanges, recordOutageTick, SlaStore, storeIncidents, submissionFromInput } from '../src/sla/store';
 import * as notifier from '../src/services/notifier';
 import { _clearGraphTokens, graphProblem, sendGraphMail } from '../src/sla/graph-mail';
 
@@ -273,13 +273,16 @@ describe('submitting: portal or Microsoft 365 email', () => {
     expect(() => settingsFromInput({ delivery: 'fax' }, DEFAULT_SLA_SETTINGS)).toThrow(/portal or email/);
   });
 
-  test('Mark as submitted keeps the portal\'s case number', async () => {
+  test('Mark as submitted keeps the portal\'s case number, the date and a note', async () => {
     const q: Array<{ sql: string; params: unknown[] }> = [];
-    const db = { query: jest.fn(async (sql: string, params: unknown[] = []) => { q.push({ sql, params }); return { rows: [{ id: 3, month: '2026-11-01', platform: 'Datto RMM', status: 'sent', sent_ref: params[3] }], rowCount: 1 }; }) };
-    const row = await new SlaStore(db as never, 't').markSent(3, 'admin', '  CS-12345 ');
-    expect(q[0]!.sql).toMatch(/SET status = 'sent', sent_at = now\(\), sent_by = \$3, sent_ref = \$4[\s\S]*status = 'draft'/);
-    expect(q[0]!.params).toEqual(['t', 3, 'admin', 'CS-12345']);
-    expect(row.sentRef).toBe('CS-12345');
+    const db = { query: jest.fn(async (sql: string, params: unknown[] = []) => { q.push({ sql, params }); return { rows: [{ id: 3, month: '2026-11-01', platform: 'Datto RMM', status: 'sent', sent_ref: params[3], submitted_on: params[4] }], rowCount: 1 }; }) };
+    const store = new SlaStore(db as never, 't');
+    const row = await store.markSent(3, 'admin', { ref: '  CS-12345 ', submittedOn: '2026-12-02', note: ' via portal ' }, { requireRef: true });
+    expect(q[0]!.sql).toMatch(/SET status = 'sent', sent_at = now\(\), sent_by = \$3, sent_ref = \$4, submitted_on = \$5, note = \$6[\s\S]*status = 'draft'/);
+    expect(q[0]!.params).toEqual(['t', 3, 'admin', 'CS-12345', '2026-12-02', 'via portal', []]);
+    expect(row).toMatchObject({ sentRef: 'CS-12345', submittedOn: '2026-12-02' });
+    await expect(store.markSent(3, 'admin', { ref: ' ' }, { requireRef: true })).rejects.toThrow(/case number/);
+    expect(q).toHaveLength(1); // refused before writing
   });
 
   describe('Microsoft Graph sender', () => {
@@ -334,6 +337,186 @@ describe('submitting: portal or Microsoft 365 email', () => {
   });
 });
 
+describe('submitted claims: case number, periods no longer offered, further claims', () => {
+  const NOV = (d: string, h: number, m = 0) => `2026-11-${d}T${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:00Z`;
+  const rows = [
+    row({ id: 1, startedAt: NOV('10', 10), endedAt: NOV('10', 11) }), // 60 min — in the submitted claim
+    row({ id: 2, startedAt: NOV('20', 10), endedAt: NOV('20', 10, 20) }), // 20 min — arrived later
+  ];
+  const sub = (o: Partial<Submission> = {}): Submission => ({
+    id: 7, part: 1, ref: 'CS-1', submittedOn: '2026-11-15', sentAt: '2026-11-15T09:00:00.000Z', sentBy: 'admin', sentFrom: null, note: null,
+    outcome: null, creditAmount: null, periodKeys: ['m1'], ...o,
+  });
+
+  test('a submitted claim\'s periods are marked claimed and left out; a later period qualifies on its own', () => {
+    const c = buildClaim('Autotask PSA', periodsFromOutages(rows, S, DEC1), '2026-11', S, DEC1, [sub()]);
+    expect(c.incidents.find((i) => i.key === 'm1')!.claimedBy).toEqual({ claimId: 7, ref: 'CS-1' });
+    expect(c.incidents.find((i) => i.key === 'm2')!.claimedBy).toBeNull();
+    expect(c).toMatchObject({ countedIncidents: 1, periodKeys: ['m2'], downtimeSeconds: 1200, monthDowntimeSeconds: 4800, qualifies: true });
+    expect(c.uptimePct).toBeCloseTo(100 * (1 - 4800 / (30 * 86400)), 3); // the month's availability, both periods
+    expect(c.subject).toMatch(/\(further periods\)$/);
+    expect(c.bodyText).toMatch(/adds to our earlier request for November 2026 \(case CS-1\)/);
+    expect(c.bodyText).toMatch(/a further 20 min, over 1 period/);
+    expect(c.bodyText).not.toMatch(/2026-11-10 10:00:00/); // the claimed period isn't in the new email
+  });
+
+  test('everything claimed: nothing qualifies; under the threshold the remainder does not qualify', () => {
+    const all = buildClaim('Autotask PSA', periodsFromOutages(rows, S, DEC1), '2026-11', S, DEC1, [sub({ periodKeys: ['m1', 'm2'] })]);
+    expect(all).toMatchObject({ countedIncidents: 0, downtimeSeconds: 0, monthDowntimeSeconds: 4800, qualifies: false });
+    const high = { ...S, thresholdMinutes: 30 };
+    expect(buildClaim('Autotask PSA', periodsFromOutages(rows, high, DEC1), '2026-11', high, DEC1, [sub()]).qualifies).toBe(false);
+  });
+
+  test('time overlapping a claimed period is not claimed twice', () => {
+    const overlap = [...rows, row({ id: 3, startedAt: NOV('10', 10, 30), endedAt: NOV('10', 11, 30) })]; // 30 min inside m1, 30 after
+    const c = buildClaim('Autotask PSA', periodsFromOutages(overlap, S, DEC1), '2026-11', S, DEC1, [sub()]);
+    expect(c.downtimeSeconds).toBe(1200 + 1800);
+  });
+
+  test('a claim marked sent before migration 0030 (no period list) covers the counted periods that started before it was sent', () => {
+    const c = buildClaim('Autotask PSA', periodsFromOutages(rows, S, DEC1), '2026-11', S, DEC1, [sub({ periodKeys: [] })]);
+    expect(c.incidents.map((i) => !!i.claimedBy)).toEqual([true, false]);
+    expect(claimedBy('m9', Date.parse(NOV('01', 1)), false, [sub({ periodKeys: [] })])).toBeNull(); // not counted: not claimed
+  });
+
+  test('no submissions: the draft is as before', () => {
+    const c = buildClaim('Autotask PSA', periodsFromOutages(rows, S, DEC1), '2026-11', S, DEC1);
+    expect(c).toMatchObject({ countedIncidents: 2, periodKeys: ['m1', 'm2'], downtimeSeconds: 4800, monthDowntimeSeconds: 4800, submissions: [] });
+    expect(c.subject).toBe('SLA credit request — Autotask PSA downtime, November 2026');
+  });
+
+  test('submission input: case number, date (not in the future), outcome and credit amount', () => {
+    const today = '2026-12-07';
+    expect(submissionFromInput({ ref: ' CS-9 ' }, { requireRef: true, today })).toEqual({ ref: 'CS-9', submittedOn: today, note: null, outcome: null, creditAmount: null });
+    expect(() => submissionFromInput({}, { requireRef: true, today })).toThrow(/case number/);
+    expect(submissionFromInput({}, { requireRef: false, today }).ref).toBeNull();
+    expect(() => submissionFromInput({ ref: 'x', submittedOn: '2026-02-30' }, { requireRef: true, today })).toThrow(/YYYY-MM-DD/);
+    expect(submissionFromInput({ ref: 'x', submittedOn: '2026-12-08' }, { requireRef: true, today }).submittedOn).toBe('2026-12-08'); // a day ahead (east of UTC)
+    expect(() => submissionFromInput({ ref: 'x', submittedOn: '2026-12-09' }, { requireRef: true, today })).toThrow(/future/);
+    expect(submissionFromInput({ ref: 'x', outcome: 'credited', creditAmount: '$1,250.505' }, { requireRef: true, today })).toMatchObject({ outcome: 'credited', creditAmount: 1250.51 });
+    expect(submissionFromInput({ ref: 'x', outcome: 'submitted' }, { requireRef: true, today }).outcome).toBeNull();
+    expect(() => submissionFromInput({ ref: 'x', outcome: 'won' }, { requireRef: true, today })).toThrow(/Outcome/);
+    expect(() => submissionFromInput({ ref: 'x', outcome: 'denied', creditAmount: 5 }, { requireRef: true, today })).toThrow(/credited/);
+    expect(() => submissionFromInput({ ref: 'x', outcome: 'credited', creditAmount: 'lots' }, { requireRef: true, today })).toThrow(/number/);
+  });
+
+  // A db holding sla_claim rows for one platform and month; it answers the store's queries the way Postgres would.
+  const claimDb = (initial: Array<Record<string, unknown>>) => {
+    const claims: any[] = initial.map((r) => ({ month: '2026-11-01', platform: 'Autotask PSA', part: 1, period_keys: [], to_addresses: [], cc_addresses: [], subject: 's', body_text: 'b', ...r }));
+    const q: Array<{ sql: string; params: any[] }> = [];
+    let nextId = 100;
+    const db = { query: jest.fn(async (sql: string, p: any[] = []) => {
+      q.push({ sql, params: p });
+      const one = (r: any) => ({ rows: r ? [r] : [], rowCount: r ? 1 : 0 });
+      if (/FROM admin_setting/.test(sql)) return { rows: [{ value: { settings: S } }], rowCount: 1 };
+      if (/^SELECT \* FROM sla_claim WHERE tenant = \$1 AND id = \$2/.test(sql)) return one(claims.find((c) => c.id === p[1]));
+      if (/^SELECT \* FROM sla_claim WHERE tenant = \$1 AND month = \$2 AND platform = \$3/.test(sql)) return { rows: claims.filter((c) => c.month === p[1] && c.platform === p[2]).sort((a, b) => a.part - b.part), rowCount: 1 };
+      if (/^SELECT \* FROM sla_claim WHERE tenant = \$1 AND month = \$2 AND status = 'sent'/.test(sql)) return { rows: claims.filter((c) => c.month === p[1] && c.status === 'sent'), rowCount: 1 };
+      if (/^INSERT INTO sla_claim/.test(sql)) {
+        if (claims.some((c) => c.month === p[1] && c.platform === p[2] && c.part === p[3])) return one(null);
+        const r = { id: nextId++, month: p[1], platform: p[2], part: p[3], status: 'draft', downtime_seconds: p[4], incidents: p[5], uptime_pct: p[6], subject: p[9], body_text: p[10], period_keys: p[11] };
+        claims.push(r as never);
+        return one(r);
+      }
+      if (/^UPDATE sla_claim SET status = 'draft', downtime_seconds/.test(sql)) {
+        const c = claims.find((x) => x.id === p[1] && ['draft', 'dismissed'].includes(x.status as string));
+        if (c) Object.assign(c, { status: 'draft', downtime_seconds: p[2], period_keys: p[9], subject: p[7] });
+        return one(c);
+      }
+      if (/^UPDATE sla_claim SET status = 'sent'/.test(sql)) {
+        const c = claims.find((x) => x.id === p[1] && x.status === 'draft');
+        if (c) Object.assign(c, { status: 'sent', sent_at: '2026-12-07T10:00:00Z', sent_by: p[2], sent_ref: p[3], submitted_on: p[4], note: p[5], period_keys: (c.period_keys as string[]).length ? c.period_keys : p[6] });
+        return one(c);
+      }
+      if (/^UPDATE sla_claim SET sent_ref/.test(sql)) {
+        const c = claims.find((x) => x.id === p[1] && x.status === 'sent');
+        if (c) Object.assign(c, { sent_ref: p[2], submitted_on: p[3], note: p[4], outcome: p[5], credit_amount: p[6], updated_by: p[7], outcome_by: p[5] ? p[7] : null });
+        return one(c);
+      }
+      if (/^UPDATE sla_claim SET status = 'draft', sent_at = NULL/.test(sql)) {
+        const c = claims.find((x) => x.id === p[1] && x.status === 'sent' && !x.sent_from);
+        if (c) Object.assign(c, { status: 'draft', sent_at: null, sent_by: null, sent_ref: null, submitted_on: null, updated_by: p[2] });
+        return one(c);
+      }
+      if (/^UPDATE sla_claim SET status = 'dismissed', dismissed_by = \$5/.test(sql)) {
+        const hit = claims.filter((c) => c.month === p[1] && c.platform === p[2] && c.id !== p[3] && c.status === 'draft');
+        for (const c of hit) Object.assign(c, { status: 'dismissed', dismissed_by: p[4] });
+        return { rows: [], rowCount: hit.length };
+      }
+      return { rows: [], rowCount: 0 };
+    }) };
+    return { db, q, claims };
+  };
+  const storeOn = (db: unknown) => {
+    const s = new SlaStore(db as never, 't');
+    // The month's periods: the two outages above (draftsFor reads the submissions from the db).
+    jest.spyOn(s, 'outages').mockResolvedValue(rows);
+    jest.spyOn(s, 'incidents').mockResolvedValue([]);
+    jest.spyOn(s, 'checkOutages').mockResolvedValue([]);
+    return s;
+  };
+
+  test('Mark as submitted on a platform\'s month: builds the draft from the unclaimed periods and records the case number', async () => {
+    const { db, claims } = claimDb([]);
+    const s = storeOn(db);
+    const row = await s.submitFor('2026-11', 'Autotask PSA', { ref: 'CS-1', submittedOn: '2026-12-01', note: 'portal' }, 'admin', DEC1);
+    expect(row).toMatchObject({ part: 1, status: 'sent', sentRef: 'CS-1', submittedOn: '2026-12-01', note: 'portal', sentBy: 'admin', periodKeys: ['m1', 'm2'] });
+    expect(claims).toHaveLength(1);
+    // Now nothing is left to claim: the platform no longer qualifies, and a second submit is refused.
+    const [d] = await s.draftsFor('2026-11', DEC1, 'Autotask PSA');
+    expect(d).toMatchObject({ qualifies: false, countedIncidents: 0, submissions: [expect.objectContaining({ id: row.id, ref: 'CS-1' })] });
+    await expect(s.submitFor('2026-11', 'Autotask PSA', { ref: 'CS-2' }, 'admin', DEC1)).rejects.toThrow(/already in a submitted claim/);
+    await expect(s.submitFor('2026-11', 'Autotask PSA', {}, 'admin', DEC1)).rejects.toThrow(/case number/);
+  });
+
+  test('a period arriving after the submission becomes a further claim (part 2) on its own', async () => {
+    const { db, claims } = claimDb([{ id: 7, status: 'sent', sent_ref: 'CS-1', sent_at: '2026-11-15T09:00:00Z', period_keys: ['m1'] }]);
+    const s = storeOn(db);
+    const [d] = await s.draftsFor('2026-11', DEC1, 'Autotask PSA');
+    expect(d).toMatchObject({ qualifies: true, periodKeys: ['m2'], downtimeSeconds: 1200 });
+    const draft = await s.saveDraft(d!);
+    expect(draft).toMatchObject({ part: 2, status: 'draft', periodKeys: ['m2'] });
+    expect(claims.find((c) => c.id === 7)!.status).toBe('sent'); // the submitted claim is untouched
+    const again = await s.saveDraft(d!); // refreshing updates part 2, no part 3
+    expect(again!.id).toBe(draft!.id);
+    expect(claims).toHaveLength(2);
+  });
+
+  test('a dismissed draft is not rebuilt by the monthly run, only by hand', async () => {
+    const { db } = claimDb([{ id: 8, status: 'dismissed' }]);
+    const s = storeOn(db);
+    const [d] = await s.draftsFor('2026-11', DEC1, 'Autotask PSA');
+    expect(await s.saveDraft(d!)).toBeNull();
+    expect(await s.saveDraft(d!, { force: true })).toMatchObject({ id: 8, status: 'draft' });
+  });
+
+  test('edit a submission: case number, the vendor\'s answer (credited with the amount); an emailed claim needs no case number', async () => {
+    const { db, claims } = claimDb([{ id: 7, status: 'sent', sent_ref: 'CS-1', submitted_on: '2026-11-15', sent_at: '2026-11-15T09:00:00Z' }, { id: 9, status: 'sent', sent_from: 'support@example.com', sent_at: '2026-11-16T09:00:00Z' }]);
+    const s = new SlaStore(db as never, 't');
+    const r = await s.updateSubmission(7, { outcome: 'credited', creditAmount: '125.5' }, 'boss');
+    expect(r).toMatchObject({ sentRef: 'CS-1', submittedOn: '2026-11-15', outcome: 'credited', creditAmount: 125.5, outcomeBy: 'boss', updatedBy: 'boss' });
+    await expect(s.updateSubmission(7, { ref: '' }, 'boss')).rejects.toThrow(/case number/);
+    expect((await s.updateSubmission(9, { outcome: 'denied', note: 'out of scope' }, 'boss'))).toMatchObject({ sentRef: null, outcome: 'denied', note: 'out of scope' });
+    claims.push({ ...claims[0], id: 10, status: 'draft' });
+    await expect(s.updateSubmission(10, { ref: 'x' }, 'boss')).rejects.toThrow(/only a submitted claim/);
+  });
+
+  test('undo a mistaken submission: back to a draft, periods claimable again, a further draft dismissed; an emailed claim can\'t be undone', async () => {
+    const { db, claims } = claimDb([
+      { id: 7, status: 'sent', sent_ref: 'CS-1', sent_at: '2026-11-15T09:00:00Z', period_keys: ['m1'] },
+      { id: 8, part: 2, status: 'draft', period_keys: ['m2'] },
+      { id: 9, platform: 'Datto RMM', status: 'sent', sent_from: 'support@example.com', sent_at: '2026-11-16T09:00:00Z' },
+    ]);
+    const s = storeOn(db);
+    expect(await s.unsubmit(7, 'admin')).toMatchObject({ status: 'draft', sentRef: null, updatedBy: 'admin' });
+    expect(claims.find((c) => c.id === 8)).toMatchObject({ status: 'dismissed', dismissed_by: 'admin' });
+    const [d] = await s.draftsFor('2026-11', DEC1, 'Autotask PSA');
+    expect(d).toMatchObject({ qualifies: true, periodKeys: ['m1', 'm2'], submissions: [] });
+    await expect(s.unsubmit(9, 'admin')).rejects.toThrow(/really went out/);
+    await expect(s.unsubmit(7, 'admin')).rejects.toThrow(/not submitted/);
+  });
+});
+
 describe('monthly draft', () => {
   const store = (o: { enabled?: boolean; existing?: string[] } = {}) => {
     const s = Object.create(SlaStore.prototype) as SlaStore;
@@ -352,6 +535,10 @@ describe('monthly draft', () => {
     expect(await monthlyDraftTick(store(), Date.parse('2026-12-01T05:00:00Z'))).toEqual([]);
     expect(await monthlyDraftTick(store({ enabled: false }), DEC1)).toEqual([]);
     expect((await monthlyDraftTick(store({ existing: ['Autotask PSA'] }), DEC1)).map((r) => r.platform)).toEqual(['Datto RMM']);
+    // Only submitted claims for a platform: the periods not yet claimed may still make a further draft.
+    const sentOnly = store();
+    (sentOnly as unknown as { claims: () => Promise<unknown[]> }).claims = async () => [{ month: '2026-11-01', platform: 'Autotask PSA', status: 'sent' }];
+    expect((await monthlyDraftTick(sentOnly, DEC1)).map((r) => r.platform)).toEqual(['Autotask PSA', 'Datto RMM']);
     const s = store();
     expect((await monthlyDraftTick(s, DEC1)).map((r) => r.platform)).toEqual(['Autotask PSA', 'Datto RMM']);
     expect((s as unknown as { draftsFor: jest.Mock }).draftsFor.mock.calls[0]![0]).toEqual(new Date('2026-11-01T00:00:00Z'));

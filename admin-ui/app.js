@@ -1724,6 +1724,61 @@ async function slaCredits(body) {
     toast(ok ? `${what} copied.` : `${what} selected — press Ctrl+C (⌘C) to copy.`);
   };
   let platforms = null; // the status page's platform list, loaded once per visit
+  const localToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  const money = (n) => Number(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  // "Submitted — case #123, 2026-12-05" (+ the vendor's answer, once recorded).
+  const submissionLabel = (x) => `Submitted — ${x.ref ? `case #${x.ref}` : 'no case number'}, ${x.submittedOn || (x.sentAt || '').slice(0, 10)}`;
+  const outcomeBadge = (x) => x.outcome === 'credited' ? h('span', { class: 'badge ok' }, `Credited${x.creditAmount != null ? ` ${money(x.creditAmount)}` : ''}`)
+    : x.outcome === 'denied' ? h('span', { class: 'badge bad' }, 'Denied') : h('span', { class: 'badge' }, 'Waiting for the vendor');
+  /**
+   * The inline "Mark as submitted" / "Edit submission" form. `x`: the submission being edited (null = a new one).
+   * `save(values)` posts it; the form closes on success.
+   */
+  const submissionForm = (slot, x, save, opts = {}) => {
+    const refRequired = opts.refRequired !== false;
+    const ref = h('input', { type: 'text', maxlength: 120, value: x?.ref || '', placeholder: refRequired ? 'required' : 'optional', 'aria-label': 'Case number', style: 'min-width:160px' });
+    const day = h('input', { type: 'date', value: x?.submittedOn || localToday(), max: localToday(), 'aria-label': 'Submitted on', style: 'width:auto' });
+    const note = h('input', { type: 'text', maxlength: 2000, value: x?.note || '', placeholder: 'optional', 'aria-label': 'Note', style: 'min-width:220px;flex:1' });
+    const outcome = x ? h('select', { 'aria-label': 'Outcome', style: 'width:auto' }, [['', 'Waiting for the vendor'], ['credited', 'Credited'], ['denied', 'Denied']].map(([v, t]) => h('option', { value: v, selected: (x.outcome || '') === v ? true : null }, t))) : null;
+    const amount = x ? h('input', { type: 'number', min: 0, step: '0.01', value: x.creditAmount == null ? '' : String(x.creditAmount), placeholder: 'e.g. 125.00', 'aria-label': 'Credit amount', style: 'width:130px' }) : null;
+    const amountBox = x ? h('div', null, h('label', null, 'Credit amount'), amount) : null;
+    const showAmount = () => { if (amountBox) amountBox.style.display = outcome.value === 'credited' ? '' : 'none'; };
+    if (outcome) { outcome.addEventListener('change', showAmount); showAmount(); }
+    const err = h('p', { class: 'error', role: 'alert', style: 'margin:4px 0 0' });
+    const submit = async (e) => {
+      e.preventDefault();
+      if (refRequired && !ref.value.trim()) { err.textContent = 'Enter the case number the vendor gave the claim.'; ref.focus(); return; }
+      try {
+        const r = await save({ ref: ref.value.trim(), submittedOn: day.value, note: note.value.trim(), ...(x ? { outcome: outcome.value, creditAmount: outcome.value === 'credited' ? amount.value : '' } : {}) });
+        toast((r && r.message) || 'Saved.');
+        await draw();
+      } catch (ex) { err.textContent = ex.message; }
+    };
+    fill(slot, h('form', { style: 'margin:8px 0;padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius)', onsubmit: submit },
+      h('div', { class: 'row', style: 'gap:10px;align-items:flex-end;flex-wrap:wrap' },
+        h('div', null, h('label', null, refRequired ? 'Case number' : 'Case number / reference'), ref),
+        h('div', null, h('label', null, 'Submitted on'), day),
+        outcome ? h('div', null, h('label', null, 'Outcome'), outcome) : null,
+        amountBox,
+        h('div', { style: 'flex:1;min-width:220px' }, h('label', null, 'Note'), note)),
+      err,
+      h('div', { class: 'row', style: 'margin-top:6px;gap:6px' },
+        h('button', { class: 'small primary', type: 'submit' }, x ? 'Save' : 'Mark as submitted'),
+        h('button', { class: 'small secondary', type: 'button', onclick: () => fill(slot) }, 'Cancel'))));
+    ref.focus();
+  };
+  // One submitted claim: its case number and date, the vendor's answer, who marked it, Edit / Undo.
+  const submissionLine = (x, refRequired) => {
+    const slot = h('div');
+    return h('div', { style: 'margin:4px 0 6px' },
+      h('div', { class: 'row', style: 'gap:6px;align-items:center;flex-wrap:wrap' },
+        h('span', { class: 'badge ok' }, submissionLabel(x)), outcomeBadge(x),
+        h('span', { class: 'muted', style: 'font-size:12px' }, `marked by ${x.sentBy || '—'} ${when(x.sentAt)}${x.sentFrom ? ` · emailed from ${x.sentFrom}` : ''}`),
+        h('button', { class: 'small secondary', type: 'button', onclick: () => submissionForm(slot, x, (v) => api('PUT', `/api/sla/claims/${x.id}/submission`, v), { refRequired: refRequired && !x.sentFrom }) }, 'Edit'),
+        x.sentFrom ? null : h('button', { class: 'small secondary', type: 'button', onclick: () => confirm(`Undo this submission (${x.ref ? `case #${x.ref}` : 'no case number'})? The claim goes back to a draft and its periods are offered for a claim again.`) && act(() => api('POST', `/api/sla/claims/${x.id}/unsubmit`, {})) }, 'Undo')),
+      x.note ? h('div', { class: 'muted', style: 'font-size:12px' }, x.note) : null,
+      slot);
+  };
 
   async function draw() {
     const r = await api('GET', '/api/sla');
@@ -1739,16 +1794,17 @@ async function slaCredits(body) {
       const mailto = () => `mailto:${c.to.map(encodeURIComponent).join(',')}?${[c.cc.length ? `cc=${c.cc.map(encodeURIComponent).join(',')}` : null, `subject=${encodeURIComponent(subj.value)}`, `body=${encodeURIComponent(txt.value.replace(/\r?\n/g, '\r\n'))}`].filter(Boolean).join('&')}`;
       const badge = { draft: 'warn', sending: 'warn', sent: 'ok', dismissed: '' }[c.status] || '';
       const byEmail = s.delivery === 'email';
-      const markSent = () => {
-        const ref = prompt(byEmail ? 'Mark this claim as sent? It is then kept as sent and never rebuilt.\n\nA reference (optional), e.g. Kaseya\'s reply or case number:' : 'Mark this claim as submitted? It is then kept as sent and never rebuilt.\n\nThe case / ticket number Kaseya\'s portal gave it (optional):', '');
-        if (ref === null) return;
-        act(() => api('POST', `/api/sla/claims/${c.id}/sent`, { ref: ref.trim() || null }));
-      };
+      // Mark as submitted (portal: the case number is required) / sent (email: a reference is optional).
+      const markSlot = h('div');
+      const markSent = () => submissionForm(markSlot, null, (v) => api('POST', `/api/sla/claims/${c.id}/sent`, v), { refRequired: !byEmail });
+      const sub = { id: c.id, ref: c.sentRef, submittedOn: c.submittedOn, sentAt: c.sentAt, sentBy: c.sentBy, sentFrom: c.sentFrom, note: c.note, outcome: c.outcome, creditAmount: c.creditAmount };
       return h('section', { class: 'panel' },
-        h('h2', null, `${c.platform} — ${monthName(c.month)} `, h('span', { class: `badge ${badge}` }, c.status)),
+        h('h2', null, `${c.platform} — ${monthName(c.month)}${c.part > 1 ? ` (further claim ${c.part})` : ''} `, h('span', { class: `badge ${badge}` }, c.status === 'sent' && !c.sentFrom ? 'submitted' : c.status)),
         h('p', { class: 'muted' }, `${c.incidents} period(s), ${fmtDur(c.downtimeSeconds)} down, ${Number(c.uptimePct).toFixed(3)}% up`,
-          byEmail ? (c.to.length ? ` · to ${c.to.join(', ')}${c.cc.length ? `, cc ${c.cc.join(', ')}` : ''}` : ' · no address yet — add it under Claim settings, then Build claim draft again') : ' · submit it in Kaseya\'s portal',
-          c.sentAt ? ` · sent ${when(c.sentAt)} by ${c.sentBy}${c.sentFrom ? ` from ${c.sentFrom}` : ''}${c.sentRef ? ` · case ${c.sentRef}` : ''}` : '', c.dismissedBy ? ` · dismissed by ${c.dismissedBy}` : ''),
+          byEmail ? (c.to.length ? ` · to ${c.to.join(', ')}${c.cc.length ? `, cc ${c.cc.join(', ')}` : ''}` : ' · no address yet — add it under Claim settings, then Build claim draft again') : c.status === 'draft' ? ' · submit it in Kaseya\'s portal' : '',
+          c.dismissedBy ? ` · dismissed by ${c.dismissedBy}` : ''),
+        c.status === 'sent' ? submissionLine(sub, !byEmail) : null,
+        markSlot,
         h('label', null, 'Subject'),
         h('div', { class: 'row', style: 'flex-wrap:nowrap' }, h('div', { style: 'flex:1' }, subj), h('button', { class: 'small secondary', type: 'button', onclick: () => copyText(subj, 'Subject') }, 'Copy')),
         h('label', { style: 'margin-top:8px' }, 'Text'), txt,
@@ -1764,21 +1820,40 @@ async function slaCredits(body) {
     });
 
     // ── this month / last month, per platform ──
-    const platformBlock = (p) => h('div', { style: 'margin-top:14px' },
-      h('h3', { style: 'margin:0 0 4px' }, p.platform, ' ', p.qualifies ? h('span', { class: 'badge warn' }, 'Qualifies for a claim') : h('span', { class: 'badge ok' }, 'Under the threshold')),
-      h('p', { class: 'muted', style: 'margin:0 0 6px' }, `${p.countedIncidents} period(s) counted, ${fmtDur(p.downtimeSeconds)} down — ${Number(p.uptimePct).toFixed(3)}% up`),
+    // A platform's month: what qualifies, what was already submitted (case number, date, the vendor's answer), and
+    // its periods. Periods in a submitted claim are marked as such and not offered again; a later one is claimable
+    // on its own (a further claim).
+    const platformBlock = (p) => {
+      const subs = p.submissions || [];
+      const last = subs[subs.length - 1];
+      const submitSlot = h('div');
+      const badge = p.qualifies ? h('span', { class: 'badge warn' }, subs.length ? 'Further periods qualify for a claim' : 'Qualifies for a claim')
+        : last ? h('span', { class: 'badge ok' }, submissionLabel(last))
+          : h('span', { class: 'badge ok' }, 'Under the threshold');
+      const offer = p.downtimeSeconds > 0 || !subs.length; // downtime left to claim (or nothing claimed yet)
+      return h('div', { style: 'margin-top:14px' },
+      h('h3', { style: 'margin:0 0 4px' }, p.platform, ' ', badge),
+      h('p', { class: 'muted', style: 'margin:0 0 6px' }, subs.length
+        ? `${p.countedIncidents} period(s) not yet claimed, ${fmtDur(p.downtimeSeconds)} down · ${fmtDur(p.monthDowntimeSeconds)} counted in the month — ${Number(p.uptimePct).toFixed(3)}% up`
+        : `${p.countedIncidents} period(s) counted, ${fmtDur(p.downtimeSeconds)} down — ${Number(p.uptimePct).toFixed(3)}% up`),
+      subs.map((x) => submissionLine(x, s.delivery !== 'email')),
       p.incidents.length ? h('div', { class: 'table-wrap' }, h('table', null,
         h('thead', null, h('tr', null, h('th', null, 'Started'), h('th', null, 'Ended'), h('th', null, 'Length'), h('th', null, 'What'), h('th', null, 'Counted'))),
         h('tbody', null, p.incidents.map((i) => h('tr', null,
           h('td', null, when(i.start)), h('td', null, when(i.end)), h('td', null, fmtDur(i.seconds)),
           h('td', null, i.link ? h('a', { href: i.link, target: '_blank', rel: 'noopener noreferrer' }, i.title) : i.title,
             h('div', { class: 'muted', style: 'font-size:12px' }, `${{ measured: 'Measured by PSArelay · ', api_check: 'PSArelay API check · ' }[i.source] || 'status.kaseya.com · '}${i.detail}`)),
+          i.claimedBy ? h('td', null, 'claimed', h('div', { class: 'muted', style: 'font-size:12px' }, i.claimedBy.ref ? `case #${i.claimedBy.ref}` : 'in a submitted claim')) :
           h('td', null, i.counted ? 'yes' : h('span', { class: 'muted' }, 'no'), i.overridden ? h('div', { class: 'muted', style: 'font-size:12px' }, i.counted ? 'counted by an admin' : 'left out by an admin') : null, i.note ? h('div', { class: 'muted', style: 'font-size:12px' }, i.note) : null,
             h('div', { class: 'row', style: 'margin-top:4px;gap:4px' },
               h('button', { class: 'small secondary', type: 'button', onclick: () => act(() => api('POST', '/api/sla/override', { key: i.key, counted: !i.counted })) }, i.counted ? 'Don\x27t count' : 'Count'),
               i.overridden ? h('button', { class: 'small secondary', type: 'button', onclick: () => act(() => api('POST', '/api/sla/override', { key: i.key, counted: null })) }, 'Reset') : null))))))) : h('p', { class: 'muted', style: 'margin:0' }, 'Nothing logged.'),
-      h('div', { class: 'row', style: 'margin-top:6px' },
-        h('button', { class: 'small', type: 'button', onclick: () => act(() => api('POST', '/api/sla/claims/build', { month: p.month.slice(0, 7), platform: p.platform }), 'Draft built — it is at the top of the page.') }, 'Build claim draft')));
+      offer ? h('div', { class: 'row', style: 'margin-top:6px;gap:6px' },
+        h('button', { class: 'small', type: 'button', onclick: () => act(() => api('POST', '/api/sla/claims/build', { month: p.month.slice(0, 7), platform: p.platform }), 'Draft built — it is at the top of the page.') }, subs.length ? 'Build further claim draft' : 'Build claim draft'),
+        p.downtimeSeconds > 0 ? h('button', { class: 'small', type: 'button', title: 'After you submitted the claim to the vendor: record its case number. Its periods are then not offered again.',
+          onclick: () => submissionForm(submitSlot, null, (v) => api('POST', '/api/sla/claims/submit', { month: p.month.slice(0, 7), platform: p.platform, ...v })) }, 'Mark as submitted') : null) : null,
+      submitSlot);
+    };
     const monthPanels = r.months.map((m) => h('section', { class: 'panel' },
       h('h2', null, monthName(m.month)),
       m.platforms.length ? m.platforms.map(platformBlock) : h('p', { class: 'muted' }, 'Nothing is being watched — tick platforms under "What to watch".')));
