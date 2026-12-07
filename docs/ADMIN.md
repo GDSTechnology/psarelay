@@ -525,6 +525,27 @@ Tasks, Projects, CompanyToDos, ServiceCalls, Companies creator / last-activity f
 counts and Active / Quiet / No writes seen / Deactivated. Postgres only. Reads are invisible to it.
 Full setup: website guide *SLA credits*.
 
+### Service changes (admins)
+
+Kaseya's changes of service / contract (price, terms, limits, retention, features, products retired), logged and
+followed up. Migration 0031: `service_change` (product, title, notice / effective date, summary, impact, source, link;
+status open / acknowledged / objected / submitted with `case_ref` required for submitted; outcome kept / reversed /
+credited with `credit_amount`; `acted_by` / `acted_at`, `created_by`, `updated_by`), `service_change_file` (screenshot
+or PDF, ≤ 5 MB, ≤ 10 per change, type checked from the bytes, served inline only to admins with a sandbox CSP) and
+`kaseya_release`. Routes: `/api/changes*` (`src/admin/server.ts`), logic in `src/service-changes/store.ts`.
+
+- **Reminders** (`reminderTick`, every 10 minutes): an OPEN change with an effective date gets `service_change.due`
+  at 7 days, 1 day and on the day (`reminders_sent`); reminders already passed when it is logged are skipped, and
+  changing the effective date re-arms them. One notification per change per tick (the most urgent).
+- **Release calendar** (`src/service-changes/release-calendar.ts`): every 6 hours PSArelay reads Kaseya's unified
+  release calendar (`CHANGES_RELEASE_CALENDAR_URL`, default on help.one.kaseya.com) for the products ticked in
+  `admin_setting` 'changes.config'. A product's first read is its baseline (no alert); later entries are `new`
+  ("Possible changes", `service_change.release_notes`) until dismissed or logged as a change.
+- Every write is in the Activity log (`changes.logged`, `.edited`, `.action`, `.removed`, `.file_added`,
+  `.file_removed`, `.settings_changed`, `.release_dismissed`, `.releases_dismissed`).
+
+Full setup: website guide *Service changes*.
+
 ### Deletes (admins)
 
 Autotask logs who deleted tickets, and time entries / notes on tickets and tasks (DeletedTicketLogs,

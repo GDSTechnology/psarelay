@@ -89,6 +89,7 @@ const ROUTES = [
   { hash: '#/users', label: 'Users', view: users, admin: true },
   { hash: '#/m365', label: 'Microsoft 365', view: m365, admin: true },
   { hash: '#/sla', label: 'SLA credits', view: slaCredits, admin: true },
+  { hash: '#/changes', label: 'Service changes', view: serviceChanges, admin: true },
   { hash: '#/staff', label: 'Staff activity', view: staffActivity, admin: true },
   { hash: '#/deletes', label: 'Deletes', view: deletesPage, admin: true },
   { hash: '#/edits', label: 'Edits', view: editsPage, admin: true },
@@ -1500,6 +1501,211 @@ async function notifications(body) {
       add,
       ...(list.length ? list : [h('section', { class: 'panel' }, h('p', { class: 'muted' }, 'No channels yet.'))]),
     ].filter(Boolean));
+  }
+  await draw();
+}
+
+// Service changes: Kaseya's changes to the products we pay for (price, terms, limits, retention, features), logged by
+// hand from wherever the notice showed up — or from new release notes — with what we did about each: acknowledged,
+// objected, or submitted to the vendor (case number), and their answer. Reminders go out before the effective date.
+async function serviceChanges(body) {
+  const act = async (fn, ok) => { try { const r = await fn(); toast((r && r.message) || ok); await draw(); } catch (x) { toast(x.message); } };
+  const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  const plusDays = (day, n) => { const d = new Date(`${day}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  const daysLeft = (day) => Math.round((Date.parse(`${day}T00:00:00Z`) - Date.parse(`${today()}T00:00:00Z`)) / 86400000);
+  const money = (n) => Number(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const SOURCE = { in_app: 'In-app notice', email: 'Email', release_notes: 'Release notes', teams: 'Teams message', other: 'Other' };
+  const STATUS = { open: ['Open', 'warn'], acknowledged: ['Acknowledged', ''], objected: ['Objected', 'bad'], submitted: ['Submitted', 'ok'] };
+  const OUTCOME = { kept: ['Vendor kept the change', ''], reversed: ['Reversed / exception for us', 'ok'], credited: ['Credited', 'ok'] };
+  const PRODUCTS = ['IT Glue', 'Autotask', 'Datto RMM', 'Kaseya Quote Manager', 'ConnectBooster', 'myITprocess', 'KaseyaOne'];
+  const box = (style = '') => ({ style: `margin:8px 0;padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius);${style}` });
+  const field = (label, el, style = '') => h('div', { style }, h('label', null, label), el);
+  // Read a file (picked, dropped or pasted) and add it to a change.
+  const readAsData = (file) => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => no(new Error('Could not read the file.')); r.readAsDataURL(file); });
+  const upload = async (id, file) => {
+    if (file.size > 5 * 1024 * 1024) throw new Error(`${file.name || 'The file'} is over 5 MB.`);
+    return api('POST', `/api/changes/${id}/files`, { name: file.name || 'screenshot.png', data: await readAsData(file) });
+  };
+  // A paste / drop / pick zone that collects files until the form is saved.
+  const fileZone = (files) => {
+    const list = h('div', { class: 'muted', style: 'font-size:12px;margin-top:4px' });
+    const show = () => fill(list, files.length ? `To attach: ${files.map((f) => f.name || 'pasted screenshot').join(', ')}` : '');
+    const add = (fl) => { for (const f of fl) if (/^image\/|^application\/pdf$/.test(f.type)) files.push(f); show(); };
+    const pick = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/gif,image/webp,application/pdf', multiple: true, onchange: (e) => add(e.target.files) });
+    const zone = h('div', { tabindex: 0, style: 'padding:12px;border:1px dashed var(--border);border-radius:var(--radius);text-align:center;cursor:text',
+      onpaste: (e) => { add([...(e.clipboardData?.files || [])]); e.preventDefault(); },
+      ondragover: (e) => e.preventDefault(), ondrop: (e) => { e.preventDefault(); add(e.dataTransfer.files); } },
+    'Click here and paste a screenshot (Ctrl+V / ⌘V), drop a file, or ', pick);
+    return h('div', null, zone, list);
+  };
+
+  // The notice's details: a new change (x null) or an edit.
+  const detailsForm = (slot, x, save) => {
+    const product = h('input', { type: 'text', maxlength: 80, value: x?.product || '', list: 'chgproducts', placeholder: 'e.g. IT Glue', 'aria-label': 'Product' });
+    const title = h('input', { type: 'text', maxlength: 200, value: x?.title || '', placeholder: 'e.g. Retention policy update', 'aria-label': 'Title' });
+    const notice = h('input', { type: 'date', value: x?.noticeDate || today(), max: today(), 'aria-label': 'Notice date', style: 'width:auto' });
+    const effective = h('input', { type: 'date', value: x ? (x.effectiveDate || '') : plusDays(today(), 30), 'aria-label': 'Effective date', style: 'width:auto' });
+    let effTouched = !!x;
+    effective.addEventListener('input', () => { effTouched = true; });
+    notice.addEventListener('change', () => { if (!effTouched && notice.value) effective.value = plusDays(notice.value, 30); });
+    const source = h('select', { 'aria-label': 'Source', style: 'width:auto' }, Object.entries(SOURCE).map(([v, t]) => h('option', { value: v, selected: (x?.source || 'in_app') === v ? true : null }, t)));
+    const link = h('input', { type: 'text', inputmode: 'url', maxlength: 1000, value: x?.link || '', placeholder: 'https://… (optional)', 'aria-label': 'Link' });
+    const summary = h('textarea', { rows: 4, maxlength: 8000, style: 'width:100%', 'aria-label': 'Summary', placeholder: 'What changes, in the vendor\'s words or yours' }); summary.value = x?.summary || '';
+    const impact = h('textarea', { rows: 3, maxlength: 8000, style: 'width:100%', 'aria-label': 'Our impact', placeholder: 'What it means for us: which integrations, clients or contracts it touches' }); impact.value = x?.impact || '';
+    const files = [];
+    const err = h('p', { class: 'error', role: 'alert', style: 'margin:4px 0 0' });
+    const submit = async (e) => {
+      e.preventDefault();
+      if (!product.value.trim() || !title.value.trim()) { err.textContent = 'Product and title are needed.'; return; }
+      try {
+        const r = await save({ product: product.value, title: title.value, noticeDate: notice.value, effectiveDate: effective.value, source: source.value, link: link.value, summary: summary.value, impact: impact.value });
+        const id = r.change?.id ?? x?.id;
+        for (const f of files) await upload(id, f);
+        toast(r.message || 'Saved.');
+        await draw();
+      } catch (ex) { err.textContent = ex.message; }
+    };
+    fill(slot, h('form', { ...box(), onsubmit: submit },
+      h('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap;align-items:flex-end' },
+        field('Product', product, 'min-width:200px'), field('Title', title, 'flex:1;min-width:260px')),
+      h('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:6px' },
+        field('Notice date', notice), field('Takes effect', effective), field('Where we saw it', source), field('Link', link, 'flex:1;min-width:240px')),
+      h('label', { style: 'margin-top:6px' }, 'Summary'), summary,
+      h('label', { style: 'margin-top:6px' }, 'Our impact'), impact,
+      h('label', { style: 'margin-top:6px' }, x ? 'Add screenshots' : 'Screenshot of the notice'), fileZone(files),
+      err,
+      h('div', { class: 'row', style: 'margin-top:6px;gap:6px' },
+        h('button', { class: 'small primary', type: 'submit' }, x ? 'Save' : 'Log change'),
+        h('button', { class: 'small secondary', type: 'button', onclick: () => fill(slot) }, 'Cancel'))));
+    (x ? summary : product).focus();
+  };
+
+  // What we did: acknowledged / objected / submitted (case number required) — and the vendor's answer.
+  const actionForm = (slot, c, status) => {
+    const needsRef = status === 'submitted';
+    const ref = h('input', { type: 'text', maxlength: 120, value: c.caseRef || '', placeholder: needsRef ? 'required' : 'optional', 'aria-label': 'Case number', style: 'min-width:160px' });
+    const on = h('input', { type: 'date', value: c.submittedOn || today(), max: today(), 'aria-label': 'Date', style: 'width:auto' });
+    const note = h('input', { type: 'text', maxlength: 2000, value: c.actionNote || '', placeholder: 'optional', 'aria-label': 'Note', style: 'min-width:220px;flex:1' });
+    const withRef = status === 'submitted' || status === 'objected';
+    const outcome = withRef ? h('select', { 'aria-label': 'Outcome', style: 'width:auto' }, [['', 'Waiting for the vendor'], ...Object.entries(OUTCOME).map(([v, [t]]) => [v, t])].map(([v, t]) => h('option', { value: v, selected: (c.outcome || '') === v ? true : null }, t))) : null;
+    const amount = withRef ? h('input', { type: 'number', min: 0, step: '0.01', value: c.creditAmount == null ? '' : String(c.creditAmount), placeholder: 'e.g. 125.00', 'aria-label': 'Credit amount', style: 'width:130px' }) : null;
+    const amountBox = withRef ? field('Credit amount', amount) : null;
+    const showAmount = () => { if (amountBox) amountBox.style.display = outcome.value === 'credited' ? '' : 'none'; };
+    if (outcome) { outcome.addEventListener('change', showAmount); showAmount(); }
+    const err = h('p', { class: 'error', role: 'alert', style: 'margin:4px 0 0' });
+    const submit = async (e) => {
+      e.preventDefault();
+      if (needsRef && !ref.value.trim()) { err.textContent = 'Enter the case number the vendor gave it.'; ref.focus(); return; }
+      try {
+        const r = await api('POST', `/api/changes/${c.id}/action`, { status, caseRef: ref.value, submittedOn: on.value, note: note.value, outcome: outcome ? outcome.value : '', creditAmount: outcome && outcome.value === 'credited' ? amount.value : '' });
+        toast(r.message); await draw();
+      } catch (ex) { err.textContent = ex.message; }
+    };
+    fill(slot, h('form', { ...box(), onsubmit: submit },
+      h('div', { class: 'row', style: 'gap:10px;align-items:flex-end;flex-wrap:wrap' },
+        withRef ? field(needsRef ? 'Case number' : 'Case number / reference', ref) : null,
+        withRef ? field(status === 'submitted' ? 'Submitted on' : 'Objected on', on) : null,
+        outcome ? field('Outcome', outcome) : null, amountBox,
+        field('Note', note, 'flex:1;min-width:220px')),
+      err,
+      h('div', { class: 'row', style: 'margin-top:6px;gap:6px' },
+        h('button', { class: 'small primary', type: 'submit' }, { submitted: 'Mark as submitted', objected: 'Mark as objected', acknowledged: 'Acknowledge' }[status] || 'Save'),
+        h('button', { class: 'small secondary', type: 'button', onclick: () => fill(slot) }, 'Cancel'))));
+    (withRef ? ref : note).focus();
+  };
+
+  const changeCard = (c) => {
+    const slot = h('div');
+    const [st, stCls] = STATUS[c.status] || [c.status, ''];
+    const left = c.effectiveDate ? daysLeft(c.effectiveDate) : null;
+    const when = c.effectiveDate ? (left > 1 ? `takes effect in ${left} days (${c.effectiveDate})` : left === 1 ? `takes effect tomorrow (${c.effectiveDate})` : left === 0 ? 'takes effect today' : `in effect since ${c.effectiveDate}`) : 'no effective date';
+    const urgent = c.status === 'open' && left != null && left <= 7;
+    return h('section', { class: 'panel' },
+      h('div', { class: 'row', style: 'gap:8px;align-items:center;flex-wrap:wrap' },
+        h('h2', { style: 'margin:0' }, `${c.product}: ${c.title}`),
+        h('span', { class: `badge ${stCls}` }, c.status === 'submitted' && c.caseRef ? `Submitted — case #${c.caseRef}, ${c.submittedOn}` : c.status === 'objected' ? `Objected${c.caseRef ? ` — case #${c.caseRef}` : ''}${c.submittedOn ? `, ${c.submittedOn}` : ''}` : st),
+        c.outcome ? h('span', { class: `badge ${OUTCOME[c.outcome]?.[1] || ''}` }, c.outcome === 'credited' && c.creditAmount != null ? `Credited ${money(c.creditAmount)}` : OUTCOME[c.outcome]?.[0] || c.outcome) : null),
+      h('p', { class: 'muted', style: 'margin:4px 0' },
+        `Notice ${c.noticeDate} · `, h('span', { style: urgent ? 'color:var(--warn);font-weight:600' : '' }, when),
+        ` · ${SOURCE[c.source] || c.source}`, c.link ? [' · ', h('a', { href: c.link, target: '_blank', rel: 'noopener noreferrer' }, 'link')] : null,
+        ` · logged by ${c.createdBy} ${new Date(c.createdAt).toLocaleDateString()}`, c.actedBy ? ` · ${c.status} by ${c.actedBy} ${new Date(c.actedAt).toLocaleDateString()}` : ''),
+      c.summary ? h('p', { style: 'white-space:pre-wrap;margin:6px 0' }, c.summary) : null,
+      c.impact ? h('div', { style: 'margin:6px 0' }, h('strong', null, 'Our impact: '), h('span', { style: 'white-space:pre-wrap' }, c.impact)) : null,
+      c.actionNote ? h('p', { class: 'muted', style: 'margin:4px 0' }, `Note: ${c.actionNote}`) : null,
+      c.files.length ? h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap;margin:6px 0' }, c.files.map((f) => {
+        const url = `/api/changes/${c.id}/files/${f.id}`;
+        return h('div', { style: 'text-align:center;font-size:12px' },
+          h('a', { href: url, target: '_blank', rel: 'noopener' }, f.mime.startsWith('image/') ? h('img', { src: url, alt: f.name, style: 'max-width:220px;max-height:140px;border:1px solid var(--border);border-radius:6px;display:block' }) : f.name),
+          h('button', { class: 'small secondary', type: 'button', style: 'margin-top:2px', onclick: () => confirm(`Remove ${f.name}?`) && act(() => api('DELETE', url)) }, 'Remove'));
+      })) : null,
+      h('div', { class: 'row', style: 'gap:6px;margin-top:6px;flex-wrap:wrap' },
+        c.status !== 'acknowledged' ? h('button', { class: 'small', type: 'button', onclick: () => actionForm(slot, c, 'acknowledged') }, 'Acknowledge') : null,
+        h('button', { class: 'small', type: 'button', onclick: () => actionForm(slot, c, 'objected') }, c.status === 'objected' ? 'Edit objection' : 'Object'),
+        h('button', { class: `small ${c.status === 'open' ? 'primary' : ''}`, type: 'button', onclick: () => actionForm(slot, c, 'submitted') }, c.status === 'submitted' ? 'Edit submission' : 'Submit to Kaseya'),
+        c.status !== 'open' ? h('button', { class: 'small secondary', type: 'button', onclick: () => confirm('Back to open? The case number and outcome are cleared (the activity log keeps them).') && act(() => api('POST', `/api/changes/${c.id}/action`, { status: 'open' })) }, 'Reopen') : null,
+        h('button', { class: 'small secondary', type: 'button', onclick: () => detailsForm(slot, c, (v) => api('PUT', `/api/changes/${c.id}`, v)) }, 'Edit details / add screenshot'),
+        h('button', { class: 'small secondary', type: 'button', onclick: () => confirm(`Remove "${c.title}"? Logged by mistake only — the activity log keeps a record.`) && act(() => api('DELETE', `/api/changes/${c.id}`)) }, 'Remove')),
+      slot);
+  };
+
+  async function draw() {
+    const r = await api('GET', '/api/changes');
+    const s = r.settings;
+    const names = [...new Set([...PRODUCTS, ...Object.values(s.productNames || {}), ...r.changes.map((c) => c.product)])];
+    const logSlot = h('div');
+    const open = r.changes.filter((c) => c.status === 'open');
+
+    // ── possible changes: new release notes for the ticked products ──
+    const releasesPanel = h('section', { class: 'panel' },
+      h('div', { class: 'row', style: 'gap:8px;align-items:center;flex-wrap:wrap' },
+        h('h2', { style: 'margin:0' }, 'Possible changes', r.releases.length ? [' ', h('span', { class: 'badge warn' }, `${r.releases.length} to review`)] : null),
+        s.products.length ? h('button', { class: 'small secondary', type: 'button', onclick: () => act(() => api('POST', '/api/changes/poll', {})) }, 'Read the calendar now') : null,
+        r.releases.length > 1 ? h('button', { class: 'small secondary', type: 'button', onclick: () => confirm(`Dismiss all ${r.releases.length}?`) && act(() => api('POST', '/api/changes/releases/dismiss-all', {})) }, 'Dismiss all') : null),
+      h('p', { class: 'muted' }, s.products.length
+        ? `New entries on Kaseya's release calendar for the products you watch (read every 6 hours). Most are fixes; log the ones that change price, terms, limits, retention or features. Notices shown only in an app or sent by email never appear here — log those by hand.`
+        : 'Tick products under "Release notes to watch" to get new release notes here.'),
+      r.releases.length ? h('div', { class: 'table-wrap' }, h('table', null,
+        h('thead', null, h('tr', null, h('th', null, 'Date'), h('th', null, 'Product'), h('th', null, 'Release'), h('th', null, ''))),
+        h('tbody', null, r.releases.map((x) => h('tr', null,
+          h('td', null, x.releaseDate || ''), h('td', null, x.productName),
+          h('td', null, x.url ? h('a', { href: x.url, target: '_blank', rel: 'noopener noreferrer' }, x.name) : x.name),
+          h('td', null, h('div', { class: 'row', style: 'gap:4px' },
+            h('button', { class: 'small', type: 'button', onclick: () => act(() => api('POST', `/api/changes/releases/${encodeURIComponent(x.id)}/log`, {})) }, 'Log as change'),
+            h('button', { class: 'small secondary', type: 'button', onclick: () => act(() => api('POST', `/api/changes/releases/${encodeURIComponent(x.id)}/dismiss`, {})) }, 'Dismiss')))))))) : null);
+
+    // ── release notes to watch (the calendar's products; loaded on demand) ──
+    const watchBox = h('div');
+    const loadProducts = async () => {
+      fill(watchBox, h('p', { class: 'muted' }, 'Reading the release calendar…'));
+      try {
+        const p = await api('GET', '/api/changes/products');
+        const ticked = new Set(s.products.length ? s.products : r.defaultProducts);
+        const boxes = p.products.map((x) => { const cb = h('input', { type: 'checkbox', value: x.slug, checked: ticked.has(x.slug), id: `chgp-${x.slug}` }); return { x, cb }; });
+        fill(watchBox,
+          s.products.length ? null : h('p', { class: 'muted' }, 'The usual ones are ticked — Save to start watching.'),
+          h('div', { style: 'columns:3 220px;margin:6px 0' }, boxes.map(({ x, cb }) => h('label', { for: cb.id, style: 'display:flex;gap:6px;align-items:center;font-weight:400;break-inside:avoid' }, cb, `${x.name}`, h('span', { class: 'muted', style: 'font-size:12px' }, `(${x.entries})`)))),
+          h('button', { class: 'small primary', type: 'button', onclick: () => act(() => api('PUT', '/api/changes/settings', { products: boxes.filter((b) => b.cb.checked).map((b) => b.x.slug) })) }, 'Save'));
+      } catch (x) { fill(watchBox, h('p', { class: 'error' }, x.message)); }
+    };
+    const watchPanel = h('section', { class: 'panel' },
+      h('h2', null, 'Release notes to watch'),
+      h('p', { class: 'muted' }, `From Kaseya's unified release calendar (`, h('a', { href: r.calendarUrl, target: '_blank', rel: 'noopener noreferrer' }, 'help.one.kaseya.com'), `). Watching: ${s.products.length ? s.products.map((p) => s.productNames[p] || p).join(', ') : 'nothing yet'}. Entries already listed when you tick a product are the baseline; only later ones are offered.`),
+      watchBox,
+      h('button', { class: 'small', type: 'button', onclick: loadProducts }, 'Choose products'));
+
+    fill(body,
+      h('h1', null, 'Service changes'),
+      h('p', { class: 'muted' }, 'Changes Kaseya makes to the products you pay for — price, terms, limits, retention, features, products retired. Notices usually come as an in-app banner someone dismisses or an email: log each one here (a screenshot is enough), record what you did — acknowledged, objected, or submitted to Kaseya with their case number — and their answer. Open changes are reminded 7 days and 1 day before they take effect, and on the day, through Notifications.'),
+      h('datalist', { id: 'chgproducts' }, names.map((n) => h('option', { value: n }))),
+      h('section', { class: 'panel' },
+        h('div', { class: 'row', style: 'gap:8px;align-items:center' },
+          h('h2', { style: 'margin:0' }, 'Changes', open.length ? [' ', h('span', { class: 'badge warn' }, `${open.length} open`)] : null),
+          h('button', { class: 'small primary', type: 'button', onclick: () => detailsForm(logSlot, null, (v) => api('POST', '/api/changes', v)) }, 'Log a change')),
+        logSlot,
+        r.changes.length ? null : h('p', { class: 'muted', style: 'margin:6px 0 0' }, 'Nothing logged yet.')),
+      r.changes.map(changeCard),
+      releasesPanel,
+      watchPanel);
   }
   await draw();
 }

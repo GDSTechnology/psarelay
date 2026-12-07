@@ -38,6 +38,7 @@ export default defineConfig({
 						{ label: 'Vendor billing', slug: 'guides/vendor-billing' },
 						{ label: 'Throttling', slug: 'guides/throttling' },
 						{ label: 'SLA credits', slug: 'guides/sla-credits' },
+						{ label: 'Service changes', slug: 'guides/service-changes' },
 						{ label: 'Staff activity', slug: 'guides/staff-activity' },
 						{ label: 'Deletes', slug: 'guides/deletes' },
 						{ label: 'Edits', slug: 'guides/edits' },
