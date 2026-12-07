@@ -137,6 +137,7 @@ import { TOOL_DEFINITIONS, TOOL_CATEGORIES } from './tool.definitions.js';
 import { toolBlockReason, toolListed, toolLockedReason } from '../admin/tool-gate.js';
 import { runToolCall, noteToolAudit, noteRawRequest } from '../services/call-log.js';
 import { buildTicketCard } from './card.builder.js';
+import { AttachmentError, ingestAttachments, summarize, type FileResult, type ParentOps } from '../services/attachment-ingest.js';
 import { matchWorkType, matchWorkTypeForClient, parseWorkTypeAliases, parseWorkTypeRegions, regionOf } from '../utils/work-type-match.js';
 
 // Default concurrency for company/resource name enrichment. Autotask allows
@@ -1436,6 +1437,37 @@ export class AutotaskToolHandler {
         if (nm) return opts.bare || kind === 'contact' || kind === 'company' || kind === 'resource' ? nm : `${k.noun} "${nm}"`;
       } catch { /* fall back to the id */ }
       return `${k.noun} ${String(id)}`;
+    };
+    // Upload tools (ticket / project / task): one shared path for Base64 and ChatGPT file params. Never logs bytes,
+    // Base64 or download URLs; a call where every file failed throws, so the client sees an error.
+    const uploadAttachments = async (a: any, parent: Omit<ParentOps, 'id'> & { id: number }, label: () => Promise<string>) => {
+      if (!Number.isFinite(parent.id)) throw new Error(`Give the ${parent.type} id to attach to.`);
+      if (typeof a.data === 'string' && a.data.length > 0 && !a.title && !a.fullPath) throw new Error('`title` (the file name) is required with `data`.');
+      const sourceKind = a.data ? 'base64' : a.files ? `files x${Array.isArray(a.files) ? a.files.length : 1}` : a.file ? 'file' : 'none';
+      this.logger.info(`attachment upload: ${parent.type}=${parent.id} source=${sourceKind}`);
+      let results: FileResult[];
+      try {
+        results = await ingestAttachments(a, parent, { publish: a.publish ?? 1, allowDuplicate: a.allowDuplicate === true });
+      } catch (e) {
+        if (e instanceof AttachmentError) throw new Error(`${e.message} (${e.code})`, { cause: e });
+        throw e;
+      }
+      for (const r of results) this.logger.info(`attachment upload: ${parent.type}=${parent.id} #${r.index} ${r.status} bytes=${r.bytes ?? '-'} sha256=${r.sha256?.slice(0, 12) ?? '-'}${r.orientation ? ` orientation=${r.orientation.tag}` : ''}${r.error ? ` error=${r.error.code}` : ''}`);
+      const message = summarize(results, await label());
+      if (results.every((r) => r.status === 'failed')) throw new Error(message);
+      const created = results.filter((r) => r.status === 'created');
+      // The single-file shape callers already read ({ id, entityType, parentType, parentId }) stays, plus one row per file.
+      const entity = { ticket: ['TicketAttachments', 'Tickets'], project: ['ProjectAttachments', 'Projects'], task: ['TaskAttachments', 'Tasks'] }[parent.type];
+      const only = results.length === 1 ? results[0]! : null;
+      return {
+        result: {
+          ...(only?.attachmentId != null ? { id: only.attachmentId } : {}),
+          entityType: entity[0], parentType: entity[1], parentId: parent.id,
+          attachmentIds: results.map((r) => r.attachmentId).filter((x) => x != null), files: results,
+          created: created.length, alreadyAttached: results.filter((r) => r.status === 'exists' || r.status === 'duplicate_in_request').length, deferred: results.filter((r) => r.status === 'deferred').length, failed: results.filter((r) => r.status === 'failed').length,
+        },
+        message,
+      };
     };
     const checkWorkType = async (billingCodeID: unknown): Promise<{ result: unknown; message: string } | null> => {
       if (billingCodeID == null) return null;
@@ -3751,21 +3783,13 @@ export class AutotaskToolHandler {
         const r = await s.searchTicketAttachments(a.ticketId, { pageSize: a.pageSize }); return { result: r, message: `Found ${r.length} ticket attachments` };
       }],
       ['autotask_create_ticket_attachment', async (a) => {
-        // Never log `data` (base64 file bytes) — can be large / contain PII.
-        const decodedBytes = typeof a.data === 'string'
-          ? Buffer.from(a.data, 'base64').length
-          : 0;
-        this.logger.info(
-          `autotask_create_ticket_attachment invoked: ticketId=${a.ticketId} title="${a.title}" bytes=${decodedBytes}`
-        );
-        const id = await s.createTicketAttachment(a.ticketId, {
-          title: a.title,
-          fullPath: a.fullPath || a.title,
-          data: a.data,
-          contentType: a.contentType,
-          publish: a.publish ?? 1
-        });
-        return { result: id, message: `Attached "${a.title ?? a.fullPath ?? 'the file'}" to ${(await ticketRef(a.ticketId ?? a.ticketID ?? a.parentId)).label}.` };
+        const id = Number(a.ticketId ?? a.ticketID ?? a.parentId);
+        return uploadAttachments(a, {
+          type: 'ticket', id,
+          list: () => s.searchTicketAttachments(id, { pageSize: 500 }),
+          create: (f) => s.createTicketAttachment(id, f),
+          get: (aid) => s.getTicketAttachment(id, aid, { includeData: false }),
+        }, async () => (await ticketRef(id)).label);
       }],
       ['autotask_get_project_attachment', async (a) => {
         const r = await s.getProjectAttachment(a.projectId, a.attachmentId, {
@@ -3779,19 +3803,13 @@ export class AutotaskToolHandler {
         return { result: r, message };
       }],
       ['autotask_create_project_attachment', async (a) => {
-        // Never log `data` (base64 file bytes) — can be large / contain PII.
-        const decodedBytes = typeof a.data === 'string' ? Buffer.from(a.data, 'base64').length : 0;
-        this.logger.info(
-          `autotask_create_project_attachment invoked: projectId=${a.projectId} title="${a.title}" bytes=${decodedBytes}`
-        );
-        const id = await s.createProjectAttachment(a.projectId, {
-          title: a.title,
-          fullPath: a.fullPath || a.title,
-          data: a.data,
-          contentType: a.contentType,
-          publish: a.publish ?? 1
-        });
-        return { result: id, message: `Attached "${a.title ?? a.fullPath ?? 'the file'}" to ${await nameOf('project', a.projectId ?? a.projectID ?? a.parentId)}.` };
+        const id = Number(a.projectId ?? a.projectID ?? a.parentId);
+        return uploadAttachments(a, {
+          type: 'project', id,
+          list: () => s.searchProjectAttachments(id, { pageSize: 500 }),
+          create: (f) => s.createProjectAttachment(id, f),
+          get: (aid) => s.getProjectAttachment(id, aid, { includeData: false }),
+        }, () => nameOf('project', id));
       }],
       ['autotask_get_task_attachment', async (a) => {
         const r = await s.getTaskAttachment(a.taskId, a.attachmentId, {
@@ -3805,19 +3823,13 @@ export class AutotaskToolHandler {
         return { result: r, message };
       }],
       ['autotask_create_task_attachment', async (a) => {
-        // Never log `data` (base64 file bytes) — can be large / contain PII.
-        const decodedBytes = typeof a.data === 'string' ? Buffer.from(a.data, 'base64').length : 0;
-        this.logger.info(
-          `autotask_create_task_attachment invoked: taskId=${a.taskId} title="${a.title}" bytes=${decodedBytes}`
-        );
-        const id = await s.createTaskAttachment(a.taskId, {
-          title: a.title,
-          fullPath: a.fullPath || a.title,
-          data: a.data,
-          contentType: a.contentType,
-          publish: a.publish ?? 1
-        });
-        return { result: id, message: `Attached "${a.title ?? a.fullPath ?? 'the file'}" to ${(await taskRef(a.taskId ?? a.taskID ?? a.parentId)).label}.` };
+        const id = Number(a.taskId ?? a.taskID ?? a.parentId);
+        return uploadAttachments(a, {
+          type: 'task', id,
+          list: () => s.searchTaskAttachments(id, { pageSize: 500 }),
+          create: (f) => s.createTaskAttachment(id, f),
+          get: (aid) => s.getTaskAttachment(id, aid, { includeData: false }),
+        }, async () => (await taskRef(id)).label);
       }],
 
       // Expense Reports

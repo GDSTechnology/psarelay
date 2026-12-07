@@ -36,7 +36,8 @@ describe('MCP Apps ticket card', () => {
 
     it('no other tools carry UI metadata', () => {
       const others = TOOL_DEFINITIONS.filter(
-        (t) => t._meta && !RENDERABLE_TOOLS.includes(t.name),
+        // Other _meta (e.g. ChatGPT's openai/fileParams on the upload tools) is fine; only the card keys are checked.
+        (t) => t._meta && ('ui/resourceUri' in t._meta || 'ui' in t._meta || 'openai/outputTemplate' in t._meta) && !RENDERABLE_TOOLS.includes(t.name),
       );
       expect(others).toEqual([]);
     });

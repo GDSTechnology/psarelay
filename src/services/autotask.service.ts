@@ -9,6 +9,7 @@
 import { resolveAutotaskApiUrl, resolveAutotaskWebUrl } from '../utils/config';
 import { AutotaskHttpClient, QueryFilter } from './autotask-http';
 import { usageSnapshot, ApiUsageSnapshot } from './http-cache';
+import { maxAttachmentBytes } from './attachment-ingest.js';
 import { classifyActor, parseRegistry, parseReference, type ActorRecord, type ClassifyContext } from '../utils/actor-classify.js';
 import { settingValue, tenantCompanyDefaults } from '../admin/settings.js';
 import { lastAutotaskAnswerAt, noteTenantUsage } from './call-log.js';
@@ -7251,9 +7252,9 @@ export class AutotaskService {
   // MCP client tool-result limits (~1 MB). Callable overrides via options.
   private static readonly DEFAULT_MAX_INLINE_ATTACHMENT_BASE64 = 750_000;
 
-  // Autotask hard limit on attachment upload size (decoded bytes). Applies to
-  // ticket, project, and task attachments alike.
-  private static readonly MAX_ATTACHMENT_UPLOAD_BYTES = 3 * 1024 * 1024; // 3 MB
+  // Attachment upload size (decoded bytes), ticket / project / task alike: Autotask's API takes "6 to 7 MB" per file
+  // (the UI's 10 MB doesn't apply). Shared with the upload tools: maxAttachmentBytes() (default 6,000,000,
+  // MCP_ATTACHMENT_MAX_BYTES to move it).
 
   /**
    * Validate a base64 attachment payload shared by all attachment-create paths:
@@ -7283,9 +7284,10 @@ export class AutotaskService {
     if (decodedLength === 0) {
       throw new Error(`${method}: decoded attachment is empty`);
     }
-    if (decodedLength > AutotaskService.MAX_ATTACHMENT_UPLOAD_BYTES) {
+    const limit = maxAttachmentBytes();
+    if (decodedLength > limit) {
       throw new Error(
-        `${method}: attachment is ${decodedLength} bytes which exceeds the Autotask 3MB (${AutotaskService.MAX_ATTACHMENT_UPLOAD_BYTES} byte) limit`
+        `${method}: attachment is ${decodedLength} bytes which exceeds the ${limit}-byte limit for one attachment through the Autotask API`
       );
     }
     return decodedLength;
