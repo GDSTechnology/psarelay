@@ -92,6 +92,24 @@ export interface ClaimPeriod {
   detail: string;
   link: string | null;
   note: string | null;
+  /** In a claim already submitted (that claim's id and case number): not offered for a new claim. */
+  claimedBy?: { claimId: number; ref: string | null } | null;
+}
+
+/** A claim already submitted for the platform and month, as far as the periods are concerned (sla_claim, status 'sent'). */
+export interface Submission {
+  id: number;
+  part: number;
+  ref: string | null;
+  submittedOn: string | null;
+  sentAt: string | null;
+  sentBy: string | null;
+  sentFrom: string | null;
+  note: string | null;
+  outcome: 'credited' | 'denied' | null;
+  creditAmount: number | null;
+  /** The periods it covered. Empty on a claim marked sent before migration 0030: it then covers the counted periods that started before sentAt. */
+  periodKeys: string[];
 }
 
 export interface ClaimDraft {
@@ -99,12 +117,40 @@ export interface ClaimDraft {
   month: string; // YYYY-MM-01
   monthLabel: string; // "November 2026"
   incidents: ClaimPeriod[];
+  /** Counted periods not yet in a submitted claim — what a new claim would cover. */
   countedIncidents: number;
+  /** Their keys (stored with the claim, so a submitted claim's periods are never offered again). */
+  periodKeys: string[];
+  /** Counted downtime not yet in a submitted claim (overlaps merged). */
   downtimeSeconds: number;
+  /** All counted downtime in the month, submitted or not. */
+  monthDowntimeSeconds: number;
+  /** The month's availability from all counted downtime. */
   uptimePct: number;
+  /** The unclaimed downtime reaches the threshold: a (further) claim can be made. */
   qualifies: boolean;
+  /** Claims already submitted for this platform and month. */
+  submissions: Submission[];
   subject: string;
   bodyText: string;
+}
+
+/** The submitted claim a period belongs to, if any. */
+export function claimedBy(key: string, startMs: number, counted: boolean, submissions: Submission[]): Submission | null {
+  return submissions.find((s) => s.periodKeys.includes(key))
+    ?? submissions.find((s) => !s.periodKeys.length && counted && s.sentAt != null && startMs < Date.parse(s.sentAt))
+    ?? null;
+}
+
+/** Total length of a set of spans, overlaps merged. */
+function spanLength(spans: Array<[number, number]>): number {
+  const s = [...spans].sort((a, b) => a[0] - b[0]);
+  let total = 0, curS = -1, curE = -1;
+  for (const [a, b] of s) {
+    if (a > curE) { if (curE > curS) total += curE - curS; curS = a; curE = b; } else curE = Math.max(curE, b);
+  }
+  if (curE > curS) total += curE - curS;
+  return total;
 }
 
 const EMAIL = /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/;
@@ -223,51 +269,64 @@ export function periodsFromIncidents(rows: IncidentRow[], platform: string, s: S
   return out;
 }
 
-/** Build one platform's claim for the month. `now` caps a still-open period. */
-export function buildClaim(platform: string, periods: Array<Omit<ClaimPeriod, 'seconds'> & { startMs: number; endMs: number }>, month: string | Date, s: SlaSettings, now = Date.now()): ClaimDraft {
+/**
+ * Build one platform's claim for the month. `now` caps a still-open period. Periods already in a submitted claim
+ * (`submissions`) are listed with `claimedBy` but left out of the new claim: its downtime is the counted time not
+ * already claimed, and it qualifies on that alone.
+ */
+export function buildClaim(platform: string, periods: Array<Omit<ClaimPeriod, 'seconds'> & { startMs: number; endMs: number }>, month: string | Date, s: SlaSettings, now = Date.now(), submissions: Submission[] = []): ClaimDraft {
   const from = monthStart(month);
   const to = nextMonth(from);
   const lo = from.getTime(), hi = Math.min(to.getTime(), Math.max(lo, now));
   const incidents: ClaimPeriod[] = [];
-  const spans: Array<[number, number]> = [];
+  const all: Array<[number, number]> = [];
+  const claimed: Array<[number, number]> = [];
   for (const p of [...periods].sort((a, b) => a.startMs - b.startMs)) {
     const start = Math.max(lo, p.startMs);
     const end = Math.min(hi, p.endMs);
     if (!(end > start)) continue;
     const { startMs: _s, endMs: _e, ...rest } = p;
-    incidents.push({ ...rest, start: new Date(start).toISOString(), end: new Date(end).toISOString(), seconds: Math.round((end - start) / 1000) });
-    if (p.counted) spans.push([start, end]);
+    const sub = claimedBy(p.key, p.startMs, p.counted, submissions);
+    incidents.push({ ...rest, start: new Date(start).toISOString(), end: new Date(end).toISOString(), seconds: Math.round((end - start) / 1000), claimedBy: sub ? { claimId: sub.id, ref: sub.ref } : null });
+    if (sub) { claimed.push([start, end]); all.push([start, end]); } else if (p.counted) all.push([start, end]);
   }
-  // Merge overlaps so two periods at once (e.g. Kaseya's incident and our own measurement) aren't counted twice.
-  spans.sort((a, b) => a[0] - b[0]);
-  let downtimeMs = 0, curS = -1, curE = -1;
-  for (const [a, b] of spans) {
-    if (a > curE) { if (curE > curS) downtimeMs += curE - curS; curS = a; curE = b; } else curE = Math.max(curE, b);
-  }
-  if (curE > curS) downtimeMs += curE - curS;
-  const downtimeSeconds = Math.round(downtimeMs / 1000);
+  // Merge overlaps so two periods at once (e.g. Kaseya's incident and our own measurement) aren't counted twice;
+  // time already in a submitted claim is taken out of the new one.
+  const monthDowntimeSeconds = Math.round(spanLength(all) / 1000);
+  const downtimeSeconds = Math.max(0, monthDowntimeSeconds - Math.round(spanLength(claimed) / 1000));
   const monthSeconds = (to.getTime() - lo) / 1000;
-  const uptimePct = Math.round((1 - downtimeSeconds / monthSeconds) * 1e6) / 1e4;
-  const counted = incidents.filter((i) => i.counted);
-  const notCounted = incidents.filter((i) => !i.counted);
+  const uptimePct = Math.round((1 - monthDowntimeSeconds / monthSeconds) * 1e6) / 1e4;
+  const open = incidents.filter((i) => !i.claimedBy);
+  const counted = open.filter((i) => i.counted);
+  const notCounted = open.filter((i) => !i.counted);
+  const earlier = submissions.filter((x) => incidents.some((i) => i.claimedBy?.claimId === x.id) || x.periodKeys.length);
   const label = monthLabel(from);
-  const subject = `SLA credit request — ${platform} downtime, ${label}`;
+  const subject = `SLA credit request — ${platform} downtime, ${label}${earlier.length ? ' (further periods)' : ''}`;
+  const refs = earlier.map((x) => x.ref ? `case ${x.ref}` : `submitted ${x.submittedOn ?? x.sentAt?.slice(0, 10) ?? ''}`.trim());
 
   const line = (i: ClaimPeriod) => [
     `  ${utc(Date.parse(i.start))} – ${utc(Date.parse(i.end)).slice(11)}  ${duration(i.seconds).padEnd(12)} ${i.source !== 'status_page' ? '[our measurement] ' : ''}${i.title}`,
     `      ${i.detail}${i.link ? `  ${i.link}` : ''}${i.note ? `  (${i.note})` : ''}`,
   ].join('\n');
-  const hasStatus = incidents.some((i) => i.source === 'status_page');
-  const hasMeasured = incidents.some((i) => i.source === 'measured');
-  const hasChecks = incidents.some((i) => i.source === 'api_check');
+  const hasStatus = open.some((i) => i.source === 'status_page');
+  const hasMeasured = open.some((i) => i.source === 'measured');
+  const hasChecks = open.some((i) => i.source === 'api_check');
   const body = [
     'Hello Kaseya Support,',
     '',
     `We are requesting a service credit under our ${platform} service level agreement for ${label}.`,
     ...(s.reference.trim() ? ['', ...s.reference.trim().split(/\r?\n/)] : []),
     '',
-    `${platform} was unavailable or impaired for ${duration(downtimeSeconds)} in ${label}, over ${counted.length} period${counted.length === 1 ? '' : 's'}. ` +
-      `That is an availability of ${uptimePct.toFixed(3)}% for the month${s.committedUptimePct != null ? `, against the ${s.committedUptimePct}% in our agreement` : ''}.`,
+    ...(earlier.length
+      ? [
+        `This adds to our earlier request for ${label} (${refs.join(', ')}): the periods below are not in it. ` +
+          `${platform} was unavailable or impaired for a further ${duration(downtimeSeconds)}, over ${counted.length} period${counted.length === 1 ? '' : 's'}. ` +
+          `With the periods in the earlier request, availability for the month was ${uptimePct.toFixed(3)}%${s.committedUptimePct != null ? `, against the ${s.committedUptimePct}% in our agreement` : ''}.`,
+      ]
+      : [
+        `${platform} was unavailable or impaired for ${duration(downtimeSeconds)} in ${label}, over ${counted.length} period${counted.length === 1 ? '' : 's'}. ` +
+          `That is an availability of ${uptimePct.toFixed(3)}% for the month${s.committedUptimePct != null ? `, against the ${s.committedUptimePct}% in our agreement` : ''}.`,
+      ]),
     '',
     'Periods (UTC):',
     ...(counted.length ? counted.map(line) : ['  none']),
@@ -282,9 +341,9 @@ export function buildClaim(platform: string, periods: Array<Omit<ClaimPeriod, 's
   ].join('\n');
 
   return {
-    platform, month: from.toISOString().slice(0, 10), monthLabel: label, incidents, countedIncidents: counted.length,
-    downtimeSeconds, uptimePct, qualifies: downtimeSeconds >= s.thresholdMinutes * 60 && downtimeSeconds > 0,
-    subject, bodyText: body,
+    platform, month: from.toISOString().slice(0, 10), monthLabel: label, incidents, countedIncidents: counted.length, periodKeys: counted.map((i) => i.key),
+    downtimeSeconds, monthDowntimeSeconds, uptimePct, qualifies: downtimeSeconds >= s.thresholdMinutes * 60 && downtimeSeconds > 0,
+    submissions, subject, bodyText: body,
   };
 }
 

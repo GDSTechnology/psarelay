@@ -1,7 +1,9 @@
 // SLA credits: the downtime logs (Kaseya's status page incidents, PSArelay's own API checks and Autotask measurement),
 // the monthly claim drafts per platform, the settings and the optional Microsoft 365 mailbox — all in Postgres
-// (migration 0027 + admin_setting 'sla.config'). A claim is submitted either by copying it into Kaseya's portal (then
-// "Mark as sent", with the portal's case number) or, when the admin chose email, sent from the Microsoft 365 mailbox.
+// (migrations 0027 / 0030 + admin_setting 'sla.config'). A claim is submitted either by copying it into Kaseya's portal
+// (then "Mark as submitted", with the portal's case number) or, when the admin chose email, sent from the Microsoft 365
+// mailbox. A submitted claim keeps the periods it covered: they are not offered again, and a later period for the same
+// platform and month becomes a further claim (the next part).
 
 import type { Queryable } from '../admin/store.js';
 import { decryptSecret, encryptSecret, secretKeyStatus } from '../security/secrets.js';
@@ -9,7 +11,7 @@ import { outageStatus } from '../services/upstream-guard.js';
 import { notify } from '../services/notifier.js';
 import {
   AUTOTASK_PLATFORM, buildClaim, matchIncident, periodsFromApiChecks, type ApiCheckOutageRow, DEFAULT_MONITOR, DEFAULT_SLA_SETTINGS, monthStart, nextMonth, periodsFromIncidents, periodsFromOutages, previousMonth,
-  validEmail, watchedPlatforms, type ClaimDraft, type ClaimPeriod, type IncidentRow, type OutageRow, type SlaSettings,
+  validEmail, watchedPlatforms, type ClaimDraft, type ClaimPeriod, type IncidentRow, type OutageRow, type SlaSettings, type Submission,
 } from './claim.js';
 import { DEFAULT_API_CHECKS, runDueChecks, type CheckState, type ProbeResult } from './api-checks.js';
 import { saveUsageSample, usageAlert, usageDuring, usageEvidence } from './api-usage.js';
@@ -22,9 +24,41 @@ export interface StoredMail { tenantId: string; clientId: string; secretEnc: str
 export interface MailView { tenantId: string; clientId: string; sender: string; hasSecret: boolean }
 
 export interface ClaimRow {
-  id: number; month: string; platform: string; status: 'draft' | 'sending' | 'sent' | 'dismissed'; downtimeSeconds: number; incidents: number; uptimePct: number;
+  id: number; month: string; platform: string; part: number; status: 'draft' | 'sending' | 'sent' | 'dismissed'; downtimeSeconds: number; incidents: number; uptimePct: number;
   to: string[]; cc: string[]; subject: string; bodyText: string; createdAt: string; updatedAt: string;
   sentAt: string | null; sentBy: string | null; sentFrom: string | null; sentRef: string | null; dismissedBy: string | null;
+  /** Migration 0030: the periods it covers, and the submission's details. */
+  periodKeys: string[]; submittedOn: string | null; note: string | null; outcome: 'credited' | 'denied' | null; creditAmount: number | null;
+  outcomeAt: string | null; outcomeBy: string | null; updatedBy: string | null;
+}
+
+/** What an admin enters when marking a claim submitted (or editing it later). */
+export interface SubmissionInput { ref?: unknown; submittedOn?: unknown; note?: unknown; outcome?: unknown; creditAmount?: unknown }
+
+const OUTCOMES = ['credited', 'denied'] as const;
+
+/** Check and tidy a submission's fields. `requireRef`: the vendor's case number must be given. */
+export function submissionFromInput(b: SubmissionInput, opts: { requireRef: boolean; today?: string }): { ref: string | null; submittedOn: string; note: string | null; outcome: 'credited' | 'denied' | null; creditAmount: number | null } {
+  const ref = b.ref == null ? '' : String(b.ref).trim().slice(0, 120);
+  if (opts.requireRef && !ref) throw new SlaInputError('Enter the case number the vendor gave the claim.');
+  const today = opts.today ?? new Date().toISOString().slice(0, 10);
+  const day = b.submittedOn == null || b.submittedOn === '' ? today : String(b.submittedOn).trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  const d = m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : null;
+  if (!d || d.toISOString().slice(0, 10) !== day) throw new SlaInputError('Submitted date must be YYYY-MM-DD.');
+  // A day of slack: the console sends the admin's local date, which east of UTC can be a day ahead.
+  const tomorrow = new Date(Date.parse(`${today}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+  if (day > tomorrow) throw new SlaInputError('The submitted date can\'t be in the future.');
+  const note = b.note == null ? '' : String(b.note).trim().slice(0, 2000);
+  const outcome = b.outcome == null || b.outcome === '' || b.outcome === 'submitted' ? null : (OUTCOMES as readonly unknown[]).includes(b.outcome) ? b.outcome as 'credited' | 'denied' : (() => { throw new SlaInputError('Outcome: submitted, credited or denied.'); })();
+  let creditAmount: number | null = null;
+  if (b.creditAmount != null && b.creditAmount !== '') {
+    creditAmount = Number(String(b.creditAmount).replace(/[$,\s]/g, ''));
+    if (!Number.isFinite(creditAmount) || creditAmount < 0 || creditAmount >= 1e10) throw new SlaInputError('Credit amount must be a number, e.g. 125.50.');
+    creditAmount = Math.round(creditAmount * 100) / 100;
+  }
+  if (outcome !== 'credited' && creditAmount != null) throw new SlaInputError('A credit amount goes with the outcome "credited".');
+  return { ref: ref || null, submittedOn: day, note: note || null, outcome, creditAmount };
 }
 
 type Row = Record<string, any>;
@@ -44,10 +78,22 @@ const toCheckOutage = (r: Row): ApiCheckOutageRow => ({
   networkErrors: Number(r.network_errors), lastError: r.last_error ?? null,
 });
 const toClaim = (r: Row): ClaimRow => ({
-  id: Number(r.id), month: iso(r.month)!.slice(0, 10), platform: r.platform, status: r.status, downtimeSeconds: Number(r.downtime_seconds), incidents: Number(r.incidents),
+  id: Number(r.id), month: iso(r.month)!.slice(0, 10), platform: r.platform, part: Number(r.part ?? 1), status: r.status, downtimeSeconds: Number(r.downtime_seconds), incidents: Number(r.incidents),
   uptimePct: Number(r.uptime_pct), to: r.to_addresses ?? [], cc: r.cc_addresses ?? [], subject: r.subject, bodyText: r.body_text,
   createdAt: iso(r.created_at)!, updatedAt: iso(r.updated_at)!, sentAt: iso(r.sent_at), sentBy: r.sent_by ?? null, sentFrom: r.sent_from ?? null,
   sentRef: r.sent_ref ?? null, dismissedBy: r.dismissed_by ?? null,
+  periodKeys: r.period_keys ?? [], submittedOn: r.submitted_on ? dateOnly(r.submitted_on) : null, note: r.note ?? null,
+  outcome: r.outcome ?? null, creditAmount: r.credit_amount == null ? null : Number(r.credit_amount), outcomeAt: iso(r.outcome_at), outcomeBy: r.outcome_by ?? null,
+  updatedBy: r.updated_by ?? null,
+});
+/** A Postgres `date` (a Date at local midnight from node-postgres, or a string) as YYYY-MM-DD. */
+function dateOnly(v: unknown): string {
+  if (v instanceof Date) return `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, '0')}-${String(v.getDate()).padStart(2, '0')}`;
+  return String(v).slice(0, 10);
+}
+const toSubmission = (c: ClaimRow): Submission => ({
+  id: c.id, part: c.part, ref: c.sentRef, submittedOn: c.submittedOn, sentAt: c.sentAt, sentBy: c.sentBy, sentFrom: c.sentFrom, note: c.note,
+  outcome: c.outcome, creditAmount: c.creditAmount, periodKeys: c.periodKeys,
 });
 
 export class SlaInputError extends Error {}
@@ -159,11 +205,26 @@ export class SlaStore {
       settings.monitor.platforms.length + settings.monitor.components.length > 0 ? this.incidents(from.toISOString(), to.toISOString()) : Promise.resolve([]),
       settings.apiChecks.autotask || settings.apiChecks.http.length ? this.checkOutages(from.toISOString(), to.toISOString()) : Promise.resolve([]),
     ]);
+    const submitted = await this.submissions(from);
     return Promise.all(platforms.map(async (p) => buildClaim(p, await this.withUsage(p, [
       ...(p === AUTOTASK_PLATFORM && settings.monitor.measuredAutotask ? periodsFromOutages(outages, settings, now) : []),
       ...periodsFromIncidents(incidents, p, settings, now),
       ...periodsFromApiChecks(checkRows, p, settings, now),
-    ]), from, settings, now)));
+    ]), from, settings, now, submitted.get(p) ?? [])));
+  }
+
+  /** The month's submitted claims (status 'sent'), per platform, in part order. */
+  async submissions(month: Date): Promise<Map<string, Submission[]>> {
+    const r = await this.db.query(`SELECT * FROM sla_claim WHERE tenant = $1 AND month = $2 AND status = 'sent' ORDER BY platform, id`, [this.tenant, month.toISOString().slice(0, 10)]);
+    const out = new Map<string, Submission[]>();
+    for (const c of r.rows.map(toClaim)) out.set(c.platform, [...(out.get(c.platform) ?? []), toSubmission(c)]);
+    return out;
+  }
+
+  /** Every claim (any status) for one platform and month, in part order. */
+  private async claimsOf(month: string, platform: string): Promise<ClaimRow[]> {
+    const r = await this.db.query(`SELECT * FROM sla_claim WHERE tenant = $1 AND month = $2 AND platform = $3 ORDER BY part`, [this.tenant, month, platform]);
+    return r.rows.map(toClaim);
   }
 
   /** Autotask periods PSArelay measured carry the database's API usage at the time (from the usage log): not throttling. */
@@ -177,21 +238,34 @@ export class SlaStore {
   }
 
   /**
-   * Save (or refresh) a platform's draft for the month. A sent claim is never touched; a dismissed one only when
-   * `force`. Returns null when nothing qualifies and `force` is off, or the claim is kept as it is.
+   * Save (or refresh) a platform's draft for the month. The draft covers the counted periods not yet in a submitted
+   * claim: with a claim already submitted for the month it is a further claim (the next `part`). A sent claim is never
+   * touched; a dismissed one only when `force`. Returns null when nothing qualifies and `force` is off, or the claim
+   * is kept as it is.
    */
   async saveDraft(d: ClaimDraft, opts: { force?: boolean } = {}): Promise<ClaimRow | null> {
     if (!d.qualifies && !opts.force) return null;
     const settings = await this.load();
+    const rows = await this.claimsOf(d.month, d.platform);
+    if (rows.some((c) => c.status === 'sending')) return null;
+    const target = rows.find((c) => c.status === 'draft') ?? (opts.force ? rows.find((c) => c.status === 'dismissed') : undefined);
+    const values = [d.downtimeSeconds, d.countedIncidents, d.uptimePct, settings.to, settings.cc, d.subject, d.bodyText, d.periodKeys];
+    if (target) {
+      const r = await this.db.query(
+        `UPDATE sla_claim SET status = 'draft', downtime_seconds = $3, incidents = $4, uptime_pct = $5, to_addresses = $6, cc_addresses = $7,
+           subject = $8, body_text = $9, period_keys = $10, updated_at = now(), dismissed_by = NULL
+         WHERE tenant = $1 AND id = $2 AND status IN ('draft', 'dismissed') RETURNING *`,
+        [this.tenant, target.id, ...values],
+      );
+      return r.rows[0] ? toClaim(r.rows[0]) : null;
+    }
+    if (rows.some((c) => c.status === 'dismissed')) return null; // dismissed by an admin: rebuilt only by hand
     const r = await this.db.query(
-      `INSERT INTO sla_claim (tenant, month, platform, status, downtime_seconds, incidents, uptime_pct, to_addresses, cc_addresses, subject, body_text)
-       VALUES ($1, $2, $3, 'draft', $4, $5, $6, $7, $8, $9, $10)
-       ON CONFLICT (tenant, month, platform) DO UPDATE SET status = 'draft', downtime_seconds = EXCLUDED.downtime_seconds, incidents = EXCLUDED.incidents,
-         uptime_pct = EXCLUDED.uptime_pct, to_addresses = EXCLUDED.to_addresses, cc_addresses = EXCLUDED.cc_addresses,
-         subject = EXCLUDED.subject, body_text = EXCLUDED.body_text, updated_at = now(), dismissed_by = NULL
-       WHERE sla_claim.status = 'draft' OR (sla_claim.status = 'dismissed' AND $11)
+      `INSERT INTO sla_claim (tenant, month, platform, part, status, downtime_seconds, incidents, uptime_pct, to_addresses, cc_addresses, subject, body_text, period_keys)
+       VALUES ($1, $2, $3, $4, 'draft', $5, $6, $7, $8, $9, $10, $11, $12)
+       ON CONFLICT (tenant, month, platform, part) DO NOTHING
        RETURNING *`,
-      [this.tenant, d.month, d.platform, d.downtimeSeconds, d.countedIncidents, d.uptimePct, settings.to, settings.cc, d.subject, d.bodyText, !!opts.force],
+      [this.tenant, d.month, d.platform, Math.max(0, ...rows.map((c) => c.part)) + 1, ...values],
     );
     return r.rows[0] ? toClaim(r.rows[0]) : null;
   }
@@ -216,13 +290,82 @@ export class SlaStore {
     if (!r.rowCount) throw new SlaInputError('Only a draft can be dismissed.');
   }
 
-  /** Submitted outside PSArelay (Kaseya's portal, or the admin's own email): record it, with the portal's case number if given. */
-  async markSent(id: number, by: string, ref?: string | null): Promise<ClaimRow> {
+  /**
+   * Submitted outside PSArelay (Kaseya's portal, or the admin's own email): record it — the vendor's case number
+   * (required when `requireRef`), the date it was submitted (default today) and a note. `periodKeys` fills in the
+   * periods it covers when the draft predates migration 0030 and has none.
+   */
+  async markSent(id: number, by: string, input: SubmissionInput = {}, opts: { requireRef?: boolean; periodKeys?: string[] } = {}): Promise<ClaimRow> {
+    const s = submissionFromInput(input, { requireRef: !!opts.requireRef });
     const r = await this.db.query(
-      `UPDATE sla_claim SET status = 'sent', sent_at = now(), sent_by = $3, sent_ref = $4, updated_at = now() WHERE tenant = $1 AND id = $2 AND status = 'draft' RETURNING *`,
-      [this.tenant, id, by, ref ? String(ref).trim().slice(0, 120) || null : null],
+      `UPDATE sla_claim SET status = 'sent', sent_at = now(), sent_by = $3, sent_ref = $4, submitted_on = $5, note = $6, updated_by = $3,
+         period_keys = CASE WHEN cardinality(period_keys) = 0 THEN $7::text[] ELSE period_keys END, updated_at = now()
+       WHERE tenant = $1 AND id = $2 AND status = 'draft' RETURNING *`,
+      [this.tenant, id, by, s.ref, s.submittedOn, s.note, opts.periodKeys ?? []],
     );
-    if (!r.rows[0]) throw new SlaInputError('Only a draft can be marked sent.');
+    if (!r.rows[0]) throw new SlaInputError('Only a draft can be marked submitted.');
+    return toClaim(r.rows[0]);
+  }
+
+  /**
+   * "Mark as submitted" on a platform's month: the open draft if there is one (its text is what was submitted), else
+   * a draft built now from the counted periods not yet claimed — then recorded as submitted with the case number.
+   */
+  async submitFor(month: string | Date, platform: string, input: SubmissionInput, by: string, now = Date.now()): Promise<ClaimRow> {
+    submissionFromInput(input, { requireRef: true }); // check before writing anything
+    const [draft] = await this.draftsFor(month, now, platform);
+    if (!draft) throw new SlaInputError(`${platform || 'That platform'} isn't being watched.`);
+    let target = (await this.claimsOf(draft.month, draft.platform)).find((c) => c.status === 'draft') ?? null;
+    if (!target) {
+      if (!draft.countedIncidents || !draft.downtimeSeconds) {
+        throw new SlaInputError(draft.submissions.length ? `Every counted ${platform} period (and minute) in ${draft.monthLabel} is already in a submitted claim.` : `${platform} has no counted downtime in ${draft.monthLabel}.`);
+      }
+      target = await this.saveDraft(draft, { force: true });
+      if (!target) throw new SlaInputError('This claim is being sent already.');
+    }
+    return this.markSent(target.id, by, input, { requireRef: true, periodKeys: draft.periodKeys });
+  }
+
+  /** Change a submitted claim's case number, date, note or outcome (credited with an amount / denied). */
+  async updateSubmission(id: number, input: SubmissionInput, by: string): Promise<ClaimRow> {
+    const c = await this.claim(id);
+    if (!c) throw new SlaInputError('No such claim.');
+    if (c.status !== 'sent') throw new SlaInputError(`This claim is ${c.status}; only a submitted claim has a case number to change.`);
+    const given = Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined));
+    const s = submissionFromInput({ ref: c.sentRef, submittedOn: c.submittedOn ?? c.sentAt?.slice(0, 10), note: c.note, outcome: c.outcome, creditAmount: c.creditAmount, ...given }, { requireRef: !c.sentFrom });
+    const r = await this.db.query(
+      `UPDATE sla_claim SET sent_ref = $3, submitted_on = $4, note = $5, outcome = $6::text, credit_amount = $7,
+         outcome_at = CASE WHEN outcome IS NOT DISTINCT FROM $6::text THEN outcome_at WHEN $6::text IS NULL THEN NULL ELSE now() END,
+         outcome_by = CASE WHEN outcome IS NOT DISTINCT FROM $6::text THEN outcome_by WHEN $6::text IS NULL THEN NULL ELSE $8 END,
+         updated_by = $8, updated_at = now()
+       WHERE tenant = $1 AND id = $2 AND status = 'sent' RETURNING *`,
+      [this.tenant, id, s.ref, s.submittedOn, s.note, s.outcome, s.creditAmount, by],
+    );
+    if (!r.rows[0]) throw new SlaInputError('This claim changed meanwhile — reload the page.');
+    return toClaim(r.rows[0]);
+  }
+
+  /**
+   * Undo a submission marked by mistake: the claim goes back to a draft and its periods are claimable again. Another
+   * draft for the same platform and month (a further claim built meanwhile) is dismissed, so one draft remains.
+   * A claim emailed from PSArelay's mailbox really went out and can't be undone.
+   */
+  async unsubmit(id: number, by: string): Promise<ClaimRow> {
+    const c = await this.claim(id);
+    if (!c) throw new SlaInputError('No such claim.');
+    if (c.status !== 'sent') throw new SlaInputError(`This claim is ${c.status}, not submitted.`);
+    if (c.sentFrom) throw new SlaInputError(`This claim was emailed from ${c.sentFrom} by PSArelay — it really went out, so it can't be undone.`);
+    const r = await this.db.query(
+      `UPDATE sla_claim SET status = 'draft', sent_at = NULL, sent_by = NULL, sent_ref = NULL, submitted_on = NULL, note = NULL, outcome = NULL,
+         credit_amount = NULL, outcome_at = NULL, outcome_by = NULL, updated_by = $3, updated_at = now()
+       WHERE tenant = $1 AND id = $2 AND status = 'sent' AND sent_from IS NULL RETURNING *`,
+      [this.tenant, id, by],
+    );
+    if (!r.rows[0]) throw new SlaInputError('This claim changed meanwhile — reload the page.');
+    await this.db.query(
+      `UPDATE sla_claim SET status = 'dismissed', dismissed_by = $5, updated_at = now() WHERE tenant = $1 AND month = $2 AND platform = $3 AND id <> $4 AND status = 'draft'`,
+      [this.tenant, c.month, c.platform, id, by],
+    );
     return toClaim(r.rows[0]);
   }
 
@@ -370,7 +513,9 @@ export async function monthlyDraftTick(store: SlaStore, now = Date.now()): Promi
   if (!settings.enabled) return [];
   const month = previousMonth(d);
   const monthIso = month.toISOString().slice(0, 10);
-  const existing = new Set((await store.claims(200)).filter((c) => c.month === monthIso).map((c) => c.platform));
+  // A platform with a draft (or a dismissed one) for the month is left alone; one whose claims are all submitted gets a
+  // further draft when the periods not yet claimed reach the threshold on their own.
+  const existing = new Set((await store.claims(200)).filter((c) => c.month === monthIso && c.status !== 'sent').map((c) => c.platform));
   const made: Array<{ row: ClaimRow; draft: ClaimDraft }> = [];
   for (const draft of await store.draftsFor(month, now)) {
     if (existing.has(draft.platform)) continue;
@@ -417,7 +562,7 @@ export async function monthlyReviewTick(db: Queryable, store: SlaStore, now = Da
   const drafts = await store.draftsFor(month, now);
   if (!drafts.length) return false; // nothing watched
   const claims = await store.claims(200);
-  const claimOf = (p: string) => claims.find((c) => c.month === monthIso && c.platform === p) ?? null;
+  const claimOf = (p: string) => claims.filter((c) => c.month === monthIso && c.platform === p).sort((a, b) => (b.part ?? 1) - (a.part ?? 1))[0] ?? null;
   const waiting = claims.filter((c) => c.status === 'draft' && c.month !== monthIso);
   const label = drafts[0]!.monthLabel;
   const rows = drafts.map((x) => {
@@ -502,7 +647,7 @@ export function startSlaRuntime(o: {
       }
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      if (!/autotask_outage|kaseya_incident|sla_claim/.test(msg)) o.logger.warn(`SLA credits: ${msg}`);
+      if (!/autotask_outage|kaseya_incident|sla_claim|column "(part|period_keys)"/.test(msg)) o.logger.warn(`SLA credits: ${msg}`);
     } finally { busy = false; }
   };
   // API checks: their own 5 s loop (each check runs every minute, every 15 s while failing).
