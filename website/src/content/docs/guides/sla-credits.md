@@ -163,7 +163,7 @@ waiting. Each draft includes:
 
 Edit the subject and text if you want, then **Save changes**. **Dismiss** drops a draft you don't want to submit.
 **Build claim draft** makes or refreshes a draft for this month or last month at any time. A submitted claim is
-kept as it is and never rebuilt.
+kept as it is and never rebuilt. A new draft only covers periods that aren't already in a submitted claim.
 
 ## Submitting a claim
 
@@ -173,8 +173,23 @@ Under **Claim settings → Submit claims by**, choose how claims reach Kaseya.
 
 1. Press **Copy** next to the subject and **Copy text**, then paste them into the portal. Put the portal's address
    in **Kaseya portal page** to get an **Open Kaseya portal** button on each draft.
-2. Press **Mark as submitted** and enter the case or ticket number the portal gave you. It is shown with the claim,
-   so you can follow it up.
+2. Press **Mark as submitted** and enter the case number the portal gave you, the date you submitted it (today
+   unless you change it) and a note if you like. The button is on each draft and under each platform's month; there
+   it works even if you never built a draft.
+
+Once marked, the platform shows **Submitted — case #…, date** instead of *Qualifies for a claim*. Its periods read
+**claimed** and won't go into another claim.
+
+- **Edit** fixes the case number, date or note. When Kaseya answers, record it here too: **Credited** with the
+  amount, or **Denied**.
+- **Undo** reverses a submission you marked by mistake. The claim becomes a draft again and its periods can be
+  claimed. A claim PSArelay emailed for you really went out, so it can't be undone.
+- **Later downtime in the same month.** If a new period comes in for that platform and month after you submitted, or
+  you count one you'd left out, it can be claimed on its own. The platform shows **Further periods qualify for a
+  claim** and **Build further claim draft**. That draft covers only the time not already claimed and names your
+  earlier case number.
+
+Who marked, edited or undid a submission, and when, is in the console's **Activity** log.
 
 **Email from Microsoft 365.** For agreements that take claims by email. **Send by email** sends the draft from a
 mailbox you choose, as plain text, and saves it in that mailbox's Sent Items. Set it up once:
@@ -209,5 +224,5 @@ Then fill in **Claim settings**:
 - **Uptime in your agreement %**: optional.
 - **Account reference**: your company name, account number and so on, put in every claim.
 
-SLA credits need Postgres and migrations `0027` and `0028`, which `update-psarelay` runs for you. The server needs outbound
+SLA credits need Postgres and migrations `0027`, `0028` and `0030`, which `update-psarelay` runs for you. The server needs outbound
 HTTPS to `status.kaseya.com` and to each API it checks. `SLA_STATUS_PAGE_URL` changes the status page's address.

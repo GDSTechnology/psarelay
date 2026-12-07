@@ -495,6 +495,19 @@ set up under *Send by email (Microsoft 365)*: Entra app with the Mail.Send appli
 access policy limiting it to that mailbox; secret encrypted with `MCP_SECRET_KEY`; **Send test** mails the mailbox
 itself; a `sending` state blocks a double send, a failure goes back to draft). A submitted claim is never rebuilt.
 
+**Recording a submission** (migration 0030). **Mark as submitted** — on a platform's month or on its draft — takes
+the vendor's **case number** (required for the portal, optional for email), the **submitted on** date (default
+today) and a **note**; with no draft yet, one is built first from the periods not yet claimed. The claim keeps the
+periods it covered (`sla_claim.period_keys`): the platform then shows *Submitted — case #…, date*, those periods read
+*claimed* and are left out of any new claim. A period that arrives or is counted later for the same platform and
+month is claimable on its own — a further claim (`sla_claim.part` 2, 3, …) covering only time not already claimed,
+also made by the 1st-of-month run when a platform's claims are all submitted. **Edit** changes the case number,
+date, note and the vendor's answer (waiting / **credited** with the amount / **denied**); **Undo** puts a claim
+marked by mistake back to a draft (a claim emailed from PSArelay's mailbox can't be undone). Each action is in the
+activity log (`sla.claim_submitted`, `sla.claim_marked_sent`, `sla.claim_submission_edited`,
+`sla.claim_unsubmitted`). A claim marked sent before migration 0030 has no period list and covers the counted periods
+that started before it was marked.
+
 **Alerts** (Notifications): *Kaseya posted an incident on a platform you watch* (new incident on a ticked component,
 or its impact rose) with *That Kaseya incident is resolved*; *An SLA API check is failing* (2 failed checks in a row)
 with *That API check works again*. Each all-clear is paired with its own incident / check run (`pairKey`) and goes
