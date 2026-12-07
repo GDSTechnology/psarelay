@@ -30,7 +30,8 @@ export type NotifyEventType =
   | 'sla.claim_ready'
   | 'sla.incident' | 'sla.incident_resolved' | 'sla.check_down' | 'sla.check_back' | 'sla.monthly_review'
   | 'api.others_spike' | 'api.others_back'
-  | 'audit.deleted' | 'audit.edited';
+  | 'audit.deleted' | 'audit.edited'
+  | 'service_change.logged' | 'service_change.due' | 'service_change.release_notes';
 
 export const NOTIFY_EVENTS: Array<{ type: Exclude<NotifyEventType, 'test'>; label: string; severity: NotifySeverity }> = [
   { type: 'auth.held', label: 'Autotask login HELD (needs Retry now)', severity: 'critical' },
@@ -69,6 +70,9 @@ export const NOTIFY_EVENTS: Array<{ type: Exclude<NotifyEventType, 'test'>; labe
   { type: 'api.others_back', label: 'Their usage dropped back (always sent where the spike alert went)', severity: 'info' },
   { type: 'audit.deleted', label: 'Something was deleted in Autotask (service calls, to-dos, tasks, notes, time entries…)', severity: 'warning' },
   { type: 'audit.edited', label: 'A watched edit in Autotask (ticket company / contract, someone else’s time entry, an edited note…)', severity: 'warning' },
+  { type: 'service_change.logged', label: 'A Kaseya change of service / contract was logged (price, terms, limits, retention, features)', severity: 'info' },
+  { type: 'service_change.due', label: 'A logged Kaseya change takes effect in 7 days / tomorrow / today and is still open', severity: 'warning' },
+  { type: 'service_change.release_notes', label: 'New Kaseya release notes for the products you watch (possible changes to review)', severity: 'info' },
   { type: 'vendor.notice_due', label: 'A customer price change takes effect within 30 days with no notice recorded', severity: 'warning' },
 ];
 

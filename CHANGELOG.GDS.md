@@ -10,6 +10,26 @@ Each entry lists the merge commit and the PR number. Brief section references
 
 ---
 
+## v6.38.0 — 2026-12-07 — Service changes: log Kaseya's changes of service / contract, remind before they take effect, track the case
+
+- **Why:** Kaseya announces price, terms, limits and retention changes by in-app banner, email or release note, each
+  with its own deadline, and nothing kept them. The first one: IT Glue's *Retention Policy Update* (integration / API
+  Flexible Asset updates stop creating revisions; integration-created revisions older than 3 years are removed),
+  seen as a banner with about 30 days' notice.
+- **Console → Service changes** (admins): log a change in seconds (product, title, notice date, takes-effect date
+  defaulting to notice + 30, source, link, summary, our impact, pasted / dropped screenshots or PDFs). Then
+  Acknowledge, Object or **Submit to Kaseya** with the case number (required) and date; record the outcome (kept /
+  reversed / credited with amount). Edit, reopen, remove; who and when on every action, all in the Activity log.
+- **Reminders** through the existing notifications: `service_change.logged`, `service_change.due` (7 days, 1 day and
+  on the day, while still open) and `service_change.release_notes`.
+- **Release notes watch:** every 6 hours PSArelay reads Kaseya's unified release calendar for the ticked products
+  (IT Glue, Autotask, Datto RMM, Quote Manager, ConnectBooster, myITprocess, KaseyaOne by default). The first read is a
+  baseline; later entries appear under *Possible changes* to log or dismiss.
+- **Migration 0031** (`service_change`, `service_change_file`, `kaseya_release`). Outbound HTTPS to
+  help.one.kaseya.com (`CHANGES_RELEASE_CALENDAR_URL` overrides). Comes after v6.37.0 (SLA claim submitted,
+  migration 0030).
+- Docs: docs/ADMIN.md *Service changes*; website guide *Service changes*.
+
 ## v6.37.0 — 2026-12-07 — SLA credits: record a submitted claim (case number), so it stops showing as claimable
 
 - **The gap:** after a claim was submitted in Kaseya's portal, the platform's month still said *Qualifies for a

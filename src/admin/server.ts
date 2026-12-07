@@ -62,6 +62,8 @@ import { COPILOT_TOKEN_STORE_CLIENT_ID } from '../security/entra.js';
 import { CHANNEL_KINDS, ChannelInputError, NOTIFY_SETTING_KEY, channelFromInput, channelLogDetails, channelView, parseStoredChannels } from './notifications.js';
 import { notifyIncidentChanges, pollStatusPage, SLA_SETTING_KEY, SlaInputError, SlaStore } from '../sla/store.js';
 import { sendGraphMail } from '../sla/graph-mail.js';
+import { CHANGE_SOURCES, ChangeInputError, ChangeStore, notifyChangeLogged, notifyNewReleases } from '../service-changes/store.js';
+import { DEFAULT_WATCHED_PRODUCTS, fetchReleaseCalendar, productsOf, releaseCalendarUrl, type ReleaseEntry } from '../service-changes/release-calendar.js';
 import { monthStart, previousMonth, selectionFromInput, settingsFromInput, watchedPlatforms } from '../sla/claim.js';
 import { fetchPlatforms as fetchStatusPlatforms, statusPageUrl } from '../sla/status-page.js';
 import { API_CHECK_PRESETS, apiChecksFromInput, checkStatuses } from '../sla/api-checks.js';
@@ -129,6 +131,9 @@ const SECURITY_HEADERS: Record<string, string> = {
   'Cross-Origin-Opener-Policy': 'same-origin',
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
 };
+
+/** Kaseya's release calendar, read at most once an hour for the console (the background watch reads it every 6 h). */
+let calendarCache: { at: number; list: ReleaseEntry[] } | null = null;
 
 class HttpError extends Error { constructor(public status: number, message: string, public code?: string) { super(message); } }
 
@@ -941,6 +946,129 @@ export function adminHandler(deps: AdminDeps) {
         });
       }
       throw new HttpError(404, 'Not found.');
+    }
+
+    // ── Service changes (Kaseya's changes of service / contract: logged by hand or from release notes, followed up) ──
+    if (path.startsWith('/api/changes')) {
+      requireUser(ctx, 'admin');
+      if (!deps.pool) throw new HttpError(503, 'Service changes need Postgres.', 'no_pg');
+      const tenant = (opts.apiUsername ?? '').toLowerCase();
+      if (!tenant) throw new HttpError(503, 'No Autotask API user is configured.', 'no_tenant');
+      const chg = new ChangeStore(deps.pool, tenant);
+      const wrap = async <T>(f: () => Promise<T>): Promise<T> => {
+        try { return await f(); } catch (e) {
+          if (e instanceof ChangeInputError) throw new HttpError(400, e.message, 'invalid');
+          if (/service_change|kaseya_release/.test(String(e))) throw new HttpError(503, 'Run the database migrations (0031) first.', 'migration');
+          throw e;
+        }
+      };
+      const calendar = async () => {
+        if (calendarCache && Date.now() - calendarCache.at < 3_600_000) return calendarCache.list;
+        try { const list = await fetchReleaseCalendar(); calendarCache = { at: Date.now(), list }; return list; } catch (e) {
+          throw new HttpError(502, `Couldn't read Kaseya's release calendar (${releaseCalendarUrl()}): ${(e as Error).message}`, 'release_calendar');
+        }
+      };
+      const summary = (c: { id: number; product: string; title: string; noticeDate: string; effectiveDate: string | null; status: string; caseRef: string | null; outcome: string | null }) =>
+        ({ id: c.id, product: c.product, title: c.title, noticeDate: c.noticeDate, effectiveDate: c.effectiveDate, status: c.status, caseRef: c.caseRef, outcome: c.outcome });
+      const m = /^\/api\/changes\/(\d+)(?:\/(action|files)(?:\/(\d+))?)?$/.exec(path);
+      const rel = /^\/api\/changes\/releases\/([A-Za-z0-9_.-]{1,120})\/(dismiss|log)$/.exec(path);
+      return wrap(async () => {
+        if (path === '/api/changes' && method === 'GET') {
+          return send(res, 200, {
+            settings: await chg.load(), changes: await chg.list(), releases: await chg.releases(['new']),
+            calendarUrl: releaseCalendarUrl(), defaultProducts: DEFAULT_WATCHED_PRODUCTS, sources: CHANGE_SOURCES,
+          });
+        }
+        if (path === '/api/changes/products' && method === 'GET') {
+          return send(res, 200, { calendarUrl: releaseCalendarUrl(), products: productsOf(await calendar()) });
+        }
+        if (path === '/api/changes/settings' && method === 'PUT') {
+          const b = await readJson(req, 8 * 1024);
+          const list = Array.isArray(b.products) ? [...new Set(b.products.map(String))] : null;
+          if (!list || list.length > 60 || list.some((p) => !/^[a-z0-9][a-z0-9-]{0,39}$/.test(p))) throw new HttpError(400, 'products: a list of the calendar\'s product ids.', 'invalid');
+          const prev = await chg.load();
+          await chg.saveSettings({ ...prev, products: list }, ctx.user!.username);
+          void log(ctx, 'changes.settings_changed', { products: list });
+          // Newly ticked products: read the calendar now, so their existing entries become the baseline.
+          let message = list.length ? 'Saved.' : 'Saved — the release calendar is no longer read.';
+          if (list.some((p) => !prev.baselined.includes(p))) {
+            try { await chg.storeReleases(await calendar(), ctx.user!.username); message = 'Saved — release notes already listed are the baseline; new ones will show under Possible changes.'; } catch (e) {
+              message = `Saved, but the release calendar couldn't be read yet: ${(e as Error).message}. It is retried every 6 hours.`;
+            }
+          }
+          return send(res, 200, { ok: true, message });
+        }
+        if (path === '/api/changes/poll' && method === 'POST') {
+          calendarCache = null;
+          const fresh = await chg.storeReleases(await calendar(), ctx.user!.username);
+          notifyNewReleases(fresh);
+          return send(res, 200, { ok: true, message: fresh.length ? `${fresh.length} new release note(s) to review.` : 'Nothing new on the release calendar.' });
+        }
+        if (path === '/api/changes/releases/dismiss-all' && method === 'POST') {
+          const n = await chg.dismissAllReleases(ctx.user!.username);
+          void log(ctx, 'changes.releases_dismissed', { count: n });
+          return send(res, 200, { ok: true, message: `Dismissed ${n}.` });
+        }
+        if (rel && method === 'POST') {
+          if (rel[2] === 'dismiss') {
+            await chg.dismissRelease(rel[1]!, ctx.user!.username);
+            void log(ctx, 'changes.release_dismissed', { release: rel[1] });
+            return send(res, 200, { ok: true, message: 'Dismissed.' });
+          }
+          const c = await chg.logRelease(rel[1]!, await readJson(req, 64 * 1024), ctx.user!.username);
+          void log(ctx, 'changes.logged', { ...summary(c), release: rel[1] });
+          notifyChangeLogged(c, ctx.user!.username);
+          return send(res, 200, { ok: true, message: 'Logged — fill in the effective date and our impact.', change: c });
+        }
+        if (path === '/api/changes' && method === 'POST') {
+          const c = await chg.create(await readJson(req, 64 * 1024), ctx.user!.username);
+          void log(ctx, 'changes.logged', summary(c));
+          notifyChangeLogged(c, ctx.user!.username);
+          return send(res, 200, { ok: true, message: 'Logged.', change: c });
+        }
+        if (m) {
+          const id = idParam(m[1]);
+          if (!m[2] && method === 'PUT') {
+            const before = await chg.get(id);
+            const c = await chg.update(id, await readJson(req, 64 * 1024), ctx.user!.username);
+            void log(ctx, 'changes.edited', { ...summary(c), was: before ? summary(before) : null });
+            return send(res, 200, { ok: true, message: 'Saved.', change: c });
+          }
+          if (!m[2] && method === 'DELETE') {
+            const c = await chg.remove(id);
+            void log(ctx, 'changes.removed', { ...summary(c), summary: c.summary.slice(0, 500), files: c.files.map((f) => f.name) });
+            return send(res, 200, { ok: true, message: 'Removed.' });
+          }
+          if (m[2] === 'action' && method === 'POST') {
+            const before = await chg.get(id);
+            const c = await chg.act(id, await readJson(req, 8 * 1024), ctx.user!.username);
+            void log(ctx, 'changes.action', { ...summary(c), submittedOn: c.submittedOn, creditAmount: c.creditAmount, was: before ? summary(before) : null });
+            return send(res, 200, { ok: true, message: c.status === 'submitted' ? `Marked as submitted (case ${c.caseRef}).` : c.status === 'open' ? 'Back to open.' : `Marked ${c.status}.`, change: c });
+          }
+          if (m[2] === 'files' && !m[3] && method === 'POST') {
+            // Base64 in JSON: a 5 MB file is ~6.7 MB encoded.
+            const f = await chg.addFile(id, await readJson(req, 7 * 1024 * 1024 + 4096) as { name?: unknown; data?: unknown }, ctx.user!.username);
+            void log(ctx, 'changes.file_added', { id, file: f.name, size: f.size });
+            return send(res, 200, { ok: true, message: 'Screenshot added.', file: f });
+          }
+          if (m[2] === 'files' && m[3] && method === 'GET') {
+            const f = await chg.file(id, idParam(m[3]));
+            if (!f) throw new HttpError(404, 'Not found.');
+            res.writeHead(200, {
+              ...SECURITY_HEADERS, 'Content-Security-Policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox", 'Content-Type': f.mime,
+              'Content-Length': String(f.bytes.length), 'Cache-Control': 'private, no-store', 'Content-Disposition': `inline; filename="${f.name.replace(/"/g, '')}"`,
+            });
+            res.end(f.bytes);
+            return;
+          }
+          if (m[2] === 'files' && m[3] && method === 'DELETE') {
+            await chg.removeFile(id, idParam(m[3]));
+            void log(ctx, 'changes.file_removed', { id, fileId: Number(m[3]) });
+            return send(res, 200, { ok: true, message: 'Removed.' });
+          }
+        }
+        throw new HttpError(404, 'Not found.');
+      });
     }
 
     // ── notifications (Discord / Teams / Slack / JSON webhooks) ──
