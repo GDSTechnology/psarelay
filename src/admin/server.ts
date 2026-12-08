@@ -60,11 +60,11 @@ import { M365Store, notAPerson, resourceName, validTenantId } from '../security/
 import { clearM365Cache, m365Status } from '../security/m365-auth.js';
 import { COPILOT_TOKEN_STORE_CLIENT_ID } from '../security/entra.js';
 import { CHANNEL_KINDS, ChannelInputError, NOTIFY_SETTING_KEY, channelFromInput, channelLogDetails, channelView, parseStoredChannels } from './notifications.js';
-import { notifyIncidentChanges, pollStatusPage, SLA_SETTING_KEY, SlaInputError, SlaStore } from '../sla/store.js';
+import { monthState, notifyIncidentChanges, pollStatusPage, SLA_SETTING_KEY, SlaInputError, SlaStore } from '../sla/store.js';
 import { sendGraphMail } from '../sla/graph-mail.js';
 import { CHANGE_SOURCES, ChangeInputError, ChangeStore, notifyChangeLogged, notifyNewReleases } from '../service-changes/store.js';
 import { DEFAULT_WATCHED_PRODUCTS, fetchReleaseCalendar, productsOf, releaseCalendarUrl, type ReleaseEntry } from '../service-changes/release-calendar.js';
-import { monthStart, previousMonth, selectionFromInput, settingsFromInput, watchedPlatforms } from '../sla/claim.js';
+import { monthStart, monthsToShow, selectionFromInput, settingsFromInput, watchedPlatforms } from '../sla/claim.js';
 import { fetchPlatforms as fetchStatusPlatforms, statusPageUrl } from '../sla/status-page.js';
 import { API_CHECK_PRESETS, apiChecksFromInput, checkStatuses } from '../sla/api-checks.js';
 import { USAGE_ALERT_DEFAULT_PCT, usageReport, vendorNotice } from '../sla/api-usage.js';
@@ -788,11 +788,39 @@ export function adminHandler(deps: AdminDeps) {
       if (path === '/api/sla' && method === 'GET') {
         return wrap(async () => {
           const settings = await sla.load();
-          const thisMonth = monthStart(new Date());
-          const lastMonth = previousMonth(thisMonth);
+          // ?month=YYYY-MM adds one earlier month (an outage before last month still gets its claim).
+          let shown: Date[];
+          try { shown = monthsToShow(new Date(), new URL(req.url ?? '/', 'http://x').searchParams.get('month')); }
+          catch (e) { throw new HttpError(400, e instanceof Error && !/^not a month/.test(e.message) ? `${e.message[0].toUpperCase()}${e.message.slice(1)}.` : 'month must be YYYY-MM.', 'invalid'); }
           const months = [];
-          for (const m of [thisMonth, lastMonth]) months.push({ month: m.toISOString().slice(0, 10), platforms: await sla.draftsFor(m) });
+          for (const m of shown) {
+            const [drafts, rows] = await Promise.all([sla.draftsFor(m), sla.claimRowsOf(m)]);
+            months.push({ month: m.toISOString().slice(0, 10), platforms: drafts.map((d) => ({ ...d, ...monthState(d, rows.get(d.platform) ?? []) })) });
+          }
           return send(res, 200, { settings, mail: await sla.mail(), statusPage: statusPageUrl(), months, claims: await sla.claims(), checks: checkStatuses(), checkPresets: API_CHECK_PRESETS });
+        });
+      }
+      // Earlier months at a glance: every watched platform, the 24 months before last month, and where each claim stands.
+      if (path === '/api/sla/history' && method === 'GET') {
+        return wrap(async () => send(res, 200, { months: await sla.history() }));
+      }
+      // Not applicable: a platform's month that won't be claimed (with a reason); undo removes the mark.
+      if ((path === '/api/sla/not-applicable' || path === '/api/sla/not-applicable/undo') && method === 'POST') {
+        return wrap(async () => {
+          const b = await readJson(req, 4 * 1024) as { month?: string; platform?: string; reason?: string };
+          let month: Date;
+          try { month = monthStart(String(b.month ?? '')); } catch { throw new HttpError(400, 'month must be YYYY-MM.', 'invalid'); }
+          if (month.getTime() > monthStart(new Date()).getTime()) throw new HttpError(400, 'That month hasn\'t started.', 'invalid');
+          const platform = String(b.platform ?? '');
+          const iso = month.toISOString().slice(0, 7);
+          if (path.endsWith('/undo')) {
+            const n = await sla.clearNotApplicable(month, platform);
+            void log(ctx, 'sla.not_applicable_cleared', { month: iso, platform, removed: n });
+            return send(res, 200, { ok: true, message: n ? `${platform} ${iso} can be claimed again.` : 'It wasn\'t marked not applicable.' });
+          }
+          const row = await sla.markNotApplicable(month, platform, b.reason, ctx.user!.username);
+          void log(ctx, 'sla.not_applicable', { id: row.id, month: iso, platform, reason: row.note });
+          return send(res, 200, { ok: true, message: `${platform} ${iso} marked not applicable.`, claim: row });
         });
       }
       // The usage log (migration 0028): other integrations' share of the database's API limit, and a vendor notice.

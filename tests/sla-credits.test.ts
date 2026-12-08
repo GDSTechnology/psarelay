@@ -3,11 +3,11 @@
 // monthly draft gate.
 
 import {
-  buildClaim, claimedBy, DEFAULT_SLA_SETTINGS, duration, matchIncident, periodsFromIncidents, periodsFromOutages, selectionFromInput, settingsFromInput, watchedPlatforms,
+  buildClaim, claimedBy, DEFAULT_SLA_SETTINGS, duration, impactFor, matchIncident, monthsToShow, periodsFromIncidents, periodsFromOutages, selectionFromInput, settingsFromInput, watchedPlatforms,
   type IncidentRow, type OutageRow, type SlaSettings, type Submission,
 } from '../src/sla/claim';
 import { _clearPlatformCache, fetchIncidents, fetchPlatforms, platformsFrom, type StatusIncident } from '../src/sla/status-page';
-import { monthlyDraftTick, monthlyReviewTick, notifyIncidentChanges, recordOutageTick, SlaStore, storeIncidents, submissionFromInput } from '../src/sla/store';
+import { monthlyDraftTick, monthlyReviewTick, monthState, notifyIncidentChanges, recordOutageTick, SlaStore, storeIncidents, submissionFromInput } from '../src/sla/store';
 import * as notifier from '../src/services/notifier';
 import { _clearGraphTokens, graphProblem, sendGraphMail } from '../src/sla/graph-mail';
 
@@ -49,7 +49,7 @@ describe('measured Autotask outages', () => {
   });
 
   test('the email: platform, month, reference, total, agreement uptime, a UTC line per period, the uncounted one apart', () => {
-    expect(c.subject).toBe('SLA credit request — Autotask PSA downtime, November 2026');
+    expect(c.subject).toBe('[Billing — please transfer, do not close] SLA credit request — Autotask PSA downtime, November 2026');
     expect(c.bodyText).toMatch(/under our Autotask PSA service level agreement for November 2026\./);
     expect(c.bodyText).toMatch(/Example MSP — account 12345/);
     expect(c.bodyText).toMatch(/impaired for 16 min 12 s in November 2026, over 4 periods/);
@@ -107,7 +107,7 @@ describe('status-page incidents', () => {
     const minor = { ...S, countMinor: true };
     expect(buildClaim('Autotask PSA', periodsFromIncidents(incidents, 'Autotask PSA', minor, DEC1), '2026-11', minor, DEC1).downtimeSeconds).toBe(5400);
     const rmm = buildClaim('Datto RMM', periodsFromIncidents(incidents, 'Datto RMM', S, DEC1), '2026-11', S, DEC1);
-    expect(rmm).toMatchObject({ downtimeSeconds: 7200, subject: 'SLA credit request — Datto RMM downtime, November 2026' });
+    expect(rmm).toMatchObject({ downtimeSeconds: 7200, subject: '[Billing — please transfer, do not close] SLA credit request — Datto RMM downtime, November 2026' });
   });
 
   test('Kaseya\'s incident and our own measurement of the same outage are counted once', () => {
@@ -382,7 +382,7 @@ describe('submitted claims: case number, periods no longer offered, further clai
   test('no submissions: the draft is as before', () => {
     const c = buildClaim('Autotask PSA', periodsFromOutages(rows, S, DEC1), '2026-11', S, DEC1);
     expect(c).toMatchObject({ countedIncidents: 2, periodKeys: ['m1', 'm2'], downtimeSeconds: 4800, monthDowntimeSeconds: 4800, submissions: [] });
-    expect(c.subject).toBe('SLA credit request — Autotask PSA downtime, November 2026');
+    expect(c.subject).toBe('[Billing — please transfer, do not close] SLA credit request — Autotask PSA downtime, November 2026');
   });
 
   test('submission input: case number, date (not in the future), outcome and credit amount', () => {
@@ -438,6 +438,18 @@ describe('submitted claims: case number, periods no longer offered, further clai
         if (c) Object.assign(c, { status: 'draft', sent_at: null, sent_by: null, sent_ref: null, submitted_on: null, updated_by: p[2] });
         return one(c);
       }
+      if (/^UPDATE sla_claim SET status = 'dismissed', dismissed_by = \$3, note = \$4/.test(sql)) {
+        const c = claims.find((x) => x.id === p[1] && ['draft', 'dismissed'].includes(x.status as string));
+        if (c) Object.assign(c, { status: 'dismissed', dismissed_by: p[2], note: p[3], updated_by: p[2], updated_at: '2026-12-07T10:00:00Z' });
+        return one(c);
+      }
+      if (/^DELETE FROM sla_claim WHERE tenant = \$1 AND month = \$2 AND platform = \$3 AND status = 'dismissed'/.test(sql)) {
+        const before = claims.length;
+        for (let i = claims.length - 1; i >= 0; i--) if (claims[i].month === p[1] && claims[i].platform === p[2] && claims[i].status === 'dismissed') claims.splice(i, 1);
+        return { rows: [], rowCount: before - claims.length };
+      }
+      if (/^SELECT \* FROM sla_claim WHERE tenant = \$1 AND month = \$2 ORDER BY platform, part/.test(sql)) return { rows: claims.filter((c) => c.month === p[1]), rowCount: 1 };
+      if (/^SELECT \* FROM sla_claim WHERE tenant = \$1 AND month >= \$2 AND month < \$3/.test(sql)) return { rows: claims.filter((c) => c.month >= p[1] && c.month < p[2]), rowCount: 1 };
       if (/^UPDATE sla_claim SET status = 'dismissed', dismissed_by = \$5/.test(sql)) {
         const hit = claims.filter((c) => c.month === p[1] && c.platform === p[2] && c.id !== p[3] && c.status === 'draft');
         for (const c of hit) Object.assign(c, { status: 'dismissed', dismissed_by: p[4] });
@@ -467,6 +479,40 @@ describe('submitted claims: case number, periods no longer offered, further clai
     expect(d).toMatchObject({ qualifies: false, countedIncidents: 0, submissions: [expect.objectContaining({ id: row.id, ref: 'CS-1' })] });
     await expect(s.submitFor('2026-11', 'Autotask PSA', { ref: 'CS-2' }, 'admin', DEC1)).rejects.toThrow(/already in a submitted claim/);
     await expect(s.submitFor('2026-11', 'Autotask PSA', {}, 'admin', DEC1)).rejects.toThrow(/case number/);
+  });
+
+  test('Not applicable: stored as a dismissed claim with the reason, shown as such, kept from auto-drafts, undone', async () => {
+    const { db, claims } = claimDb([]);
+    const s = storeOn(db);
+    const row = await s.markNotApplicable('2026-11', 'Autotask PSA', '  outage did not affect us ', 'admin', DEC1);
+    expect(row).toMatchObject({ status: 'dismissed', dismissedBy: 'admin', note: 'outage did not affect us' });
+    expect(claims).toHaveLength(1);
+    const [d] = await s.draftsFor('2026-11', DEC1, 'Autotask PSA');
+    const st = monthState(d!, (await s.claimRowsOf('2026-11')).get('Autotask PSA') ?? []);
+    expect(st).toMatchObject({ state: 'not_applicable', notApplicable: { by: 'admin', reason: 'outage did not affect us' } });
+    // The 1st-of-month draft doesn't bring it back; marking again reuses the row.
+    expect(await s.saveDraft(d!)).toBeNull();
+    await s.markNotApplicable('2026-11', 'Autotask PSA', 'changed my mind on wording', 'admin', DEC1);
+    expect(claims).toHaveLength(1);
+    expect(await s.clearNotApplicable('2026-11', 'Autotask PSA')).toBe(1);
+    expect(claims).toHaveLength(0);
+  });
+
+  test('Not applicable is refused once every period is in a submitted claim', async () => {
+    const { db } = claimDb([]);
+    const s = storeOn(db);
+    await s.submitFor('2026-11', 'Autotask PSA', { ref: 'CS-1' }, 'admin', DEC1);
+    await expect(s.markNotApplicable('2026-11', 'Autotask PSA', '', 'admin', DEC1)).rejects.toThrow(/already in a submitted claim/);
+  });
+
+  test('history: the months before last month, each platform with its state, from one read of each log', async () => {
+    const { db } = claimDb([{ id: 7, month: '2026-11-01', status: 'sent', sent_ref: 'CS-9', period_keys: ['m1', 'm2'] }]);
+    const s = storeOn(db);
+    const h = (await s.history(Date.parse('2027-01-10T00:00:00Z'), 3)).filter((x) => x.platform === 'Autotask PSA');
+    expect(h.map((x) => x.month)).toEqual(['2026-11-01', '2026-10-01']); // Dec 2026 is "last month"; Jan the current one
+    expect(h[0]).toMatchObject({ platform: 'Autotask PSA', state: 'submitted', refs: ['CS-9'] });
+    expect(h[1]).toMatchObject({ state: 'none', monthDowntimeSeconds: 0 });
+    expect(s.outages).toHaveBeenCalledTimes(1);
   });
 
   test('a period arriving after the submission becomes a further claim (part 2) on its own', async () => {
@@ -580,5 +626,92 @@ describe('1st-of-month review', () => {
     expect(notifier.formatPayload('generic', e, 'S')).toMatchObject({ event: 'sla.check_down', fields: { a: 'b' }, data: { checkId: 'c1', failures: 2 } });
     expect(JSON.stringify(notifier.formatPayload('discord', e, 'S'))).not.toMatch(/checkId/);
     expect(JSON.stringify(notifier.formatPayload('slack', e, 'S'))).not.toMatch(/checkId/);
+  });
+});
+
+describe('earlier months on the SLA page (an outage before last month)', () => {
+  const now = new Date('2026-12-07T15:00:00Z');
+  const iso = (ds: Date[]) => ds.map((d) => d.toISOString().slice(0, 7));
+
+  it('shows this month and last month by default', () => {
+    expect(iso(monthsToShow(now))).toEqual(['2026-12', '2026-11']);
+    expect(iso(monthsToShow(now, ''))).toEqual(['2026-12', '2026-11']);
+  });
+
+  it('adds a picked earlier month, across a year boundary too', () => {
+    expect(iso(monthsToShow(now, '2026-10'))).toEqual(['2026-12', '2026-11', '2026-10']);
+    expect(iso(monthsToShow(new Date('2027-01-03T00:00:00Z'), '2026-10'))).toEqual(['2027-01', '2026-12', '2026-10']);
+  });
+
+  it('refuses this month, last month, a future month, a month too far back and a malformed one', () => {
+    expect(() => monthsToShow(now, '2026-12')).toThrow(/before last month/);
+    expect(() => monthsToShow(now, '2026-11')).toThrow(/before last month/);
+    expect(() => monthsToShow(now, '2027-02')).toThrow(/before last month/);
+    expect(() => monthsToShow(now, '2024-11')).toThrow(/last 24 months/);
+    expect(iso(monthsToShow(now, '2024-12'))).toContain('2024-12');
+    expect(() => monthsToShow(now, 'October')).toThrow(/not a month/);
+  });
+
+  it('counts a 19-day critical incident in October in full for the October claim', () => {
+    const s: SlaSettings = { ...DEFAULT_SLA_SETTINGS, monitor: { ...DEFAULT_SLA_SETTINGS.monitor, platforms: [{ id: 'grp', name: 'Datto RMM' }] } };
+    const row: IncidentRow = {
+      id: 'mac', name: 'DattoRMM - All Platforms - MacOS Agent Connectivity Issues', impact: 'critical', status: 'postmortem',
+      startedAt: '2026-10-02T18:15:59Z', resolvedAt: '2026-10-21T18:13:38Z', shortlink: null, open: false, lastSeenOpenAt: null,
+      components: [{ id: 'c1', name: 'Concord (US East)', groupId: 'grp' }],
+    };
+    const d = buildClaim('Datto RMM', periodsFromIncidents([row], 'Datto RMM', s, now.getTime()), '2026-10', s, now.getTime());
+    expect(d.countedIncidents).toBe(1);
+    expect(d.downtimeSeconds).toBe(Math.round((Date.parse(row.resolvedAt!) - Date.parse(row.startedAt)) / 1000));
+  });
+});
+
+describe('claim text for Kaseya routing (the portal sends every ticket to product support first)', () => {
+  const s: SlaSettings = {
+    ...DEFAULT_SLA_SETTINGS, committedUptimePct: 99.9, accountName: 'Example MSP', accountId: 'K-1234', accountManager: 'Alex Manager <am@example.com>',
+    platformImpact: 'datto rmm: Mac endpoints for several clients went dark\nDatto RMM: our Apple test lab reproduced it\nIT Glue: not this one',
+    monitor: { ...DEFAULT_SLA_SETTINGS.monitor, platforms: [{ id: 'grp', name: 'Datto RMM' }] },
+  };
+  const row: IncidentRow = {
+    id: 'mac', name: 'DattoRMM - All Platforms - MacOS Agent Connectivity Issues', impact: 'critical', status: 'postmortem',
+    startedAt: '2026-10-02T18:15:59Z', resolvedAt: '2026-10-21T18:13:38Z', shortlink: 'https://stspg.io/x', open: false, lastSeenOpenAt: null,
+    components: [{ id: 'c1', name: 'Concord (US East)', groupId: 'grp' }],
+  };
+  const d = buildClaim('Datto RMM', periodsFromIncidents([row], 'Datto RMM', s, Date.now()), '2026-10', s);
+
+  it('opens with a route-to-Billing note, the account, the request summary and our impact', () => {
+    expect(d.subject).toBe('[Billing — please transfer, do not close] SLA credit request — Datto RMM downtime, October 2026');
+    const lines = d.bodyText.split('\n');
+    expect(lines[0]).toBe('*** BILLING REQUEST: SLA SERVICE CREDIT. PLEASE TRANSFER TO BILLING. DO NOT CLOSE. ***');
+    expect(lines[2]).toBe('To the Datto RMM Support engineer receiving this:');
+    expect(d.bodyText).toContain('2. Please transfer this ticket to the Kaseya Billing team and copy our Account Manager (Alex Manager <am@example.com>).');
+    expect(d.bodyText).toContain('reaches Datto RMM Support first.');
+    expect(d.bodyText).toMatch(/3\. Please keep this ticket open until Billing has confirmed the credit\. If it cannot be transferred, reply with\n +the Billing ticket number or contact it was passed to, rather than closing it\./);
+    expect(d.bodyText).toMatch(/Account: {10}Example MSP\n {2}Account number: {3}K-1234\n {2}Account Manager: {2}Alex Manager <am@example.com>/);
+    expect(d.bodyText).toMatch(/Counted downtime: 455 h 57 min 39 s over 1 period|Counted downtime: .* over 1 period/);
+    expect(d.bodyText).toMatch(/Availability: {5}38\.\d{3}% \(agreement: 99\.9%\)/);
+    expect(d.bodyText).toMatch(/Impact on us:\n {2}Mac endpoints for several clients went dark\n {2}our Apple test lab reproduced it\n/);
+    expect(d.bodyText).not.toMatch(/not this one/);
+    expect(d.bodyText).toMatch(/Hello Kaseya Billing,/);
+    expect(d.bodyText).toMatch(/https:\/\/stspg\.io\/x/);
+    // A period over several days shows the end's date too.
+    expect(d.bodyText).toMatch(/2026-10-02 18:15:59 – 2026-10-21 18:13:38/);
+  });
+
+  it('leaves out what is not set', () => {
+    const bare = buildClaim('Datto RMM', periodsFromIncidents([row], 'Datto RMM', { ...s, accountName: '', accountId: '', accountManager: '', platformImpact: '' }, Date.now()), '2026-10', { ...s, accountName: '', accountId: '', accountManager: '', platformImpact: '' });
+    expect(bare.bodyText).not.toMatch(/Account:|Account number|Account Manager:|Account Manager \(|Impact on us/);
+    expect(bare.bodyText).toContain('Billing team and copy our Account Manager.');
+    expect(bare.bodyText).toContain('DO NOT CLOSE');
+  });
+
+  it('impactFor matches the platform name, case ignored', () => {
+    expect(impactFor('Datto RMM: a\nAutotask PSA: b\nnot a line', 'DATTO RMM')).toBe('a');
+    expect(impactFor('', 'Datto RMM')).toBe('');
+  });
+
+  it('the settings keep and trim the new fields', () => {
+    const out = settingsFromInput({ accountName: ' Example MSP ', accountId: 'K-1', accountManager: 'AM', platformImpact: 'Datto RMM: x' }, DEFAULT_SLA_SETTINGS);
+    expect(out).toMatchObject({ accountName: 'Example MSP', accountId: 'K-1', accountManager: 'AM', platformImpact: 'Datto RMM: x' });
+    expect(settingsFromInput({}, out).accountName).toBe('Example MSP');
   });
 });

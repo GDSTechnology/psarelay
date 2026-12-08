@@ -8,9 +8,40 @@ independently of GitHub PR pages — e.g. after leaving the fork network.
 Each entry lists the merge commit and the PR number. Brief section references
 (§x.y) point at the GDS Autotask MCP Fork Implementation Brief.
 
+Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first written with guessed numbers
+(up to v6.38.0) and were corrected on 2026-12-07; two merges whose push event GitHub dropped shipped in v6.31.0.
+
 ---
 
-## v6.38.0 — 2026-12-07 — Service changes: log Kaseya's changes of service / contract, remind before they take effect, track the case
+## v6.36.1 — 2026-12-07 — SLA credits: earlier months, Not applicable, filters, claims that reach Billing
+
+- **Why:** Kaseya's *DattoRMM - All Platforms - MacOS Agent Connectivity Issues* (critical, 2–21 October 2026; macOS
+  machines unreachable and Apple flagging the Datto RMM agent as malware) was logged, but the SLA credits page only
+  showed this month and last month, so October could never be claimed. And Kaseya's portal now sends every ticket to
+  the product's support team: November's Datto RMM and ConnectBooster claims both came back "we can't process credits
+  here", waiting for a transfer to Billing.
+- **Earlier months:** a list of the 24 months before last month, per watched platform, with its state (qualifies,
+  draft, submitted + case number, not applicable + reason, under the threshold). **Open** shows the month with Build
+  claim draft / Mark as submitted. `GET /api/sla/history`, `GET /api/sla?month=YYYY-MM`. Rows can be flagged
+  **Not applicable** from the list — one at a time, or ticked and flagged together with one reason — and drop out
+  of it; **Undo** on a not-applicable row.
+- **Not applicable:** a platform's month that won't be claimed, with an optional reason; the 1st-of-month draft skips
+  it, **Undo** reverses it. Replaces **Dismiss** on drafts. `POST /api/sla/not-applicable` (`/undo`).
+- **Show filters:** submitted, not applicable and quiet months (and their claims) are hidden unless ticked; kept in the
+  browser.
+- **Claim text:** subject `[Billing — please transfer, do not close] SLA credit request — …`; opens with a
+  "transfer to Billing, do not close" banner and numbered steps for the support engineer (no troubleshooting;
+  transfer to Billing and copy our Account Manager; keep the ticket open until Billing confirms the credit, or reply
+  with the Billing ticket / contact instead of closing); then account name, account number, Account Manager (new settings) and a summary
+  (product, month, downtime, uptime vs agreement, credit requested); then **Impact on us** from a new per-platform
+  setting; asks which invoice the credit goes on. A period over several days now shows its end date (it showed only
+  the time).
+- Tests: `monthsToShow`, the October incident in full, Not applicable / undo / refused when all submitted, history
+  states, the routing text and the new settings. No migration.
+
+---
+
+## v6.36.0 — 2026-12-07 — Service changes: log Kaseya's changes of service / contract, remind before they take effect, track the case
 
 - **Why:** Kaseya announces price, terms, limits and retention changes by in-app banner, email or release note, each
   with its own deadline, and nothing kept them. The first one: IT Glue's *Retention Policy Update* (integration / API
@@ -26,11 +57,11 @@ Each entry lists the merge commit and the PR number. Brief section references
   (IT Glue, Autotask, Datto RMM, Quote Manager, ConnectBooster, myITprocess, KaseyaOne by default). The first read is a
   baseline; later entries appear under *Possible changes* to log or dismiss.
 - **Migration 0031** (`service_change`, `service_change_file`, `kaseya_release`). Outbound HTTPS to
-  help.one.kaseya.com (`CHANGES_RELEASE_CALENDAR_URL` overrides). Comes after v6.37.0 (SLA claim submitted,
+  help.one.kaseya.com (`CHANGES_RELEASE_CALENDAR_URL` overrides). Comes after v6.35.0 (SLA claim submitted,
   migration 0030).
 - Docs: docs/ADMIN.md *Service changes*; website guide *Service changes*.
 
-## v6.37.0 — 2026-12-07 — SLA credits: record a submitted claim (case number), so it stops showing as claimable
+## v6.35.0 — 2026-12-07 — SLA credits: record a submitted claim (case number), so it stops showing as claimable
 
 - **The gap:** after a claim was submitted in Kaseya's portal, the platform's month still said *Qualifies for a
   claim* — the month view never looked at submitted claims, and `sla_claim` allowed one claim per platform and month,
@@ -59,7 +90,7 @@ Each entry lists the merge commit and the PR number. Brief section references
 
 ---
 
-## v6.36.0 — 2026-12-04 — Attach files and photos uploaded in ChatGPT; one checked upload path for tickets, projects and tasks
+## v6.34.0 — 2026-12-04 — Attach files and photos uploaded in ChatGPT; one checked upload path for tickets, projects and tasks
 
 - **Why:** on a real ticket ChatGPT could see six uploaded photos but couldn't attach them. The upload tools took only
   Base64, and the model had image handles, not bytes.
@@ -100,7 +131,7 @@ Each entry lists the merge commit and the PR number. Brief section references
   byte-identical from Autotask through `autotask_get_ticket_attachment`.
 - Tests: `tests/attachment-ingest.test.ts` (33). Docs: docs/ATTACHMENTS.md, `.env.example`, website tools reference.
 
-## v6.35.0 — 2026-11-28 — SLA credits: Kaseya platform downtime (status page + our own API checks) + monthly claims to copy
+## v6.32.0 — 2026-11-28 — SLA credits: Kaseya platform downtime (status page + our own API checks) + monthly claims to copy
 
 - **What to watch** (console → SLA credits): checkboxes for every platform and component on Kaseya's status page
   (`status.kaseya.com` — Autotask zones, Datto RMM, IT Glue, BCDR, VSA, …), plus this server's own Autotask
@@ -206,7 +237,7 @@ Each entry lists the merge commit and the PR number. Brief section references
     check with calls used and tickets waiting, alert settings (`PUT /api/audit/edits/config`), CSV export. No migration.
 - Docs: website guides *SLA credits*, *Staff activity*, *Deletes* and *Edits*, ADMIN.md.
 
-## v6.34.1 — 2026-11-27 — Outage alerts say what failed, and always say when it's back
+## v6.31.1 — 2026-11-27 — Outage alerts say what failed, and always say when it's back
 
 - **STOP after an Autotask outage** (the tenant-wide breaker: 5+ network errors / 5xx in a minute across 3+ modules)
   now names the failing modules, the error count and the last error, in the text and as fields (`failing`,
@@ -222,7 +253,7 @@ Each entry lists the merge commit and the PR number. Brief section references
 - `autotask_get_backpressure` / `/health` backpressure gain `outage` (since, failures, endpoints, lastError,
   awaitingTest). Only fields added.
 
-## v6.34.0 — 2026-11-26 — Parts from a stock location, the order sheet said up front; every reply names records
+## v6.33.0 — 2026-11-26 — Parts from a stock location, the order sheet said up front; every reply names records
 
 - **Verified live (read-only field lists):** `TicketCharges.status` is READ-ONLY. Autotask sets it: Ready to
   Deliver/Ship when the product is in stock or `doesNotRequireProcurement`, else Need to Order/Fulfill (the order
@@ -258,7 +289,7 @@ Each entry lists the merge commit and the PR number. Brief section references
   so a failed lookup never fails the call. The `result` shapes are unchanged.
 - New guide: website "Parts on tickets".
 
-## v6.33.0 — 2026-11-25 — Ticket details and get / search tools carry labels and names
+## v6.31.0 — 2026-11-25 — Ticket details and get / search tools carry labels and names
 
 - **`get_ticket_details`**: the same record, plus `statusLabel`, `priorityLabel`, `queueLabel`, `issueTypeLabel`,
   `subIssueTypeLabel`, `sourceLabel`, `ticketTypeLabel`, `company`, `contactName`, `assignedTo`, `roleName`,
@@ -273,7 +304,7 @@ Each entry lists the merge commit and the PR number. Brief section references
 - `nameRefs` also names `assignedResourceID` (assignedTo), `assignedResourceRoleID` (roleName) and `contractID`
   (contractName). Record shapes are unchanged — only fields are added.
 
-## v6.32.0 — 2026-11-25 — Time entries and My day carry names
+## v6.31.0 (released with "Ticket details") — 2026-11-25 — Time entries and My day carry names
 
 - **Time entries** (`search_time_entries`, `get_time_entry`, My day): `resourceName`, `workTypeName`, `categoryName`
   (Regular Time), `roleName`, `ticketNumber` + `ticketTitle`, `taskTitle` + `projectName` next to the ids, and kept in
@@ -286,7 +317,7 @@ Each entry lists the merge commit and the PR number. Brief section references
   never overwrite, a failed kind leaves the ids. Search results also name `resourceID` / `assignedToResourceID`, and
   the "Unknown Resource" placeholder is never returned.
 
-## v6.31.0 — 2026-11-25 — Replies say numbers and names, not internal ids (voice)
+## v6.31.0 (released with "Ticket details") — 2026-11-25 — Replies say numbers and names, not internal ids (voice)
 
 - **Bug**: in ChatGPT / Copilot voice mode the assistant read out Autotask's internal ticket id ("logged time entry
   41234", "ticket 209477") instead of the ticket number and title — the tool messages only had ids to read.

@@ -1780,13 +1780,30 @@ async function slaCredits(body) {
       slot);
   };
 
+  // An earlier month (before last month) opened on purpose: kept across redraws until closed.
+  let earlierMonth = '';
+  // Earlier-months rows ticked for "Mark selected not applicable" ("YYYY-MM|platform"), kept across redraws.
+  const naPicked = new Set();
+  // What the page hides: submitted, not applicable, quiet (under the threshold / nothing logged). Kept in this browser.
+  const slaFilter = { submitted: false, na: false, quiet: false };
+  try { Object.assign(slaFilter, JSON.parse(localStorage.getItem('psarelay.sla.filter') || '{}')); } catch { /* keep defaults */ }
+  const saveFilter = () => { try { localStorage.setItem('psarelay.sla.filter', JSON.stringify(slaFilter)); } catch { /* private mode */ } };
+  const markNa = (month, platform) => {
+    const reason = prompt(`Mark ${platform}, ${monthName(month.slice(0, 7) + '-01')} as not applicable — it won't be claimed.\n\nReason (optional), e.g. "outage didn't affect us":`, '');
+    if (reason === null) return;
+    act(() => api('POST', '/api/sla/not-applicable', { month: month.slice(0, 7), platform, reason }));
+  };
   async function draw() {
-    const r = await api('GET', '/api/sla');
+    const [r, history] = await Promise.all([
+      api('GET', `/api/sla${earlierMonth ? `?month=${earlierMonth}` : ''}`),
+      api('GET', '/api/sla/history').then((x) => x.months).catch(() => null),
+    ]);
     const s = r.settings;
     const watching = (s.monitor.measuredAutotask ? 1 : 0) + s.monitor.platforms.length + s.monitor.components.length + (s.apiChecks.autotask ? 1 : 0) + s.apiChecks.http.length;
 
     // ── claims: copy into an email, then mark sent ──
-    const claimPanels = r.claims.filter((c) => c.status !== 'dismissed' || Date.now() - Date.parse(c.updatedAt) < 45 * 86400_000).map((c) => {
+    // Drafts always show; submitted and not applicable (dismissed) ones follow the filters.
+    const claimPanels = r.claims.filter((c) => (c.status === 'sent' ? slaFilter.submitted : c.status === 'dismissed' ? slaFilter.na && Date.now() - Date.parse(c.updatedAt) < 45 * 86400_000 : true)).map((c) => {
       const draft = c.status === 'draft';
       const subj = h('input', { type: 'text', value: c.subject, readonly: !draft, maxlength: 250, 'aria-label': 'Subject' });
       const txt = h('textarea', { rows: 16, readonly: !draft, 'aria-label': 'Email text', style: 'width:100%;font-family:ui-monospace,monospace;font-size:13px' });
@@ -1816,7 +1833,7 @@ async function slaCredits(body) {
           byEmail && c.to.length ? h('button', { class: 'small secondary', type: 'button', title: 'Very long claims can be cut short by some email apps — Copy text is the safe way', onclick: () => { location.href = mailto(); } }, 'Open in email app') : null,
           draft ? h('button', { class: 'small', type: 'button', onclick: () => act(() => api('PUT', `/api/sla/claims/${c.id}`, { subject: subj.value, bodyText: txt.value }), 'Draft saved.') }, 'Save changes') : null,
           draft ? h('button', { class: 'small', type: 'button', onclick: markSent }, byEmail ? 'Mark as sent' : 'Mark as submitted') : null,
-          draft ? h('button', { class: 'small', type: 'button', onclick: () => confirm('Dismiss this claim? You can build it again later.') && act(() => api('POST', `/api/sla/claims/${c.id}/dismiss`, {}), 'Dismissed.') }, 'Dismiss') : null));
+          draft ? h('button', { class: 'small', type: 'button', title: 'Won\x27t be claimed (you can build it again later)', onclick: () => markNa(c.month, c.platform) }, 'Not applicable') : null));
     });
 
     // ── this month / last month, per platform ──
@@ -1827,12 +1844,17 @@ async function slaCredits(body) {
       const subs = p.submissions || [];
       const last = subs[subs.length - 1];
       const submitSlot = h('div');
-      const badge = p.qualifies ? h('span', { class: 'badge warn' }, subs.length ? 'Further periods qualify for a claim' : 'Qualifies for a claim')
-        : last ? h('span', { class: 'badge ok' }, submissionLabel(last))
-          : h('span', { class: 'badge ok' }, 'Under the threshold');
-      const offer = p.downtimeSeconds > 0 || !subs.length; // downtime left to claim (or nothing claimed yet)
+      const na = p.state === 'not_applicable' ? p.notApplicable : null;
+      const badge = na ? h('span', { class: 'badge' }, 'Not applicable')
+        : p.qualifies ? h('span', { class: 'badge warn' }, subs.length ? 'Further periods qualify for a claim' : 'Qualifies for a claim')
+          : last ? h('span', { class: 'badge ok' }, submissionLabel(last))
+            : h('span', { class: 'badge ok' }, 'Under the threshold');
+      const offer = !na && (p.downtimeSeconds > 0 || !subs.length); // downtime left to claim (or nothing claimed yet)
       return h('div', { style: 'margin-top:14px' },
       h('h3', { style: 'margin:0 0 4px' }, p.platform, ' ', badge),
+      na ? h('div', { class: 'row', style: 'gap:6px;align-items:center;margin:0 0 6px' },
+        h('span', { class: 'muted', style: 'font-size:12px' }, `${na.reason ? `${na.reason} · ` : ''}marked by ${na.by || '—'} ${when(na.at)}`),
+        h('button', { class: 'small secondary', type: 'button', onclick: () => act(() => api('POST', '/api/sla/not-applicable/undo', { month: p.month.slice(0, 7), platform: p.platform })) }, 'Undo')) : null,
       h('p', { class: 'muted', style: 'margin:0 0 6px' }, subs.length
         ? `${p.countedIncidents} period(s) not yet claimed, ${fmtDur(p.downtimeSeconds)} down · ${fmtDur(p.monthDowntimeSeconds)} counted in the month — ${Number(p.uptimePct).toFixed(3)}% up`
         : `${p.countedIncidents} period(s) counted, ${fmtDur(p.downtimeSeconds)} down — ${Number(p.uptimePct).toFixed(3)}% up`),
@@ -1851,12 +1873,76 @@ async function slaCredits(body) {
       offer ? h('div', { class: 'row', style: 'margin-top:6px;gap:6px' },
         h('button', { class: 'small', type: 'button', onclick: () => act(() => api('POST', '/api/sla/claims/build', { month: p.month.slice(0, 7), platform: p.platform }), 'Draft built — it is at the top of the page.') }, subs.length ? 'Build further claim draft' : 'Build claim draft'),
         p.downtimeSeconds > 0 ? h('button', { class: 'small', type: 'button', title: 'After you submitted the claim to the vendor: record its case number. Its periods are then not offered again.',
-          onclick: () => submissionForm(submitSlot, null, (v) => api('POST', '/api/sla/claims/submit', { month: p.month.slice(0, 7), platform: p.platform, ...v })) }, 'Mark as submitted') : null) : null,
+          onclick: () => submissionForm(submitSlot, null, (v) => api('POST', '/api/sla/claims/submit', { month: p.month.slice(0, 7), platform: p.platform, ...v })) }, 'Mark as submitted') : null,
+        p.monthDowntimeSeconds > 0 ? h('button', { class: 'small secondary', type: 'button', title: 'This month won\x27t be claimed for this platform (e.g. the outage didn\x27t affect us). Undo any time.', onclick: () => markNa(p.month, p.platform) }, 'Not applicable') : null) : null,
       submitSlot);
     };
-    const monthPanels = r.months.map((m) => h('section', { class: 'panel' },
-      h('h2', null, monthName(m.month)),
-      m.platforms.length ? m.platforms.map(platformBlock) : h('p', { class: 'muted' }, 'Nothing is being watched — tick platforms under "What to watch".')));
+    // ── filters: hide what needs nothing more (kept in this browser) ──
+    const show = (p) => (p.state === 'submitted' ? slaFilter.submitted : p.state === 'not_applicable' ? slaFilter.na : p.state === 'under' || p.state === 'none' ? slaFilter.quiet : true);
+    const monthPanels = r.months.map((m, i) => {
+      // This month is never hidden whole (the live view); an earlier month you opened shows everything.
+      const list = i >= 2 ? m.platforms : m.platforms.filter(show);
+      const hidden = m.platforms.length - list.length;
+      return h('section', { class: 'panel', id: i >= 2 ? 'slaopened' : null },
+        h('h2', null, monthName(m.month), i >= 2 ? ' ' : null,
+          i >= 2 ? h('button', { class: 'small secondary', type: 'button', onclick: () => { earlierMonth = ''; draw(); } }, 'Close') : null),
+        !m.platforms.length ? h('p', { class: 'muted' }, 'Nothing is being watched — tick platforms under "What to watch".')
+          : [...list.map(platformBlock), hidden ? h('p', { class: 'muted', style: 'margin:10px 0 0;font-size:13px' }, `${hidden} platform(s) hidden by the filters (submitted, not applicable or nothing to claim).`) : null]);
+    });
+    const filterBar = h('div', { class: 'row', style: 'gap:14px;align-items:center;flex-wrap:wrap;margin:0 0 10px' },
+      h('strong', null, 'Show:'),
+      [['submitted', 'Submitted'], ['na', 'Not applicable'], ['quiet', 'Under the threshold / nothing logged']].map(([k, label]) =>
+        h('label', { style: 'display:flex;gap:6px;align-items:center;font-weight:400;margin:0' },
+          h('input', { type: 'checkbox', checked: slaFilter[k], onchange: (e) => { slaFilter[k] = e.target.checked; saveFilter(); draw(); } }), label)));
+    // Earlier months: the 24 before last month, every watched platform, filtered like the rest.
+    const STATE_LABEL = { open: ['warn', 'Qualifies — not claimed'], draft: ['warn', 'Draft — not submitted'], submitted: ['ok', 'Submitted'], not_applicable: ['', 'Not applicable'], under: ['ok', 'Under the threshold'], none: ['', 'Nothing logged'] };
+    const hist = (history || []).filter(show);
+    // Flag rows Not applicable straight from the list — one at a time, or tick several and flag them together.
+    const rowKey = (x) => `${x.month.slice(0, 7)}|${x.platform}`;
+    const flaggable = (x) => x.monthDowntimeSeconds > 0 && x.state !== 'submitted' && x.state !== 'not_applicable';
+    for (const k of [...naPicked]) if (!hist.some((x) => rowKey(x) === k && flaggable(x))) naPicked.delete(k);
+    const flagRows = (rows) => {
+      if (!rows.length) return;
+      const what = rows.length === 1 ? `${rows[0].platform}, ${monthName(rows[0].month)}` : `${rows.length} platform-months`;
+      const reason = prompt(`Mark ${what} as not applicable — won't be claimed. Undo any time.\n\nReason (optional), e.g. "outage didn't affect us":`, '');
+      if (reason === null) return;
+      act(async () => {
+        const failed = [];
+        for (const x of rows) {
+          try { await api('POST', '/api/sla/not-applicable', { month: x.month.slice(0, 7), platform: x.platform, reason }); naPicked.delete(rowKey(x)); }
+          catch (e) { failed.push(`${x.platform} ${x.month.slice(0, 7)}: ${e.message}`); }
+        }
+        if (failed.length) throw new Error(`Not marked — ${failed.join('; ')}`);
+        return { message: rows.length === 1 ? 'Marked not applicable.' : `${rows.length} marked not applicable.` };
+      });
+    };
+    const pickable = hist.filter(flaggable);
+    const bulkBar = pickable.length ? h('div', { class: 'row', style: 'gap:8px;align-items:center;margin:0 0 8px' },
+      h('button', { class: 'small secondary', type: 'button', disabled: !naPicked.size, onclick: () => flagRows(hist.filter((x) => naPicked.has(rowKey(x)))) },
+        `Mark selected not applicable${naPicked.size ? ` (${naPicked.size})` : ''}`),
+      naPicked.size ? h('button', { class: 'small secondary', type: 'button', onclick: () => { naPicked.clear(); draw(); } }, 'Clear selection') : null) : null;
+    const allBox = pickable.length ? h('input', { type: 'checkbox', 'aria-label': 'Select every row that can be marked not applicable', checked: pickable.every((x) => naPicked.has(rowKey(x))),
+      onchange: (e) => { for (const x of pickable) e.target.checked ? naPicked.add(rowKey(x)) : naPicked.delete(rowKey(x)); draw(); } }) : null;
+    const earlierPanel = h('section', { class: 'panel' },
+      h('h2', null, 'Earlier months'),
+      h('p', { class: 'muted' }, 'The 24 months before last month. Open one to see its periods, build the claim or mark it submitted. Flag the ones you won\x27t claim Not applicable here — tick several to flag them together — and they drop out of the list (the Not applicable filter brings them back).'),
+      bulkBar,
+      hist.length ? h('div', { class: 'table-wrap' }, h('table', null,
+        h('thead', null, h('tr', null, h('th', null, allBox), h('th', null, 'Month'), h('th', null, 'Platform'), h('th', null, 'Counted down'), h('th', null, 'Uptime'), h('th', null, 'Status'), h('th', null, ''))),
+        h('tbody', null, hist.map((x) => {
+          const [cls, label] = STATE_LABEL[x.state] || ['', x.state];
+          const k = rowKey(x);
+          return h('tr', null,
+            h('td', null, flaggable(x) ? h('input', { type: 'checkbox', 'aria-label': `Select ${x.platform}, ${monthName(x.month)}`, checked: naPicked.has(k), onchange: (e) => { e.target.checked ? naPicked.add(k) : naPicked.delete(k); draw(); } }) : null),
+            h('td', null, monthName(x.month)), h('td', null, x.platform), h('td', null, fmtDur(x.monthDowntimeSeconds)), h('td', null, `${Number(x.uptimePct).toFixed(3)}%`),
+            h('td', null, h('span', { class: `badge ${cls}` }, label),
+              x.refs.length ? h('div', { class: 'muted', style: 'font-size:12px' }, x.refs.map((r2) => `case #${r2}`).join(', ')) : null,
+              x.notApplicable?.reason ? h('div', { class: 'muted', style: 'font-size:12px' }, x.notApplicable.reason) : null),
+            h('td', null, h('div', { class: 'row', style: 'gap:4px;flex-wrap:nowrap' },
+              h('button', { class: 'small', type: 'button', onclick: () => { earlierMonth = x.month.slice(0, 7); draw().then(() => document.getElementById('slaopened')?.scrollIntoView()); } }, x.month.slice(0, 7) === earlierMonth ? 'Opened' : 'Open'),
+              flaggable(x) ? h('button', { class: 'small secondary', type: 'button', title: 'Won\x27t be claimed — drops out of the list. Undo any time.', onclick: () => flagRows([x]) }, 'Not applicable') : null,
+              x.state === 'not_applicable' ? h('button', { class: 'small secondary', type: 'button', onclick: () => act(() => api('POST', '/api/sla/not-applicable/undo', { month: x.month.slice(0, 7), platform: x.platform }), 'Not applicable undone.') }, 'Undo') : null)));
+        })))) : h('p', { class: 'muted', style: 'margin:0' }, (history || []).length ? 'Nothing to claim in these months — the rest is hidden by the filters above.' : 'Nothing is being watched yet.'));
 
     // ── API checks: PSArelay calls each platform's API itself (catches blips Kaseya never posts) ──
     const cerr = h('p', { class: 'error', role: 'alert' });
@@ -2063,13 +2149,17 @@ async function slaCredits(body) {
     const minor = h('input', { type: 'checkbox', id: 'slaminor', checked: s.countMinor });
     const net = h('input', { type: 'checkbox', id: 'slanet', checked: s.includeNetworkOnly });
     const ref = h('textarea', { id: 'slaref', rows: 3, style: 'width:100%' }); ref.value = s.reference;
+    const accName = h('input', { type: 'text', id: 'slaaccn', value: s.accountName || '', maxlength: 200, placeholder: 'Company name on the Kaseya account' });
+    const accId = h('input', { type: 'text', id: 'slaacci', value: s.accountId || '', maxlength: 100, placeholder: 'Kaseya account / customer number' });
+    const accMgr = h('input', { type: 'text', id: 'slaaccm', value: s.accountManager || '', maxlength: 200, placeholder: 'Name <email>' });
+    const impact = h('textarea', { id: 'slaimpact', rows: 3, style: 'width:100%', placeholder: 'Datto RMM: we manage Mac endpoints for several clients and keep an Apple test lab to reproduce issues' }); impact.value = s.platformImpact || '';
     const viaPortal = h('input', { type: 'radio', name: 'sladeliv', id: 'sladp', value: 'portal', checked: s.delivery !== 'email' });
     const viaEmail = h('input', { type: 'radio', name: 'sladeliv', id: 'slade', value: 'email', checked: s.delivery === 'email' });
     const portal = h('input', { type: 'text', inputmode: 'url', spellcheck: 'false', id: 'slaportal', value: s.portalUrl || '', placeholder: 'https://… (the page where you open the claim)' });
     const settingsForm = h('form', { class: 'panel', onsubmit: async (e) => {
       e.preventDefault(); err.textContent = '';
       try {
-        await api('PUT', '/api/sla/settings', { enabled: en.checked, delivery: viaEmail.checked ? 'email' : 'portal', portalUrl: portal.value, to: to.value, cc: cc.value, thresholdMinutes: Number(th.value), committedUptimePct: up.value === '' ? null : Number(up.value), countMinor: minor.checked, includeNetworkOnly: net.checked, reference: ref.value });
+        await api('PUT', '/api/sla/settings', { enabled: en.checked, delivery: viaEmail.checked ? 'email' : 'portal', portalUrl: portal.value, to: to.value, cc: cc.value, thresholdMinutes: Number(th.value), committedUptimePct: up.value === '' ? null : Number(up.value), countMinor: minor.checked, includeNetworkOnly: net.checked, reference: ref.value, accountName: accName.value, accountId: accId.value, accountManager: accMgr.value, platformImpact: impact.value });
         toast('Saved.'); await draw();
       } catch (x) { err.textContent = x.message; }
     } },
@@ -2087,7 +2177,13 @@ async function slaCredits(body) {
         h('div', null, h('label', { for: 'slaup' }, 'Uptime in your agreement %'), up)),
       h('label', { for: 'slaminor', style: 'display:flex;gap:8px;align-items:center;font-weight:400;margin-top:8px' }, minor, 'Also count minor incidents (degraded performance) — major and critical always count'),
       h('label', { for: 'slanet', style: 'display:flex;gap:8px;align-items:center;font-weight:400;margin-top:4px' }, net, 'Also count measured Autotask outages with no HTTP answer (could be this server\'s own connection)'),
-      h('label', { for: 'slaref', style: 'margin-top:8px' }, 'Account reference (put in each email: company, account number, agreement)'), ref,
+      h('p', { class: 'muted', style: 'margin:12px 0 4px' }, 'Kaseya\x27s portal sends every ticket to the product\x27s support team, which can\x27t handle credits. Each claim starts with "transfer to Billing, do not close" and numbered steps for the support engineer (transfer it to Billing, copy your Account Manager, keep it open until Billing confirms), then these details.'),
+      h('div', { class: 'row' },
+        h('div', { style: 'flex:1;min-width:200px' }, h('label', { for: 'slaaccn' }, 'Account name'), accName),
+        h('div', { style: 'flex:1;min-width:160px' }, h('label', { for: 'slaacci' }, 'Account number'), accId),
+        h('div', { style: 'flex:1;min-width:200px' }, h('label', { for: 'slaaccm' }, 'Account Manager'), accMgr)),
+      h('label', { for: 'slaimpact', style: 'margin-top:8px' }, 'Impact on us, per platform (one line each: "Platform: what an outage means for us")'), impact,
+      h('label', { for: 'slaref', style: 'margin-top:8px' }, 'Other reference lines (agreement, PO…; put in each claim)'), ref,
       h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { class: 'primary', type: 'submit' }, 'Save settings')), err);
 
     // ── Microsoft 365 mailbox (only for "Submit claims by: email") ──
@@ -2119,8 +2215,10 @@ async function slaCredits(body) {
       h('h1', null, 'SLA credits'),
       h('p', { class: 'muted' }, 'Downtime on the Kaseya platforms you watch is logged from three sources: incidents Kaseya publishes on its status page, this server\'s own API checks (every minute), and the Autotask outages it sees in its normal traffic. On the 1st, each platform whose downtime last month reaches the threshold gets a credit request drafted here — submit it in Kaseya\'s portal (copy and paste) or, if you chose email, send it from your Microsoft 365 mailbox. New incidents on the platforms you watch and failing API checks are sent to Notifications as they happen. Major and critical incidents count; minor ones and advisories are listed apart.'),
       watching ? null : h('div', { class: 'banner' }, 'Nothing is being watched yet — tick your platforms under "What to watch".'),
+      filterBar,
       claimPanels,
       monthPanels,
+      earlierPanel,
       checksForm,
       usagePanel,
       alertsPanel,

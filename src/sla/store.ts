@@ -10,7 +10,7 @@ import { decryptSecret, encryptSecret, secretKeyStatus } from '../security/secre
 import { outageStatus } from '../services/upstream-guard.js';
 import { notify } from '../services/notifier.js';
 import {
-  AUTOTASK_PLATFORM, buildClaim, matchIncident, periodsFromApiChecks, type ApiCheckOutageRow, DEFAULT_MONITOR, DEFAULT_SLA_SETTINGS, monthStart, nextMonth, periodsFromIncidents, periodsFromOutages, previousMonth,
+  AUTOTASK_PLATFORM, buildClaim, EARLIER_MONTHS_MAX, matchIncident, periodsFromApiChecks, type ApiCheckOutageRow, DEFAULT_MONITOR, DEFAULT_SLA_SETTINGS, monthStart, nextMonth, periodsFromIncidents, periodsFromOutages, previousMonth,
   validEmail, watchedPlatforms, type ClaimDraft, type ClaimPeriod, type IncidentRow, type OutageRow, type SlaSettings, type Submission,
 } from './claim.js';
 import { DEFAULT_API_CHECKS, runDueChecks, type CheckState, type ProbeResult } from './api-checks.js';
@@ -30,6 +30,32 @@ export interface ClaimRow {
   /** Migration 0030: the periods it covers, and the submission's details. */
   periodKeys: string[]; submittedOn: string | null; note: string | null; outcome: 'credited' | 'denied' | null; creditAmount: number | null;
   outcomeAt: string | null; outcomeBy: string | null; updatedBy: string | null;
+}
+
+/**
+ * Where a platform's month stands: `not_applicable` (marked so, or a dismissed draft), `draft` (a claim drafted, not
+ * submitted), `open` (qualifies, nothing drafted), `submitted` (claimed, nothing more qualifies), `under` (downtime below
+ * the threshold) or `none`.
+ */
+export type MonthState = 'not_applicable' | 'draft' | 'open' | 'submitted' | 'under' | 'none';
+export interface MonthStatus {
+  state: MonthState;
+  notApplicable: { by: string | null; reason: string | null; at: string } | null;
+  refs: string[];
+}
+export interface HistoryRow extends MonthStatus {
+  month: string; platform: string; downtimeSeconds: number; monthDowntimeSeconds: number; countedPeriods: number; uptimePct: number;
+}
+
+export function monthState(d: Pick<ClaimDraft, 'qualifies' | 'monthDowntimeSeconds'>, rows: ClaimRow[]): MonthStatus {
+  const sent = rows.filter((c) => c.status === 'sent');
+  const refs = sent.map((c) => c.sentRef).filter((x): x is string => !!x);
+  const last = rows[rows.length - 1];
+  if (rows.some((c) => c.status === 'draft' || c.status === 'sending')) return { state: 'draft', notApplicable: null, refs };
+  if (last?.status === 'dismissed') return { state: 'not_applicable', notApplicable: { by: last.dismissedBy, reason: last.note, at: last.updatedAt }, refs };
+  if (d.qualifies) return { state: 'open', notApplicable: null, refs };
+  if (sent.length) return { state: 'submitted', notApplicable: null, refs };
+  return { state: d.monthDowntimeSeconds > 0 ? 'under' : 'none', notApplicable: null, refs };
 }
 
 /** What an admin enters when marking a claim submitted (or editing it later). */
@@ -283,6 +309,81 @@ export class SlaStore {
     );
     if (!r.rows[0]) throw new SlaInputError('This claim changed meanwhile — reload the page.');
     return toClaim(r.rows[0]);
+  }
+
+  /**
+   * Not applicable: the platform's month is not to be claimed (e.g. the outage didn't touch us). Stored as a dismissed
+   * claim with the reason in `note`, so the 1st-of-month draft never brings it back; Build claim draft does.
+   */
+  async markNotApplicable(month: string | Date, platform: string, reason: unknown, by: string, now = Date.now()): Promise<ClaimRow> {
+    const why = reason == null ? '' : String(reason).trim().slice(0, 500);
+    const [draft] = await this.draftsFor(month, now, platform);
+    if (!draft) throw new SlaInputError(`${platform || 'That platform'} isn't being watched.`);
+    const rows = await this.claimsOf(draft.month, draft.platform);
+    if (rows.some((c) => c.status === 'sending')) throw new SlaInputError('This claim is being sent right now.');
+    let target = rows.find((c) => c.status === 'draft') ?? rows.filter((c) => c.status === 'dismissed').pop() ?? null;
+    if (!target) {
+      if (draft.submissions.length && !draft.countedIncidents) throw new SlaInputError(`Every counted ${platform} period in ${draft.monthLabel} is already in a submitted claim.`);
+      target = await this.saveDraft(draft, { force: true });
+      if (!target) throw new SlaInputError('This claim changed meanwhile — reload the page.');
+    }
+    const r = await this.db.query(
+      `UPDATE sla_claim SET status = 'dismissed', dismissed_by = $3, note = $4, updated_by = $3, updated_at = now()
+       WHERE tenant = $1 AND id = $2 AND status IN ('draft', 'dismissed') RETURNING *`,
+      [this.tenant, target.id, by, why || null],
+    );
+    if (!r.rows[0]) throw new SlaInputError('This claim changed meanwhile — reload the page.');
+    return toClaim(r.rows[0]);
+  }
+
+  /** Undo Not applicable: the month's dismissed claims for the platform are removed (submitted ones stay). */
+  async clearNotApplicable(month: string | Date, platform: string): Promise<number> {
+    const r = await this.db.query(`DELETE FROM sla_claim WHERE tenant = $1 AND month = $2 AND platform = $3 AND status = 'dismissed'`,
+      [this.tenant, monthStart(month).toISOString().slice(0, 10), platform]);
+    return r.rowCount ?? 0;
+  }
+
+  /** Every claim row of one month (any status), per platform, in part order. */
+  async claimRowsOf(month: string | Date): Promise<Map<string, ClaimRow[]>> {
+    const r = await this.db.query(`SELECT * FROM sla_claim WHERE tenant = $1 AND month = $2 ORDER BY platform, part`, [this.tenant, monthStart(month).toISOString().slice(0, 10)]);
+    const out = new Map<string, ClaimRow[]>();
+    for (const c of r.rows.map(toClaim)) out.set(c.platform, [...(out.get(c.platform) ?? []), c]);
+    return out;
+  }
+
+  /**
+   * The months before last month (up to `back` months ago), every watched platform: downtime and where its claim
+   * stands. One read of each log for the whole range; Autotask periods skip the usage evidence (it's only detail).
+   */
+  async history(now = Date.now(), back = EARLIER_MONTHS_MAX): Promise<HistoryRow[]> {
+    const thisMonth = monthStart(new Date(now));
+    const first = new Date(Date.UTC(thisMonth.getUTCFullYear(), thisMonth.getUTCMonth() - back, 1));
+    const end = previousMonth(thisMonth);
+    const settings = await this.load();
+    const platforms = watchedPlatforms(settings.monitor, settings.apiChecks);
+    if (!platforms.length || first >= end) return [];
+    const [a, b] = [first.toISOString(), end.toISOString()];
+    const [outages, incidents, checkRows, claimRows] = await Promise.all([
+      settings.monitor.measuredAutotask ? this.outages(a, b) : Promise.resolve([]),
+      settings.monitor.platforms.length + settings.monitor.components.length > 0 ? this.incidents(a, b) : Promise.resolve([]),
+      settings.apiChecks.autotask || settings.apiChecks.http.length ? this.checkOutages(a, b) : Promise.resolve([]),
+      this.db.query(`SELECT * FROM sla_claim WHERE tenant = $1 AND month >= $2 AND month < $3 ORDER BY month, platform, part`, [this.tenant, a.slice(0, 10), b.slice(0, 10)]).then((r) => r.rows.map(toClaim)),
+    ]);
+    const periods = new Map(platforms.map((p) => [p, [
+      ...(p === AUTOTASK_PLATFORM && settings.monitor.measuredAutotask ? periodsFromOutages(outages, settings, now) : []),
+      ...periodsFromIncidents(incidents, p, settings, now),
+      ...periodsFromApiChecks(checkRows, p, settings, now),
+    ]]));
+    const out: HistoryRow[] = [];
+    for (let m = previousMonth(end); m >= first; m = previousMonth(m)) {
+      const iso = m.toISOString().slice(0, 10);
+      for (const p of platforms) {
+        const rows = claimRows.filter((c) => c.month === iso && c.platform === p);
+        const d = buildClaim(p, periods.get(p) ?? [], m, settings, now, rows.filter((c) => c.status === 'sent').map(toSubmission));
+        out.push({ month: iso, platform: p, downtimeSeconds: d.downtimeSeconds, monthDowntimeSeconds: d.monthDowntimeSeconds, countedPeriods: d.countedIncidents, uptimePct: d.uptimePct, ...monthState(d, rows) });
+      }
+    }
+    return out;
   }
 
   async dismiss(id: number, by: string): Promise<void> {

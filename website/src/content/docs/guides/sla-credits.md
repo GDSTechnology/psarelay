@@ -155,15 +155,43 @@ On the 1st of each month at 06:00 UTC, PSArelay looks at last month. Each watche
 downtime reaches your threshold gets its own draft. The **SLA credit claim ready** notification tells you they're
 waiting. Each draft includes:
 
-- the total downtime and the measured uptime percentage;
-- the uptime figure from your agreement, if you entered one;
-- your account reference;
+- a banner (**billing request — please transfer to Billing — do not close**) and three numbered steps for the
+  support engineer who gets it. Kaseya's portal sends every ticket to the product's support team, which can't
+  handle credits and has closed such tickets after saying it was transferring them. The steps say: no
+  troubleshooting is needed; transfer the ticket to Billing and copy your Account Manager (named, if you filled it
+  in); keep the ticket open until Billing confirms the credit, and if it can't be transferred, reply with the
+  Billing ticket number or contact rather than closing it;
+- your account name, account number and Account Manager, then a short summary: product, month, counted downtime,
+  uptime against your agreement, and the credit requested;
+- **Impact on us** for that platform, if you filled it in;
+- your other reference lines;
 - one line per period: when it started and ended, how long it lasted, Kaseya's incident title, impact and link (or
   PSArelay's measured status codes and modules).
 
-Edit the subject and text if you want, then **Save changes**. **Dismiss** drops a draft you don't want to submit.
+The subject starts with `[Billing — please transfer, do not close]`. A draft built before this change keeps its
+old text: **Build claim draft** again to refresh it. Edit the subject and text if you want, then **Save changes**.
 **Build claim draft** makes or refreshes a draft for this month or last month at any time. A submitted claim is
 kept as it is and never rebuilt. A new draft only covers periods that aren't already in a submitted claim.
+
+**Not applicable** (under a platform's month, or on a draft) marks a month you won't claim, with an optional reason,
+for example "the outage didn't affect us". The draft on the 1st doesn't bring it back. **Undo**, or **Build claim
+draft**, makes it claimable again.
+
+**Earlier months** lists the 24 months before last month, one row per watched platform, with where each stands:
+qualifies but not claimed, draft, submitted (with the case number), not applicable (with the reason) or under the
+threshold. **Open** shows that month with the same buttons. This is for an outage that was never claimed, for
+example one from before PSArelay was set up or before you ticked the platform. Only incidents PSArelay has read are
+there: on its first read it picks up Kaseya's 50 most recent incidents, so an older outage may be missing. Check
+the vendor's deadline for claims before relying on an old month.
+
+To keep the list clean, flag the months you won't claim straight from it: **Not applicable** on a row, or tick
+several rows (the box in the header ticks them all) and **Mark selected not applicable** to flag them with one
+reason. Flagged rows drop out of the list; tick **Not applicable** under **Show** to see them again, each with an
+**Undo**.
+
+**Show** at the top of the page hides what needs nothing more. By default only months and claims that still need
+something are shown; tick **Submitted**, **Not applicable** or **Under the threshold / nothing logged** to see those
+too. This month and an earlier month you opened always show every platform. The choice is kept in your browser.
 
 ## Submitting a claim
 
@@ -222,7 +250,12 @@ Then fill in **Claim settings**:
 - **Email to** and **Cc**: needed for email, optional otherwise.
 - **Claim from (minutes down)**: the threshold.
 - **Uptime in your agreement %**: optional.
-- **Account reference**: your company name, account number and so on, put in every claim.
+- **Account name**, **Account number** and **Account Manager**: at the top of every claim, so support can pass it to
+  Billing without asking.
+- **Impact on us, per platform**: one line per platform, for example
+  `Datto RMM: we manage Mac endpoints for several clients and keep an Apple test lab to reproduce issues`. It goes in
+  that platform's claims.
+- **Other reference lines**: agreement, PO and so on, put in every claim.
 
 SLA credits need Postgres and migrations `0027`, `0028` and `0030`, which `update-psarelay` runs for you. The server needs outbound
 HTTPS to `status.kaseya.com` and to each API it checks. `SLA_STATUS_PAGE_URL` changes the status page's address.
