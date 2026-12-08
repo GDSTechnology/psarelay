@@ -10,6 +10,34 @@ Each entry lists the merge commit and the PR number. Brief section references
 
 ---
 
+## Unreleased — 2026-12-07 — SLA credits: earlier months, Not applicable, filters, claims that reach Billing
+
+- **Why:** Kaseya's *DattoRMM - All Platforms - MacOS Agent Connectivity Issues* (critical, 2–21 October 2026; macOS
+  machines unreachable and Apple flagging the Datto RMM agent as malware) was logged, but the SLA credits page only
+  showed this month and last month, so October could never be claimed. And Kaseya's portal now sends every ticket to
+  the product's support team: November's Datto RMM and ConnectBooster claims both came back "we can't process credits
+  here", waiting for a transfer to Billing.
+- **Earlier months:** a list of the 24 months before last month, per watched platform, with its state (qualifies,
+  draft, submitted + case number, not applicable + reason, under the threshold). **Open** shows the month with Build
+  claim draft / Mark as submitted. `GET /api/sla/history`, `GET /api/sla?month=YYYY-MM`. Rows can be flagged
+  **Not applicable** from the list — one at a time, or ticked and flagged together with one reason — and drop out
+  of it; **Undo** on a not-applicable row.
+- **Not applicable:** a platform's month that won't be claimed, with an optional reason; the 1st-of-month draft skips
+  it, **Undo** reverses it. Replaces **Dismiss** on drafts. `POST /api/sla/not-applicable` (`/undo`).
+- **Show filters:** submitted, not applicable and quiet months (and their claims) are hidden unless ticked; kept in the
+  browser.
+- **Claim text:** subject `[Billing — please transfer, do not close] SLA credit request — …`; opens with a
+  "transfer to Billing, do not close" banner and numbered steps for the support engineer (no troubleshooting;
+  transfer to Billing and copy our Account Manager; keep the ticket open until Billing confirms the credit, or reply
+  with the Billing ticket / contact instead of closing); then account name, account number, Account Manager (new settings) and a summary
+  (product, month, downtime, uptime vs agreement, credit requested); then **Impact on us** from a new per-platform
+  setting; asks which invoice the credit goes on. A period over several days now shows its end date (it showed only
+  the time).
+- Tests: `monthsToShow`, the October incident in full, Not applicable / undo / refused when all submitted, history
+  states, the routing text and the new settings. No migration.
+
+---
+
 ## v6.38.0 — 2026-12-07 — Service changes: log Kaseya's changes of service / contract, remind before they take effect, track the case
 
 - **Why:** Kaseya announces price, terms, limits and retention changes by in-app banner, email or release note, each

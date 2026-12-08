@@ -58,6 +58,13 @@ export interface SlaSettings {
   thresholdMinutes: number;
   /** Account / agreement reference lines put in the email (e.g. company name, account number). */
   reference: string;
+  /** The company name on the Kaseya account, the account / customer number and the Account Manager (name, email) — at
+   *  the top of every claim, so a product support team can hand it to Billing without asking. Empty = left out. */
+  accountName: string;
+  accountId: string;
+  accountManager: string;
+  /** What each platform means for us, one line per platform ("Datto RMM: …"), put in that platform's claims as "Impact on us". */
+  platformImpact: string;
   /** The uptime the agreement commits to (e.g. 99.9), quoted in the email; null = not quoted. */
   committedUptimePct: number | null;
   /** Count measured Autotask outages with no HTTP answer too (they may be this server's own connection). */
@@ -75,7 +82,7 @@ export interface SlaSettings {
 
 export const DEFAULT_MONITOR: MonitorSelection = { measuredAutotask: true, platforms: [], components: [] };
 export const DEFAULT_SLA_SETTINGS: SlaSettings = {
-  enabled: false, delivery: 'portal', portalUrl: '', to: [], cc: [], thresholdMinutes: 5, reference: '', committedUptimePct: null, includeNetworkOnly: false, countMinor: false, usageAlertPct: 60, monitor: DEFAULT_MONITOR, apiChecks: DEFAULT_API_CHECKS, overrides: {},
+  enabled: false, delivery: 'portal', portalUrl: '', to: [], cc: [], thresholdMinutes: 5, reference: '', accountName: '', accountId: '', accountManager: '', platformImpact: '', committedUptimePct: null, includeNetworkOnly: false, countMinor: false, usageAlertPct: 60, monitor: DEFAULT_MONITOR, apiChecks: DEFAULT_API_CHECKS, overrides: {},
 };
 
 /** One period on the claim. */
@@ -166,6 +173,27 @@ export function monthStart(m: string | Date): Date {
 export const nextMonth = (d: Date): Date => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1));
 export const previousMonth = (d: Date): Date => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1, 1));
 export const monthLabel = (d: Date): string => d.toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+
+/** How far back the SLA page can open an earlier month (the incident log keeps every month). */
+export const EARLIER_MONTHS_MAX = 24;
+
+/**
+ * The months the SLA page shows: this month, last month, and optionally one earlier month an admin picked
+ * (e.g. an outage that ran before the feature was deployed). Throws on a picked month that is not YYYY-MM,
+ * not before last month, or more than EARLIER_MONTHS_MAX months back.
+ */
+export function monthsToShow(now: Date, picked?: string | null): Date[] {
+  const thisMonth = monthStart(now);
+  const lastMonth = previousMonth(thisMonth);
+  const out = [thisMonth, lastMonth];
+  if (!picked) return out;
+  const m = monthStart(picked);
+  const back = (thisMonth.getUTCFullYear() - m.getUTCFullYear()) * 12 + thisMonth.getUTCMonth() - m.getUTCMonth();
+  if (back < 2) throw new Error('pick a month before last month; this month and last month are always shown');
+  if (back > EARLIER_MONTHS_MAX) throw new Error(`pick a month within the last ${EARLIER_MONTHS_MAX} months`);
+  out.push(m);
+  return out;
+}
 
 /** "1 h 4 min", "3 min 10 s", "40 s". */
 export function duration(seconds: number): string {
@@ -301,21 +329,49 @@ export function buildClaim(platform: string, periods: Array<Omit<ClaimPeriod, 's
   const notCounted = open.filter((i) => !i.counted);
   const earlier = submissions.filter((x) => incidents.some((i) => i.claimedBy?.claimId === x.id) || x.periodKeys.length);
   const label = monthLabel(from);
-  const subject = `SLA credit request — ${platform} downtime, ${label}${earlier.length ? ' (further periods)' : ''}`;
+  const subject = `[Billing — please transfer, do not close] SLA credit request — ${platform} downtime, ${label}${earlier.length ? ' (further periods)' : ''}`;
   const refs = earlier.map((x) => x.ref ? `case ${x.ref}` : `submitted ${x.submittedOn ?? x.sentAt?.slice(0, 10) ?? ''}`.trim());
 
   const line = (i: ClaimPeriod) => [
-    `  ${utc(Date.parse(i.start))} – ${utc(Date.parse(i.end)).slice(11)}  ${duration(i.seconds).padEnd(12)} ${i.source !== 'status_page' ? '[our measurement] ' : ''}${i.title}`,
+    // The end's date only when it differs from the start's (a period over several days).
+    `  ${utc(Date.parse(i.start))} – ${utc(Date.parse(i.end)).slice(utc(Date.parse(i.end)).slice(0, 10) === utc(Date.parse(i.start)).slice(0, 10) ? 11 : 0)}  ${duration(i.seconds).padEnd(12)} ${i.source !== 'status_page' ? '[our measurement] ' : ''}${i.title}`,
     `      ${i.detail}${i.link ? `  ${i.link}` : ''}${i.note ? `  (${i.note})` : ''}`,
   ].join('\n');
   const hasStatus = open.some((i) => i.source === 'status_page');
   const hasMeasured = open.some((i) => i.source === 'measured');
   const hasChecks = open.some((i) => i.source === 'api_check');
+  const impact = impactFor(s.platformImpact ?? '', platform);
+  const account = [
+    s.accountName ? `  Account:          ${s.accountName}` : null,
+    s.accountId ? `  Account number:   ${s.accountId}` : null,
+    s.accountManager ? `  Account Manager:  ${s.accountManager}` : null,
+  ].filter((x): x is string => !!x);
   const body = [
-    'Hello Kaseya Support,',
+    // Kaseya's portal routes every ticket to the product's support team, which can't handle credits: say where it goes.
+    // Support has answered such tickets with "we can't process credits, transferring" and closed them: the steps say
+    // what to do instead, in order, and that the ticket stays open until Billing confirms.
+    '*** BILLING REQUEST: SLA SERVICE CREDIT. PLEASE TRANSFER TO BILLING. DO NOT CLOSE. ***',
+    '',
+    `To the ${platform} Support engineer receiving this:`,
+    '  1. This is a billing request, not a technical issue. No troubleshooting is needed.',
+    `  2. Please transfer this ticket to the Kaseya Billing team and copy our Account Manager${s.accountManager ? ` (${s.accountManager})` : ''}.`,
+    `     Kaseya's portal does not let customers open a ticket with Billing directly, so it reaches ${platform} Support first.`,
+    '  3. Please keep this ticket open until Billing has confirmed the credit. If it cannot be transferred, reply with',
+    '     the Billing ticket number or contact it was passed to, rather than closing it.',
+    '',
+    ...account,
+    `  Product:          ${platform}`,
+    `  Month:            ${label}`,
+    `  Counted downtime: ${duration(downtimeSeconds)} over ${counted.length} period${counted.length === 1 ? '' : 's'}${earlier.length ? ' (not in our earlier request)' : ''}`,
+    `  Availability:     ${uptimePct.toFixed(3)}%${s.committedUptimePct != null ? ` (agreement: ${s.committedUptimePct}%)` : ''}`,
+    '  Requested:        the service credit our agreement provides for this downtime',
+    ...(earlier.length ? [`  Earlier request:  ${refs.join(', ')}`] : []),
+    ...(s.reference.trim() ? ['', ...s.reference.trim().split(/\r?\n/)] : []),
+    ...(impact ? ['', 'Impact on us:', ...impact.split(/\r?\n/).map((x) => `  ${x}`)] : []),
+    '',
+    'Hello Kaseya Billing,',
     '',
     `We are requesting a service credit under our ${platform} service level agreement for ${label}.`,
-    ...(s.reference.trim() ? ['', ...s.reference.trim().split(/\r?\n/)] : []),
     '',
     ...(earlier.length
       ? [
@@ -335,7 +391,7 @@ export function buildClaim(platform: string, periods: Array<Omit<ClaimPeriod, 's
     ...(hasStatus ? ['Incidents are as published on status.kaseya.com, from their start to their resolution.'] : []),
     ...(hasMeasured ? ['Our measured periods run from when our Autotask API integration detected failures across several modules to when a call next succeeded.'] : []),
     ...(hasChecks ? ['Our API check calls the service every minute (every 15 seconds while it fails); a period runs from the first failed check to the first successful one.'] : []),
-    'Please confirm the credit and how it will be applied, or let us know what else you need from us.',
+    'Please confirm the credit, the amount and how it will be applied (which invoice), or let us know what else you need from us.',
     '',
     'Thank you.',
   ].join('\n');
@@ -345,6 +401,14 @@ export function buildClaim(platform: string, periods: Array<Omit<ClaimPeriod, 's
     downtimeSeconds, monthDowntimeSeconds, uptimePct, qualifies: downtimeSeconds >= s.thresholdMinutes * 60 && downtimeSeconds > 0,
     submissions, subject, bodyText: body,
   };
+}
+
+/** The "Platform: text" lines of the impact setting that name this platform (case ignored), text only. */
+export function impactFor(lines: string, platform: string): string {
+  const want = platform.trim().toLowerCase();
+  return lines.split(/\r?\n/).map((l) => /^\s*([^:]+):\s*(.+)$/.exec(l))
+    .filter((m): m is RegExpExecArray => !!m && m[1]!.trim().toLowerCase() === want)
+    .map((m) => m[2]!.trim()).join('\n');
 }
 
 /** Settings from console input (throws a plain message on a bad value). Unknown fields are ignored; `monitor` is resolved by the caller. */
@@ -380,6 +444,10 @@ export function settingsFromInput(b: Record<string, unknown>, prev: SlaSettings)
     cc: 'cc' in b ? list(b.cc, 'Cc') : prev.cc,
     thresholdMinutes: 'thresholdMinutes' in b ? Math.round(n(b.thresholdMinutes, 'Threshold (minutes)', 0, 10_000)) : prev.thresholdMinutes,
     reference: 'reference' in b ? String(b.reference ?? '').slice(0, 1000) : prev.reference,
+    accountName: 'accountName' in b ? String(b.accountName ?? '').trim().slice(0, 200) : prev.accountName ?? '',
+    accountId: 'accountId' in b ? String(b.accountId ?? '').trim().slice(0, 100) : prev.accountId ?? '',
+    accountManager: 'accountManager' in b ? String(b.accountManager ?? '').trim().slice(0, 200) : prev.accountManager ?? '',
+    platformImpact: 'platformImpact' in b ? String(b.platformImpact ?? '').slice(0, 4000) : prev.platformImpact ?? '',
     committedUptimePct: 'committedUptimePct' in b ? (b.committedUptimePct == null || b.committedUptimePct === '' ? null : n(b.committedUptimePct, 'Committed uptime %', 90, 100)) : prev.committedUptimePct,
     includeNetworkOnly: bool('includeNetworkOnly'),
     countMinor: bool('countMinor'),

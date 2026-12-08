@@ -486,6 +486,27 @@ connection). Kaseya's impact rating is not always right — a long feature bug c
 "Minor" — so every period has a **Count / Don't count** switch (kept in the settings, logged). Overlaps are merged
 and clipped to the month.
 
+The page shows this month and last month. **Earlier months** (`GET /api/sla/history`, `SlaStore.history`: one read
+of each log for the range) lists the 24 months before that per platform with a state (`monthState`: `open`,
+`draft`, `submitted`, `not_applicable`, `under`, `none`); **Open** adds that month to the page
+(`GET /api/sla?month=YYYY-MM`, `monthsToShow`). `kaseya_incident` keeps every incident read; the status page's
+recent feed holds Kaseya's 50 latest, so incidents older than that at the first read are not there. Rows with
+counted downtime that aren't submitted or already not applicable can be flagged Not applicable from the list, one at
+a time or ticked together (the page posts `/api/sla/not-applicable` once per row and reports any that fail); a
+not-applicable row has **Undo**.
+
+**Not applicable** (`POST /api/sla/not-applicable` {month, platform, reason}, `.../undo`) is a dismissed `sla_claim`
+with the reason in `note`; the 1st-of-month draft skips it, Build claim draft or Undo (deletes the month's dismissed
+rows) reverses it. Logged as `sla.not_applicable` / `sla.not_applicable_cleared`. The **Show** filters (submitted /
+not applicable / quiet) are kept in the browser (`localStorage` `psarelay.sla.filter`).
+
+Claim text: a "transfer to Billing, do not close" banner and three numbered steps for the support engineer first
+(Kaseya's portal sends every ticket to product support, which has closed credit tickets after saying it would
+transfer them): no troubleshooting; transfer to Billing and copy the Account Manager; keep it open until Billing
+confirms, or reply with the Billing ticket / contact. Then
+`accountName`, `accountId`, `accountManager` and a summary, then the platform's line from `platformImpact`
+("Platform: text", `impactFor`), then the periods. Subject `[Billing — please transfer, do not close] SLA credit request — …`.
+
 On the 1st at 06:00 UTC, when **Draft last month's claims** is on, each watched platform whose counted downtime
 reaches the threshold gets a draft (`sla_claim`, one per month and platform) and the **SLA credit claim ready**
 notification fires. **Claim settings → Submit claims by** picks how it reaches Kaseya: **Kaseya's portal** (default —
