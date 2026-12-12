@@ -101,6 +101,7 @@ import { reportToolHandlers } from '../reports/tools.js';
 import { commerceToolHandlers } from '../commerce/tools.js';
 import { setupToolHandlers } from '../setup/tools.js';
 import { captureGap, gapToolHandlers } from '../gaps/tools.js';
+import { integrationAlertHandlers } from '../services/integration-alerts.js';
 import { pax8ToolHandlers } from '../vendors/pax8-tools.js';
 import { contractToolHandlers } from '../vendors/contract-tools.js';
 import {
@@ -1527,6 +1528,8 @@ export class AutotaskToolHandler {
       ...setupToolHandlers(s),
       // Capability gaps → console Requests page.
       ...gapToolHandlers(() => getPool(this.logger)),
+      // Our other integrations (booking app) → the alert channels.
+      ...integrationAlertHandlers(),
       // Connection
       ['autotask_get_api_usage', async () => {
         const r = await s.getApiUsage();

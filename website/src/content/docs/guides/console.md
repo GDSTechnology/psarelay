@@ -19,7 +19,7 @@ Tunnel.
 | **Microsoft 365** | Copilot single sign-on: setup values, trusted tenants, and which staff are linked to their Autotask user or waiting to be linked. |
 | **Setup** | Connection and API user, live read-permission probes per module (Ready / Blocked / Not fully checked) with the write access each needs, mirror backfill progress, and copy-ready steps to connect ChatGPT, Claude and n8n. |
 | **Bulk jobs** | Prepare, review, approve, start, pause, resume, retry, cancel and archive mass changes, with live progress and per-record lists. Plus *When does the team work?* — activity per hour by person, integration or this MCP, with a drill-down by hour. |
-| **Notifications** | Discord, Teams or Slack channels for events such as backpressure, login holds, overdue billing exceptions and bulk-job pauses. |
+| **Notifications** | Discord, Teams or Slack channels for events such as backpressure, login holds, overdue billing exceptions and bulk-job pauses, plus problems another integration reports (the booking app's Outlook sync check). |
 | **Settings** | Switches applied **without a restart**: read-only mode, serving reads from the mirror, sync thresholds, caller names, the actor registry, which AI clients may connect. |
 | **Plan** | The licence: modules, trial days left, read-only state, and *Choose a plan*. |
 | **Users / Activity** | Console users and the audit log of everything done in the console. |

@@ -13,6 +13,20 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
+## Unreleased — 2026-12-12 — Alerts from the booking app: Autotask's Outlook sync
+
+- **Why:** on 11 December Autotask's Exchange sync stopped at 9:40 for everyone, and the travel and close-out calls
+  of new visits never reached Outlook. Nobody noticed. Autotask's API has no sync status. The booking app now checks
+  the effect every 20 minutes, and the team wants that in the Discord / Teams alerts.
+- **New tool `autotask_integration_alert`** (`src/services/integration-alerts.ts`): an integration reports a fixed
+  event (`outlook_sync.stalled`, `outlook_sync.partial`, `outlook_sync.ok`), with a key, detail, up to 10 fields and
+  an https link. It is refused for a person's sign-in (resource token, Copilot, OAuth), so a chat can't post to the
+  channels. Writes nothing to Autotask; exempt from idempotency replay.
+- **New notification events** `integration.outlook_sync` (warning) and `integration.outlook_sync_ok` (info, clears
+  the first, so every channel that heard the stall hears the all-clear). Tick them under Notifications.
+
+---
+
 ## v6.36.1 — 2026-12-07 — SLA credits: earlier months, Not applicable, filters, claims that reach Billing
 
 - **Why:** Kaseya's *DattoRMM - All Platforms - MacOS Agent Connectivity Issues* (critical, 2–21 October 2026; macOS

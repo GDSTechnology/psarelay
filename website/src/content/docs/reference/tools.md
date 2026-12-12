@@ -46,6 +46,7 @@ Connection testing and field/picklist discovery
 | `autotask_test_connection` | read-only | Test Autotask API connection |
 | `autotask_setup_check` | read-only | Is this PSArelay instance connected, and is its Autotask API user allowed to do what each module needs? Signs in (one usage read), names the API user, then probes READ access live for every entity the modules use — on… |
 | `autotask_report_gap` | writes | Tell the MCP’s builders what you could NOT do. |
+| `autotask_integration_alert` | writes | For integrations only (the booking app): send a fixed alert (Outlook sync stalled / not reaching someone / working again) to the Notifications channels. Refused for a person’s sign-in. |
 | `autotask_get_api_usage` | read-only | Autotask API budget (read-only, one upstream call). |
 | `autotask_get_actor_roster` | read-only | Who is a person and who is automation: every Autotask resource classified as human, service_account, integration, system or unknown, with the reason (registry, system-resource, mcp-api-user = this MCP's own n8n/Nexus/… |
 | `autotask_get_operations` | read-only | The operation log (correlation, MCP-007): which tool calls through this MCP wrote to Autotask, what each wrote (method, entity, id, time), and the ids that tie them to the caller — correlationId, decisionId (e.g. a He… |
