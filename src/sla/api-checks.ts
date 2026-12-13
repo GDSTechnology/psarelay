@@ -14,6 +14,10 @@ import { randomBytes } from 'crypto';
 import type { Queryable } from '../admin/store.js';
 import { notify } from '../services/notifier.js';
 
+/** Kaseya Billing asks for the support case opened DURING the outage before it reviews a credit: every outage alert says so. */
+export const SUPPORT_CASE_STEP = 'Open a support case with the vendor now and record its number against the period on the SLA credits page: Kaseya Billing asks for the case opened during the outage before it reviews a credit.';
+export const SUPPORT_CASE_TODO = 'Open a support case now; record its number on the SLA credits page';
+
 export interface HttpCheck { id: string; platform: string; name: string; url: string }
 export interface ApiCheckSettings {
   /** Check the Autotask API every minute (signed in, ~1,440 calls a day). */
@@ -145,8 +149,8 @@ function alertOnChange(c: { id: string; platform: string; name: string; target: 
     if (n >= ALERT_AFTER_FAILURES && !before.alerted && next.failingSince != null) {
       notify({
         type: 'sla.check_down', severity: 'warning', title: `${c.platform} API failing — ${c.name}`,
-        detail: `${n} checks in a row failed (${r.error ?? 'no answer'}). Checking every 15 s; a message follows when it works again. Logged for the month's SLA claim.`,
-        fields: { platform: c.platform, check: c.target, error: r.error ?? '', since: new Date(next.failingSince).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' },
+        detail: `${n} checks in a row failed (${r.error ?? 'no answer'}). Checking every 15 s; a message follows when it works again. Logged for the month's SLA claim. ${SUPPORT_CASE_STEP}`,
+        fields: { platform: c.platform, check: c.target, error: r.error ?? '', since: new Date(next.failingSince).toISOString().replace('T', ' ').slice(0, 19) + ' UTC', 'to do': SUPPORT_CASE_TODO },
         dedupeKey: `sla.check_down:${c.id}:${next.failingSince}`, pairKey: `${c.id}:${next.failingSince}`,
         data: { checkId: c.id, platform: c.platform, name: c.name, target: c.target, failingSince: new Date(next.failingSince).toISOString(), failures: n, status: r.status ?? null, error: r.error ?? null },
       });

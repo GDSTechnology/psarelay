@@ -3,11 +3,11 @@
 // monthly draft gate.
 
 import {
-  buildClaim, claimedBy, DEFAULT_SLA_SETTINGS, duration, impactFor, matchIncident, monthsToShow, periodsFromIncidents, periodsFromOutages, selectionFromInput, settingsFromInput, watchedPlatforms,
+  buildClaim, caseWait, claimedBy, DEFAULT_SLA_SETTINGS, NO_CASE_WAIT_DAYS, portalVersion, duration, impactFor, matchIncident, monthsToShow, periodsFromIncidents, periodsFromOutages, selectionFromInput, settingsFromInput, watchedPlatforms,
   type IncidentRow, type OutageRow, type SlaSettings, type Submission,
 } from '../src/sla/claim';
 import { _clearPlatformCache, fetchIncidents, fetchPlatforms, platformsFrom, type StatusIncident } from '../src/sla/status-page';
-import { monthlyDraftTick, monthlyReviewTick, monthState, notifyIncidentChanges, recordOutageTick, SlaStore, storeIncidents, submissionFromInput } from '../src/sla/store';
+import { monthlyDraftTick, monthlyReviewTick, monthState, noCaseTick, notifyIncidentChanges, recordOutageTick, SlaStore, storeIncidents, submissionFromInput } from '../src/sla/store';
 import * as notifier from '../src/services/notifier';
 import { _clearGraphTokens, graphProblem, sendGraphMail } from '../src/sla/graph-mail';
 
@@ -713,5 +713,145 @@ describe('claim text for Kaseya routing (the portal sends every ticket to produc
     const out = settingsFromInput({ accountName: ' Example MSP ', accountId: 'K-1', accountManager: 'AM', platformImpact: 'Datto RMM: x' }, DEFAULT_SLA_SETTINGS);
     expect(out).toMatchObject({ accountName: 'Example MSP', accountId: 'K-1', accountManager: 'AM', platformImpact: 'Datto RMM: x' });
     expect(settingsFromInput({}, out).accountName).toBe('Example MSP');
+  });
+});
+
+describe('support cases (Kaseya Billing asks for the case opened during the outage) and emailing Billing directly', () => {
+  const base: SlaSettings = {
+    ...DEFAULT_SLA_SETTINGS, committedUptimePct: 99.9, platformImpact: 'IT Glue: documentation for every client',
+    monitor: { ...DEFAULT_SLA_SETTINGS.monitor, platforms: [{ id: 'itg', name: 'IT Glue' }] },
+  };
+  const inc = (id: string, a: string, b: string): IncidentRow => ({
+    id, name: `IT Glue - US - ${id}`, impact: 'major', status: 'resolved', startedAt: a, resolvedAt: b, shortlink: `https://stspg.io/${id}`, open: false, lastSeenOpenAt: null,
+    components: [{ id: 'us', name: 'US', groupId: 'itg' }],
+  });
+  const rows = [inc('login', '2026-11-12T14:00:00Z', '2026-11-12T16:00:00Z'), inc('search', '2026-11-20T10:00:00Z', '2026-11-20T10:30:00Z')];
+  const build = (s: SlaSettings, subs: Submission[] = []) => buildClaim('IT Glue', periodsFromIncidents(rows, 'IT Glue', s, Date.now()), '2026-11', s, Date.now(), subs);
+
+  it('puts a recorded support case in the claim, and says Kaseya posted the ones without one', () => {
+    const d = build({ ...base, supportCases: { klogin: 'IT Glue case 01234567' } });
+    const login = d.incidents.find((i) => i.title.endsWith('login'))!;
+    expect(login.key).toBe('klogin');
+    expect(login.supportCase).toBe('IT Glue case 01234567');
+    expect(d.bodyText).toContain('  Support cases:    IT Glue case 01234567 (opened during the outage)');
+    expect(d.bodyText).toContain('      Support case opened during it: IT Glue case 01234567');
+    expect(d.bodyText).toMatch(/Where no support case is listed, Kaseya itself acknowledged the outage on status\.kaseya\.com/);
+    // With every period's case recorded, the "acknowledged instead" note goes.
+    const all = build({ ...base, supportCases: { klogin: 'A-1', ksearch: 'A-2' } });
+    expect(all.bodyText).toContain('Support cases:    A-1, A-2');
+    expect(all.bodyText).not.toMatch(/Where no support case is listed/);
+  });
+
+  it('writes a reply for Billing\'s follow-up: every counted period with its case and evidence, submitted ones too', () => {
+    const sub: Submission = { id: 9, part: 1, ref: 'CS-1', submittedOn: '2026-12-02', sentAt: null, sentBy: null, sentFrom: null, note: null, outcome: null, creditAmount: null, periodKeys: ['klogin', 'ksearch'] };
+    const d = build({ ...base, supportCases: { klogin: 'A-1' } }, [sub]);
+    expect(d.evidenceText).toContain('Thank you for reviewing our IT Glue SLA credit request for November 2026 (case CS-1).');
+    expect(d.evidenceText).toContain('  2026-11-12 14:00:00 – 16:00:00 UTC  (2 h)  IT Glue - US - login\n      Support case opened during the outage: A-1\n      Evidence: Kaseya\'s status page, https://stspg.io/login');
+    expect(d.evidenceText).toContain('      No separate support case: Kaseya posted this incident on status.kaseya.com (https://stspg.io/search).');
+    expect(d.evidenceText).toContain('Impact on us:\n  documentation for every client');
+    expect(d.evidenceText).toMatch(/Availability for the month: \d+\.\d{3}% \(agreement: 99\.9%\)\./);
+  });
+
+  it('a claim emailed to Kaseya Billing\'s own address skips the "transfer to Billing" steps', () => {
+    const viaBilling = build({ ...base, delivery: 'email', to: ['Billing.Support@kaseya.com'] });
+    expect(viaBilling.subject).toBe('[Billing] SLA credit request — IT Glue downtime, November 2026');
+    expect(viaBilling.bodyText.split('\n').slice(0, 2)).toEqual(['BILLING REQUEST: SLA SERVICE CREDIT.', 'Please keep this case open until the credit has been confirmed.']);
+    expect(viaBilling.bodyText).not.toMatch(/Support engineer|PLEASE TRANSFER/);
+    // Another address, or the portal, keeps the routing steps.
+    for (const s of [{ ...base, delivery: 'email' as const, to: ['sla@example.com'] }, base]) {
+      expect(build(s).bodyText).toMatch(/^\*\*\* BILLING REQUEST: SLA SERVICE CREDIT\. PLEASE TRANSFER TO BILLING\. DO NOT CLOSE\. \*\*\*/);
+    }
+  });
+
+  it('records and removes a support case in the settings; outage alerts say to open one', async () => {
+    let stored: any = { settings: base };
+    const db = { query: jest.fn(async (sql: string, params: unknown[] = []) => {
+      if (/^SELECT value FROM admin_setting/.test(sql)) return { rows: [{ value: stored }], rowCount: 1 };
+      if (/^INSERT INTO admin_setting/.test(sql)) { stored = JSON.parse(params[1] as string); return { rows: [], rowCount: 1 }; }
+      return { rows: [], rowCount: 0 };
+    }) };
+    const store = new SlaStore(db as never, 't');
+    expect(await store.setSupportCase('klogin', '  IT Glue   case 1 ', 'admin')).toBe('IT Glue case 1');
+    expect((await store.load()).supportCases).toEqual({ klogin: 'IT Glue case 1' });
+    expect(await store.setSupportCase('klogin', '', 'admin')).toBeNull();
+    expect((await store.load()).supportCases).toEqual({});
+    await expect(store.setSupportCase('not a key!', 'x', 'admin')).rejects.toThrow(/period key/);
+    await expect(store.setSupportCase('klogin', 'x'.repeat(201), 'admin')).rejects.toThrow(/200/);
+
+    const spy = jest.spyOn(notifier, 'notify').mockImplementation(() => undefined);
+    notifyIncidentChanges([{ kind: 'opened', incident: { id: 'n', name: 'IT Glue - US - login', impact: 'major', status: 'investigating', startedAt: '2026-11-12T14:00:00Z', resolvedAt: null, shortlink: null, components: [{ id: 'us', name: 'US', groupId: 'itg' }] } as never }], base);
+    expect(spy.mock.calls[0]![0]).toMatchObject({ type: 'sla.incident', fields: { 'to do': 'Open a support case now; record its number on the SLA credits page' } });
+    expect((spy.mock.calls[0]![0] as { detail: string }).detail).toMatch(/Kaseya Billing asks for the case opened during the outage/);
+    spy.mockRestore();
+  });
+});
+
+describe('a claim emailed to Billing with no case number back: tracked, then opened in the portal', () => {
+  const DAY = 86_400_000;
+  const sent = { ref: null, outcome: null, sentAt: '2026-12-01T15:00:00.000Z', submittedOn: '2026-12-01' };
+
+  it('waits NO_CASE_WAIT_DAYS, then is overdue; a case number or an answer ends the wait', () => {
+    expect(NO_CASE_WAIT_DAYS).toBe(3);
+    const t0 = Date.parse('2026-12-01T00:00:00Z');
+    expect(caseWait(sent, t0 + 2 * DAY + 3_600_000)).toEqual({ since: '2026-12-01T00:00:00.000Z', days: 2, overdue: false });
+    expect(caseWait(sent, t0 + 3 * DAY)).toMatchObject({ days: 3, overdue: true });
+    expect(caseWait({ ...sent, submittedOn: null }, Date.parse('2026-12-04T16:00:00Z'))).toMatchObject({ since: sent.sentAt, days: 3, overdue: true });
+    expect(caseWait({ ...sent, ref: 'CS-1' }, t0 + 9 * DAY)).toBeNull();
+    expect(caseWait({ ...sent, outcome: 'credited' }, t0 + 9 * DAY)).toBeNull();
+    expect(caseWait({ ...sent, sentAt: null, submittedOn: null })).toBeNull();
+  });
+
+  it('the portal version swaps the direct opening and subject for the transfer steps; the rest is unchanged', () => {
+    const s: SlaSettings = { ...DEFAULT_SLA_SETTINGS, delivery: 'email', to: ['billing.support@kaseya.com'], accountManager: 'Account Manager A' };
+    const d = buildClaim('IT Glue', periodsFromOutages([row({ startedAt: '2026-11-26T20:00:00Z', endedAt: '2026-11-26T21:00:00Z' })], s, DEC1), '2026-11', s, DEC1);
+    const p = portalVersion({ platform: 'IT Glue', subject: d.subject, bodyText: d.bodyText.replace(/\n/g, '\r\n') }, s.accountManager);
+    expect(p.subject).toBe('[Billing — please transfer, do not close] SLA credit request — IT Glue downtime, November 2026');
+    expect(p.bodyText).toMatch(/^\*\*\* BILLING REQUEST: SLA SERVICE CREDIT\. PLEASE TRANSFER TO BILLING\. DO NOT CLOSE\. \*\*\*\n\nTo the IT Glue Support engineer/);
+    expect(p.bodyText).toContain('copy our Account Manager (Account Manager A).');
+    // Same as a claim built for the portal in the first place.
+    const portal = buildClaim('IT Glue', periodsFromOutages([row({ startedAt: '2026-11-26T20:00:00Z', endedAt: '2026-11-26T21:00:00Z' })], s, DEC1), '2026-11', { ...s, delivery: 'portal' }, DEC1);
+    expect(p).toEqual({ subject: portal.subject, bodyText: portal.bodyText });
+    // Already in portal form, or edited past recognition: kept.
+    expect(portalVersion({ platform: 'IT Glue', subject: portal.subject, bodyText: portal.bodyText })).toEqual({ subject: portal.subject, bodyText: portal.bodyText });
+    expect(portalVersion({ platform: 'IT Glue', subject: 'Credit please', bodyText: 'Hello' })).toEqual({ subject: 'Credit please', bodyText: 'Hello' });
+  });
+
+  it('buildClaim marks a submission still waiting for its case number', () => {
+    const sub: Submission = { id: 3, part: 1, ref: null, submittedOn: '2026-12-01', sentAt: '2026-12-01T15:00:00.000Z', sentBy: 'admin', sentFrom: 'sla@example.com', note: null, outcome: null, creditAmount: null, periodKeys: [] };
+    const d = buildClaim('IT Glue', [], '2026-11', S, Date.parse('2026-12-05T12:00:00Z'), [sub]);
+    expect(d.submissions[0]!.caseWait).toMatchObject({ days: 4, overdue: true });
+    // The month counts it, so the page's filters never hide it.
+    const sentRow = { status: 'sent', sentRef: null, outcome: null } as never;
+    expect(monthState({ qualifies: false, monthDowntimeSeconds: 60 }, [sentRow])).toMatchObject({ state: 'submitted', noCase: 1 });
+    expect(monthState({ qualifies: false, monthDowntimeSeconds: 60 }, [{ status: 'sent', sentRef: 'CS-1', outcome: null } as never])).toMatchObject({ noCase: 0 });
+  });
+
+  it('alerts once per claim after the wait (kept across restarts) and forgets claims that got a case number', async () => {
+    const spy = jest.spyOn(notifier, 'notify').mockImplementation(() => undefined);
+    let stored: any = { settings: { ...DEFAULT_SLA_SETTINGS, portalUrl: 'https://portal.example.com' } };
+    const db = { query: jest.fn(async (sql: string, params: unknown[] = []) => {
+      if (/^SELECT value FROM admin_setting/.test(sql)) return { rows: [{ value: stored }], rowCount: 1 };
+      if (/^INSERT INTO admin_setting/.test(sql) && /noCaseAlerted/.test(sql)) { stored = { ...stored, noCaseAlerted: JSON.parse(params[1] as string) }; return { rows: [], rowCount: 1 }; }
+      return { rows: [], rowCount: 0 };
+    }) };
+    const claim = (id: number, over: Record<string, unknown> = {}) => ({ id, month: '2026-11-01', platform: 'IT Glue', status: 'sent', sentRef: null, outcome: null, sentAt: '2026-12-01T15:00:00.000Z', submittedOn: '2026-12-01', sentFrom: 'sla@example.com', to: ['billing.support@kaseya.com'], ...over });
+    let claims = [claim(1), claim(2, { sentRef: 'CS-9' }), claim(3, { status: 'draft' }), claim(4, { submittedOn: '2026-12-04' })];
+    const store = new SlaStore(db as never, 't');
+    (store as unknown as { claims: () => Promise<unknown[]> }).claims = async () => claims;
+    const at = Date.parse('2026-12-05T12:00:00Z');
+
+    expect((await noCaseTick(db as never, store, at)).map((c) => c.id)).toEqual([1]);
+    const e = spy.mock.calls[0]![0];
+    expect(e).toMatchObject({ type: 'sla.claim_no_case', severity: 'warning', title: 'No case number for the IT Glue SLA claim — November 2026', dedupeKey: 'sla.claim_no_case:1' });
+    expect(e.detail).toMatch(/emailed from sla@example\.com to billing\.support@kaseya\.com on 2026-12-01, and no case number has been recorded in 4 days/);
+    expect(e.detail).toMatch(/open the claim in Kaseya's portal .*portal: https:\/\/portal\.example\.com/);
+    expect(stored.noCaseAlerted).toEqual([1]);
+
+    expect(await noCaseTick(db as never, store, at + 3_600_000)).toEqual([]); // already alerted
+    expect(spy).toHaveBeenCalledTimes(1);
+    claims = [claim(1, { sentRef: 'CS-10' })]; // the portal's case number recorded
+    expect(await noCaseTick(db as never, store, at + 2 * 3_600_000)).toEqual([]);
+    expect(stored.noCaseAlerted).toEqual([]);
+    spy.mockRestore();
   });
 });
