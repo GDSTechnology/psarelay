@@ -246,6 +246,12 @@ export const TOOL_DEFINITIONS: McpTool[] = [
     inputSchema: { type: 'object', properties: { action: { type: 'string', enum: ['report', 'list'] }, title: { type: 'string' }, detail: { type: 'string' }, toolsTried: { type: 'array', items: { type: 'string' } }, example: { type: 'object', description: 'The input you would have sent' }, priority: { type: 'string', enum: ['low', 'normal', 'high'] }, status: { type: 'array', items: { type: 'string', enum: ['open', 'planned', 'built', 'declined', 'duplicate'] } }, search: { type: 'string' }, limit: { type: 'number' } }, required: [] }
   },
   {
+    name: 'autotask_integration_alert',
+    description: 'FOR INTEGRATIONS ONLY (the booking app), not for chat: never call it to answer a user. Reports a problem only that integration can see, and PSArelay posts it to the Discord / Teams / Slack channels that ticked the event (console → Notifications). Fixed events only: outlook_sync.stalled, outlook_sync.partial, outlook_sync.ok (the all-clear). Refused for a person’s sign-in; needs a service token. Writes nothing to Autotask.',
+    annotations: { title: 'Integration alert (booking app)', readOnlyHint: false },
+    inputSchema: { type: 'object', properties: { event: { type: 'string', enum: ['outlook_sync.stalled', 'outlook_sync.partial', 'outlook_sync.ok'] }, source: { type: 'string', description: 'Which integration, e.g. booking' }, key: { type: 'string', description: 'What it is about (e.g. "all" or a person): the same key is sent once per cooldown' }, detail: { type: 'string' }, fields: { type: 'object', additionalProperties: { type: 'string' }, description: 'Up to 10 short label: value lines' }, url: { type: 'string', description: 'An https link to open (e.g. the integration’s status page)' } }, required: ['event'] }
+  },
+  {
     name: 'autotask_vendor_monitor',
     description: 'READ-ONLY toward Autotask. One monitoring pass, each finding sent once as a notification (console → Notifications): a vendor with no invoice imported for 35+ days; subscriptions on the latest invoice renewing within 30 days (annual commitments — confirm seat counts before they renew); contracts matched in the latest reconciliation that end within 45 days (plans are blocked past a contract’s end — renew first); and sync drift on applied plan changes (drift=false skips it). Runs daily by itself when MCP_VENDOR_MONITOR_HOUR_UTC is set; call it any time.',
     annotations: { title: 'Vendor monitor', readOnlyHint: true },
@@ -7170,7 +7176,7 @@ export const TOOL_CATEGORIES: Record<string, { description: string; tools: strin
   },
   utility: {
     description: 'Connection testing and field/picklist discovery',
-    tools: ['autotask_test_connection', 'autotask_setup_check', 'autotask_report_gap', 'autotask_get_api_usage', 'autotask_get_actor_roster', 'autotask_get_operations', 'autotask_get_backpressure', 'autotask_shadow_status', 'autotask_shadow_query', 'autotask_shadow_aggregate', 'autotask_shadow_sync', 'autotask_list_queues', 'autotask_list_ticket_statuses', 'autotask_list_ticket_priorities', 'autotask_get_field_info', 'autotask_get_picklists', 'autotask_resolve_picklist_value', 'autotask_resolve_record_reference', 'autotask_whoami']
+    tools: ['autotask_test_connection', 'autotask_setup_check', 'autotask_report_gap', 'autotask_integration_alert', 'autotask_get_api_usage', 'autotask_get_actor_roster', 'autotask_get_operations', 'autotask_get_backpressure', 'autotask_shadow_status', 'autotask_shadow_query', 'autotask_shadow_aggregate', 'autotask_shadow_sync', 'autotask_list_queues', 'autotask_list_ticket_statuses', 'autotask_list_ticket_priorities', 'autotask_get_field_info', 'autotask_get_picklists', 'autotask_resolve_picklist_value', 'autotask_resolve_record_reference', 'autotask_whoami']
   },
   companies: {
     description: 'Search, create, and update companies and their locations',
