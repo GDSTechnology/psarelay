@@ -78,11 +78,74 @@ export interface SlaSettings {
   apiChecks: ApiCheckSettings;
   /** Per-period decisions by an admin (period key → counted or not), overriding the rules above. */
   overrides: Record<string, boolean>;
+  /** The support case(s) opened with the vendor during a period (period key → case number text). Kaseya Billing asks
+   *  for it before reviewing a credit, so it goes in the claim and in the evidence reply. */
+  supportCases: Record<string, string>;
+}
+
+/** Kaseya Billing's email-to-case address ("Billing Ops Email-to-Case"): a claim emailed here reaches Billing directly,
+ *  where one opened in the portal goes to the product's support team first. */
+export const KASEYA_BILLING_EMAIL = 'billing.support@kaseya.com';
+
+/**
+ * Days a claim sent by email may go without a case number before the console (and an `sla.claim_no_case` alert) says
+ * to open it in Kaseya's portal instead: an email-to-case address normally answers with a case number at once, so
+ * none after this long means no ticket was created.
+ */
+export const NO_CASE_WAIT_DAYS = 3;
+export interface CaseWait { since: string; days: number; overdue: boolean }
+/** A submitted claim with no case number and no answer yet: since when it has waited, and whether that is too long. */
+export function caseWait(x: { ref: string | null; outcome: string | null; sentAt: string | null; submittedOn: string | null }, now = Date.now()): CaseWait | null {
+  if (x.ref || x.outcome) return null;
+  const since = x.submittedOn ? `${x.submittedOn}T00:00:00.000Z` : x.sentAt;
+  if (!since || Number.isNaN(Date.parse(since))) return null;
+  const days = Math.max(0, Math.floor((now - Date.parse(since)) / 86_400_000));
+  return { since, days, overdue: days >= NO_CASE_WAIT_DAYS };
+}
+
+/** The opening of a claim emailed to Kaseya Billing's own address: no product support team to route it past. */
+export const DIRECT_HEADER = [
+  'BILLING REQUEST: SLA SERVICE CREDIT.',
+  'Please keep this case open until the credit has been confirmed.',
+  '',
+];
+/**
+ * The opening of a claim opened in Kaseya's portal (or emailed elsewhere): the portal routes every ticket to the
+ * product's support team, which can't handle credits and has answered such tickets with "we can't process credits,
+ * transferring" and closed them. The steps say what to do instead, in order, and that the ticket stays open.
+ */
+export function portalHeader(platform: string, accountManager = ''): string[] {
+  return [
+    '*** BILLING REQUEST: SLA SERVICE CREDIT. PLEASE TRANSFER TO BILLING. DO NOT CLOSE. ***',
+    '',
+    `To the ${platform} Support engineer receiving this:`,
+    '  1. This is a billing request, not a technical issue. No troubleshooting is needed.',
+    `  2. Please transfer this ticket to the Kaseya Billing team and copy our Account Manager${accountManager ? ` (${accountManager})` : ''}.`,
+    `     Kaseya's portal does not let customers open a ticket with Billing directly, so it reaches ${platform} Support first.`,
+    '  3. Please keep this ticket open until Billing has confirmed the credit. If it cannot be transferred, reply with',
+    '     the Billing ticket number or contact it was passed to, rather than closing it.',
+    '',
+  ];
+}
+export const DIRECT_SUBJECT_PREFIX = '[Billing]';
+export const PORTAL_SUBJECT_PREFIX = '[Billing — please transfer, do not close]';
+
+/**
+ * A claim emailed to Billing's address, rewritten for Kaseya's portal (when the email made no ticket): the routing
+ * steps replace the direct opening, and the subject asks for the transfer. A claim already in the portal form, or
+ * edited past recognition, keeps its text.
+ */
+export function portalVersion(c: { platform: string; subject: string; bodyText: string }, accountManager = ''): { subject: string; bodyText: string } {
+  const subject = c.subject.startsWith(`${DIRECT_SUBJECT_PREFIX} `) ? `${PORTAL_SUBJECT_PREFIX} ${c.subject.slice(DIRECT_SUBJECT_PREFIX.length + 1)}` : c.subject;
+  const text = c.bodyText.replace(/\r\n/g, '\n');
+  const head = DIRECT_HEADER.join('\n');
+  const bodyText = text.startsWith(head) ? portalHeader(c.platform, accountManager).join('\n') + text.slice(head.length) : c.bodyText;
+  return { subject, bodyText };
 }
 
 export const DEFAULT_MONITOR: MonitorSelection = { measuredAutotask: true, platforms: [], components: [] };
 export const DEFAULT_SLA_SETTINGS: SlaSettings = {
-  enabled: false, delivery: 'portal', portalUrl: '', to: [], cc: [], thresholdMinutes: 5, reference: '', accountName: '', accountId: '', accountManager: '', platformImpact: '', committedUptimePct: null, includeNetworkOnly: false, countMinor: false, usageAlertPct: 60, monitor: DEFAULT_MONITOR, apiChecks: DEFAULT_API_CHECKS, overrides: {},
+  enabled: false, delivery: 'portal', portalUrl: '', to: [], cc: [], thresholdMinutes: 5, reference: '', accountName: '', accountId: '', accountManager: '', platformImpact: '', committedUptimePct: null, includeNetworkOnly: false, countMinor: false, usageAlertPct: 60, monitor: DEFAULT_MONITOR, apiChecks: DEFAULT_API_CHECKS, overrides: {}, supportCases: {},
 };
 
 /** One period on the claim. */
@@ -99,6 +162,8 @@ export interface ClaimPeriod {
   detail: string;
   link: string | null;
   note: string | null;
+  /** The support case(s) opened with the vendor during it, as recorded on the console; null = none recorded. */
+  supportCase?: string | null;
   /** In a claim already submitted (that claim's id and case number): not offered for a new claim. */
   claimedBy?: { claimId: number; ref: string | null } | null;
 }
@@ -117,6 +182,8 @@ export interface Submission {
   creditAmount: number | null;
   /** The periods it covered. Empty on a claim marked sent before migration 0030: it then covers the counted periods that started before sentAt. */
   periodKeys: string[];
+  /** Sent with no case number and no answer yet: how long it has waited (filled in by buildClaim). */
+  caseWait?: CaseWait | null;
 }
 
 export interface ClaimDraft {
@@ -140,6 +207,9 @@ export interface ClaimDraft {
   submissions: Submission[];
   subject: string;
   bodyText: string;
+  /** A reply for Billing's follow-up ("did you contact Support during the outage? the case number?"): every counted
+   *  period of the month, submitted or not, with its support case and the evidence. */
+  evidenceText: string;
 }
 
 /** The submitted claim a period belongs to, if any. */
@@ -315,7 +385,7 @@ export function buildClaim(platform: string, periods: Array<Omit<ClaimPeriod, 's
     if (!(end > start)) continue;
     const { startMs: _s, endMs: _e, ...rest } = p;
     const sub = claimedBy(p.key, p.startMs, p.counted, submissions);
-    incidents.push({ ...rest, start: new Date(start).toISOString(), end: new Date(end).toISOString(), seconds: Math.round((end - start) / 1000), claimedBy: sub ? { claimId: sub.id, ref: sub.ref } : null });
+    incidents.push({ ...rest, start: new Date(start).toISOString(), end: new Date(end).toISOString(), seconds: Math.round((end - start) / 1000), supportCase: s.supportCases?.[p.key] || null, claimedBy: sub ? { claimId: sub.id, ref: sub.ref } : null });
     if (sub) { claimed.push([start, end]); all.push([start, end]); } else if (p.counted) all.push([start, end]);
   }
   // Merge overlaps so two periods at once (e.g. Kaseya's incident and our own measurement) aren't counted twice;
@@ -329,14 +399,21 @@ export function buildClaim(platform: string, periods: Array<Omit<ClaimPeriod, 's
   const notCounted = open.filter((i) => !i.counted);
   const earlier = submissions.filter((x) => incidents.some((i) => i.claimedBy?.claimId === x.id) || x.periodKeys.length);
   const label = monthLabel(from);
-  const subject = `[Billing — please transfer, do not close] SLA credit request — ${platform} downtime, ${label}${earlier.length ? ' (further periods)' : ''}`;
+  // Emailed straight to Kaseya Billing (its email-to-case address): no support team to route it past.
+  const direct = s.delivery === 'email' && s.to.some((a) => a.toLowerCase() === KASEYA_BILLING_EMAIL);
+  const subject = `${direct ? DIRECT_SUBJECT_PREFIX : PORTAL_SUBJECT_PREFIX} SLA credit request — ${platform} downtime, ${label}${earlier.length ? ' (further periods)' : ''}`;
   const refs = earlier.map((x) => x.ref ? `case ${x.ref}` : `submitted ${x.submittedOn ?? x.sentAt?.slice(0, 10) ?? ''}`.trim());
 
   const line = (i: ClaimPeriod) => [
     // The end's date only when it differs from the start's (a period over several days).
     `  ${utc(Date.parse(i.start))} – ${utc(Date.parse(i.end)).slice(utc(Date.parse(i.end)).slice(0, 10) === utc(Date.parse(i.start)).slice(0, 10) ? 11 : 0)}  ${duration(i.seconds).padEnd(12)} ${i.source !== 'status_page' ? '[our measurement] ' : ''}${i.title}`,
     `      ${i.detail}${i.link ? `  ${i.link}` : ''}${i.note ? `  (${i.note})` : ''}`,
+    ...(i.supportCase ? [`      Support case opened during it: ${i.supportCase}`] : []),
   ].join('\n');
+  // Kaseya Billing asks whether a support case was opened during the outage (and its number) before reviewing a credit.
+  const cases = [...new Set(counted.map((i) => i.supportCase).filter((x): x is string => !!x))];
+  const statusNoCase = counted.some((i) => !i.supportCase && i.source === 'status_page');
+  const noCaseNote = 'Where no support case is listed, Kaseya itself acknowledged the outage on status.kaseya.com (links above): its incident record shows the start, the impact and the resolution.';
   const hasStatus = open.some((i) => i.source === 'status_page');
   const hasMeasured = open.some((i) => i.source === 'measured');
   const hasChecks = open.some((i) => i.source === 'api_check');
@@ -347,18 +424,7 @@ export function buildClaim(platform: string, periods: Array<Omit<ClaimPeriod, 's
     s.accountManager ? `  Account Manager:  ${s.accountManager}` : null,
   ].filter((x): x is string => !!x);
   const body = [
-    // Kaseya's portal routes every ticket to the product's support team, which can't handle credits: say where it goes.
-    // Support has answered such tickets with "we can't process credits, transferring" and closed them: the steps say
-    // what to do instead, in order, and that the ticket stays open until Billing confirms.
-    '*** BILLING REQUEST: SLA SERVICE CREDIT. PLEASE TRANSFER TO BILLING. DO NOT CLOSE. ***',
-    '',
-    `To the ${platform} Support engineer receiving this:`,
-    '  1. This is a billing request, not a technical issue. No troubleshooting is needed.',
-    `  2. Please transfer this ticket to the Kaseya Billing team and copy our Account Manager${s.accountManager ? ` (${s.accountManager})` : ''}.`,
-    `     Kaseya's portal does not let customers open a ticket with Billing directly, so it reaches ${platform} Support first.`,
-    '  3. Please keep this ticket open until Billing has confirmed the credit. If it cannot be transferred, reply with',
-    '     the Billing ticket number or contact it was passed to, rather than closing it.',
-    '',
+    ...(direct ? DIRECT_HEADER : portalHeader(platform, s.accountManager)),
     ...account,
     `  Product:          ${platform}`,
     `  Month:            ${label}`,
@@ -366,6 +432,7 @@ export function buildClaim(platform: string, periods: Array<Omit<ClaimPeriod, 's
     `  Availability:     ${uptimePct.toFixed(3)}%${s.committedUptimePct != null ? ` (agreement: ${s.committedUptimePct}%)` : ''}`,
     '  Requested:        the service credit our agreement provides for this downtime',
     ...(earlier.length ? [`  Earlier request:  ${refs.join(', ')}`] : []),
+    ...(cases.length ? [`  Support cases:    ${cases.join(', ')} (opened during the outage)`] : []),
     ...(s.reference.trim() ? ['', ...s.reference.trim().split(/\r?\n/)] : []),
     ...(impact ? ['', 'Impact on us:', ...impact.split(/\r?\n/).map((x) => `  ${x}`)] : []),
     '',
@@ -390,8 +457,37 @@ export function buildClaim(platform: string, periods: Array<Omit<ClaimPeriod, 's
     '',
     ...(hasStatus ? ['Incidents are as published on status.kaseya.com, from their start to their resolution.'] : []),
     ...(hasMeasured ? ['Our measured periods run from when our Autotask API integration detected failures across several modules to when a call next succeeded.'] : []),
+    ...(statusNoCase ? [noCaseNote] : []),
     ...(hasChecks ? ['Our API check calls the service every minute (every 15 seconds while it fails); a period runs from the first failed check to the first successful one.'] : []),
     'Please confirm the credit, the amount and how it will be applied (which invoice), or let us know what else you need from us.',
+    '',
+    'Thank you.',
+  ].join('\n');
+
+  // Billing's follow-up asks for the support case and evidence for the whole month's claim, submitted periods included.
+  const monthCounted = incidents.filter((i) => i.counted || i.claimedBy);
+  const allRefs = [...new Set(submissions.map((x) => x.ref).filter((x): x is string => !!x))];
+  const evLine = (i: ClaimPeriod) => [
+    `  ${utc(Date.parse(i.start))} – ${utc(Date.parse(i.end)).slice(utc(Date.parse(i.end)).slice(0, 10) === utc(Date.parse(i.start)).slice(0, 10) ? 11 : 0)} UTC  (${duration(i.seconds)})  ${i.title}`,
+    i.supportCase ? `      Support case opened during the outage: ${i.supportCase}`
+      : i.source === 'status_page' ? `      No separate support case: Kaseya posted this incident on status.kaseya.com${i.link ? ` (${i.link})` : ''}.`
+        : '      Support case: none recorded.',
+    `      Evidence: ${i.source === 'status_page' ? `Kaseya's status page${i.link ? `, ${i.link}` : ''}` : i.source === 'measured' ? `our Autotask API integration's failed calls (${i.detail})` : `our API check (${i.detail})`}`,
+  ].join('\n');
+  const evidence = [
+    'Hello,',
+    '',
+    `Thank you for reviewing our ${platform} SLA credit request for ${label}${allRefs.length ? ` (${allRefs.map((r) => `case ${r}`).join(', ')})` : ''}.`,
+    '',
+    'The support cases opened during the outage, and the evidence, per period:',
+    ...(monthCounted.length ? monthCounted.map(evLine) : ['  none']),
+    '',
+    ...(monthCounted.some((i) => !i.supportCase && i.source === 'status_page')
+      ? ['Kaseya acknowledged these outages itself on status.kaseya.com; its incident records show when each started, its impact and when it was resolved.', '']
+      : []),
+    ...(impact ? ['Impact on us:', ...impact.split(/\r?\n/).map((x) => `  ${x}`), ''] : []),
+    `Availability for the month: ${uptimePct.toFixed(3)}%${s.committedUptimePct != null ? ` (agreement: ${s.committedUptimePct}%)` : ''}.`,
+    'Please let us know if you need anything else to review the credit.',
     '',
     'Thank you.',
   ].join('\n');
@@ -399,7 +495,7 @@ export function buildClaim(platform: string, periods: Array<Omit<ClaimPeriod, 's
   return {
     platform, month: from.toISOString().slice(0, 10), monthLabel: label, incidents, countedIncidents: counted.length, periodKeys: counted.map((i) => i.key),
     downtimeSeconds, monthDowntimeSeconds, uptimePct, qualifies: downtimeSeconds >= s.thresholdMinutes * 60 && downtimeSeconds > 0,
-    submissions, subject, bodyText: body,
+    submissions: submissions.map((x) => ({ ...x, caseWait: caseWait(x, now) })), subject, bodyText: body, evidenceText: evidence,
   };
 }
 
@@ -455,6 +551,7 @@ export function settingsFromInput(b: Record<string, unknown>, prev: SlaSettings)
     monitor: prev.monitor,
     apiChecks: prev.apiChecks ?? DEFAULT_API_CHECKS,
     overrides: prev.overrides ?? {},
+    supportCases: prev.supportCases ?? {},
   };
   if (out.delivery === 'email' && out.enabled && !out.to.length) throw new Error('Add the address claims are emailed to (To), or submit through the portal.');
   return out;

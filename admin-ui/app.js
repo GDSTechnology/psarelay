@@ -6,6 +6,8 @@ const app = document.getElementById('app');
 let me = null;
 // The release this page's code came from; the server sends its own with every
 // API answer. Different = a deploy happened while this tab was open.
+// Kaseya Billing's email-to-case address (src/sla/claim.ts KASEYA_BILLING_EMAIL).
+const KASEYA_BILLING_EMAIL = 'billing.support@kaseya.com';
 const LOADED_VERSION = (document.querySelector('meta[name="psarelay-version"]') || {}).content || '';
 let reloadShown = false;
 function checkVersion(res) {
@@ -1767,15 +1769,49 @@ async function slaCredits(body) {
         h('button', { class: 'small secondary', type: 'button', onclick: () => fill(slot) }, 'Cancel'))));
     ref.focus();
   };
-  // One submitted claim: its case number and date, the vendor's answer, who marked it, Edit / Undo.
-  const submissionLine = (x, refRequired) => {
+  // One submitted claim: its case number and date, the vendor's answer, who marked it, Edit / Undo. A claim sent by
+  // email with no case number yet is "waiting"; after NO_CASE_WAIT_DAYS (server) Kaseya most likely made no ticket
+  // from it, and the line says to open it in Kaseya's portal (the text with the routing steps) and record that number.
+  const submissionLine = (x, refRequired, portalUrl) => {
     const slot = h('div');
+    const w = x.caseWait;
+    const sentOn = x.submittedOn || (x.sentAt || '').slice(0, 10);
+    const edit = () => submissionForm(slot, x, (v) => api('PUT', `/api/sla/claims/${x.id}/submission`, v), { refRequired: refRequired && !x.sentFrom });
+    const addCase = () => { edit(); };
+    const forPortal = async () => {
+      let v;
+      try { v = await api('GET', `/api/sla/claims/${x.id}/portal`); } catch (ex) { toast(ex.message); return; }
+      const subj = h('input', { type: 'text', readonly: true, value: v.subject, 'aria-label': 'Subject for the portal' });
+      const txt = h('textarea', { rows: 14, readonly: true, 'aria-label': 'Text for the portal', style: 'width:100%;font-family:ui-monospace,monospace;font-size:13px' });
+      txt.value = v.bodyText;
+      const url = v.portalUrl || portalUrl;
+      fill(slot, h('div', { style: 'margin:8px 0;padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius)' },
+        h('p', { class: 'muted', style: 'margin:0 0 6px;font-size:13px' }, 'The same claim for Kaseya\'s portal: it asks support to transfer it to Billing and not to close it. Open a ticket in the portal with this subject and text, then Add case number with the number the portal gives it.'),
+        h('label', null, 'Subject'),
+        h('div', { class: 'row', style: 'flex-wrap:nowrap' }, h('div', { style: 'flex:1' }, subj), h('button', { class: 'small secondary', type: 'button', onclick: () => copyText(subj, 'Subject') }, 'Copy')),
+        h('label', { style: 'margin-top:8px' }, 'Text'), txt,
+        h('div', { class: 'row', style: 'margin-top:8px;gap:6px' },
+          h('button', { class: 'small primary', type: 'button', onclick: () => copyText(txt, 'Text') }, 'Copy text'),
+          url ? h('a', { class: 'button-link', href: url, target: '_blank', rel: 'noopener noreferrer', style: 'padding:4px 10px;font-size:13px' }, 'Open Kaseya portal')
+            : h('span', { class: 'muted', style: 'font-size:12px' }, 'Add the portal address under Claim settings for an Open Kaseya portal button.'),
+          h('button', { class: 'small', type: 'button', onclick: addCase }, 'Add case number'),
+          h('button', { class: 'small secondary', type: 'button', onclick: () => fill(slot) }, 'Close'))));
+    };
     return h('div', { style: 'margin:4px 0 6px' },
       h('div', { class: 'row', style: 'gap:6px;align-items:center;flex-wrap:wrap' },
-        h('span', { class: 'badge ok' }, submissionLabel(x)), outcomeBadge(x),
+        w ? h('span', { class: `badge ${w.overdue ? 'bad' : 'warn'}` }, `Sent ${sentOn} — no case number ${w.overdue ? `after ${w.days} days` : 'yet'}`) : h('span', { class: 'badge ok' }, submissionLabel(x)),
+        w ? null : outcomeBadge(x),
         h('span', { class: 'muted', style: 'font-size:12px' }, `marked by ${x.sentBy || '—'} ${when(x.sentAt)}${x.sentFrom ? ` · emailed from ${x.sentFrom}` : ''}`),
-        h('button', { class: 'small secondary', type: 'button', onclick: () => submissionForm(slot, x, (v) => api('PUT', `/api/sla/claims/${x.id}/submission`, v), { refRequired: refRequired && !x.sentFrom }) }, 'Edit'),
+        w ? h('button', { class: 'small', type: 'button', title: 'The case number Kaseya gave the claim (from its reply, or from the portal)', onclick: addCase }, 'Add case number') : null,
+        h('button', { class: 'small secondary', type: 'button', onclick: edit }, 'Edit'),
         x.sentFrom ? null : h('button', { class: 'small secondary', type: 'button', onclick: () => confirm(`Undo this submission (${x.ref ? `case #${x.ref}` : 'no case number'})? The claim goes back to a draft and its periods are offered for a claim again.`) && act(() => api('POST', `/api/sla/claims/${x.id}/unsubmit`, {})) }, 'Undo')),
+      w && !w.overdue ? h('div', { class: 'muted', style: 'font-size:12px' }, 'Waiting for Kaseya\'s reply with a case number. With none after 3 days, open it in the portal instead (this line will say so).') : null,
+      w && w.overdue ? h('div', { role: 'status', style: 'margin:6px 0;padding:8px 12px;border-radius:var(--radius);background:var(--warn-bg);color:var(--text)' },
+        h('strong', null, 'No ticket from the email? '),
+        `No case number has been recorded ${w.days} days after this claim was sent: Kaseya most likely made no ticket from it. Check the mailbox for Kaseya's reply first; if there is none, open it in Kaseya's portal and record the case number the portal gives.`,
+        h('div', { class: 'row', style: 'margin-top:6px;gap:6px' },
+          h('button', { class: 'small primary', type: 'button', onclick: forPortal }, 'Open in portal'),
+          h('button', { class: 'small', type: 'button', onclick: addCase }, 'Add case number'))) : null,
       x.note ? h('div', { class: 'muted', style: 'font-size:12px' }, x.note) : null,
       slot);
   };
@@ -1814,13 +1850,13 @@ async function slaCredits(body) {
       // Mark as submitted (portal: the case number is required) / sent (email: a reference is optional).
       const markSlot = h('div');
       const markSent = () => submissionForm(markSlot, null, (v) => api('POST', `/api/sla/claims/${c.id}/sent`, v), { refRequired: !byEmail });
-      const sub = { id: c.id, ref: c.sentRef, submittedOn: c.submittedOn, sentAt: c.sentAt, sentBy: c.sentBy, sentFrom: c.sentFrom, note: c.note, outcome: c.outcome, creditAmount: c.creditAmount };
+      const sub = { id: c.id, ref: c.sentRef, submittedOn: c.submittedOn, sentAt: c.sentAt, sentBy: c.sentBy, sentFrom: c.sentFrom, note: c.note, outcome: c.outcome, creditAmount: c.creditAmount, caseWait: c.caseWait };
       return h('section', { class: 'panel' },
         h('h2', null, `${c.platform} — ${monthName(c.month)}${c.part > 1 ? ` (further claim ${c.part})` : ''} `, h('span', { class: `badge ${badge}` }, c.status === 'sent' && !c.sentFrom ? 'submitted' : c.status)),
         h('p', { class: 'muted' }, `${c.incidents} period(s), ${fmtDur(c.downtimeSeconds)} down, ${Number(c.uptimePct).toFixed(3)}% up`,
           byEmail ? (c.to.length ? ` · to ${c.to.join(', ')}${c.cc.length ? `, cc ${c.cc.join(', ')}` : ''}` : ' · no address yet — add it under Claim settings, then Build claim draft again') : c.status === 'draft' ? ' · submit it in Kaseya\'s portal' : '',
           c.dismissedBy ? ` · dismissed by ${c.dismissedBy}` : ''),
-        c.status === 'sent' ? submissionLine(sub, !byEmail) : null,
+        c.status === 'sent' ? submissionLine(sub, !byEmail, s.portalUrl) : null,
         markSlot,
         h('label', null, 'Subject'),
         h('div', { class: 'row', style: 'flex-wrap:nowrap' }, h('div', { style: 'flex:1' }, subj), h('button', { class: 'small secondary', type: 'button', onclick: () => copyText(subj, 'Subject') }, 'Copy')),
@@ -1847,6 +1883,7 @@ async function slaCredits(body) {
       const na = p.state === 'not_applicable' ? p.notApplicable : null;
       const badge = na ? h('span', { class: 'badge' }, 'Not applicable')
         : p.qualifies ? h('span', { class: 'badge warn' }, subs.length ? 'Further periods qualify for a claim' : 'Qualifies for a claim')
+          : last?.caseWait ? h('span', { class: `badge ${last.caseWait.overdue ? 'bad' : 'warn'}` }, last.caseWait.overdue ? 'Sent — no ticket? Open it in the portal' : 'Sent — waiting for a case number')
           : last ? h('span', { class: 'badge ok' }, submissionLabel(last))
             : h('span', { class: 'badge ok' }, 'Under the threshold');
       const offer = !na && (p.downtimeSeconds > 0 || !subs.length); // downtime left to claim (or nothing claimed yet)
@@ -1858,11 +1895,24 @@ async function slaCredits(body) {
       h('p', { class: 'muted', style: 'margin:0 0 6px' }, subs.length
         ? `${p.countedIncidents} period(s) not yet claimed, ${fmtDur(p.downtimeSeconds)} down · ${fmtDur(p.monthDowntimeSeconds)} counted in the month — ${Number(p.uptimePct).toFixed(3)}% up`
         : `${p.countedIncidents} period(s) counted, ${fmtDur(p.downtimeSeconds)} down — ${Number(p.uptimePct).toFixed(3)}% up`),
-      subs.map((x) => submissionLine(x, s.delivery !== 'email')),
+      subs.map((x) => submissionLine(x, s.delivery !== 'email', s.portalUrl)),
+      // Kaseya Billing's follow-up: "did you open a support case during the outage, and its number?" — an answer to paste.
+      p.evidenceText && p.monthDowntimeSeconds > 0 ? (() => {
+        const ev = h('textarea', { rows: 12, readonly: true, 'aria-label': 'Evidence for Billing', style: 'width:100%;font-family:ui-monospace,monospace;font-size:13px' });
+        ev.value = p.evidenceText;
+        return h('details', { style: 'margin:6px 0' },
+          h('summary', { style: 'cursor:pointer' }, 'Reply to Billing: support cases and evidence', p.incidents.some((i) => (i.counted || i.claimedBy) && !i.supportCase) ? h('span', { class: 'muted', style: 'font-size:12px' }, ' — some periods have no support case recorded') : null),
+          h('p', { class: 'muted', style: 'margin:4px 0;font-size:13px' }, 'Kaseya Billing asks whether a support case was opened during the outage, and its number. Record each case under Support case below; this text lists them with the evidence for every counted period of the month.'),
+          ev,
+          h('div', { class: 'row', style: 'margin-top:6px' }, h('button', { class: 'small secondary', type: 'button', onclick: () => copyText(ev, 'Reply') }, 'Copy reply')));
+      })() : null,
       p.incidents.length ? h('div', { class: 'table-wrap' }, h('table', null,
-        h('thead', null, h('tr', null, h('th', null, 'Started'), h('th', null, 'Ended'), h('th', null, 'Length'), h('th', null, 'What'), h('th', null, 'Counted'))),
+        h('thead', null, h('tr', null, h('th', null, 'Started'), h('th', null, 'Ended'), h('th', null, 'Length'), h('th', { title: 'The case you opened with the vendor during the outage — Kaseya Billing asks for it' }, 'Support case'), h('th', null, 'What'), h('th', null, 'Counted'))),
         h('tbody', null, p.incidents.map((i) => h('tr', null,
           h('td', null, when(i.start)), h('td', null, when(i.end)), h('td', null, fmtDur(i.seconds)),
+          h('td', null, i.supportCase ? h('span', null, i.supportCase) : h('span', { class: 'muted' }, 'none'),
+            h('div', { style: 'margin-top:4px' }, h('button', { class: 'small secondary', type: 'button', title: 'The case number you opened with the vendor during this outage (empty to remove)',
+              onclick: () => { const v = prompt(`Support case opened with the vendor during this outage (${when(i.start)}).\n\nCase number(s) — leave empty to remove:`, i.supportCase || ''); if (v !== null) act(() => api('POST', '/api/sla/support-case', { key: i.key, ref: v })); } }, i.supportCase ? 'Edit' : 'Add'))),
           h('td', null, i.link ? h('a', { href: i.link, target: '_blank', rel: 'noopener noreferrer' }, i.title) : i.title,
             h('div', { class: 'muted', style: 'font-size:12px' }, `${{ measured: 'Measured by PSArelay · ', api_check: 'PSArelay API check · ' }[i.source] || 'status.kaseya.com · '}${i.detail}`)),
           i.claimedBy ? h('td', null, 'claimed', h('div', { class: 'muted', style: 'font-size:12px' }, i.claimedBy.ref ? `case #${i.claimedBy.ref}` : 'in a submitted claim')) :
@@ -1878,7 +1928,8 @@ async function slaCredits(body) {
       submitSlot);
     };
     // ── filters: hide what needs nothing more (kept in this browser) ──
-    const show = (p) => (p.state === 'submitted' ? slaFilter.submitted : p.state === 'not_applicable' ? slaFilter.na : p.state === 'under' || p.state === 'none' ? slaFilter.quiet : true);
+    // A claim still waiting for its case number is never hidden: it needs one (or opening in the portal).
+    const show = (p) => (p.noCase ? true : p.state === 'submitted' ? slaFilter.submitted : p.state === 'not_applicable' ? slaFilter.na : p.state === 'under' || p.state === 'none' ? slaFilter.quiet : true);
     const monthPanels = r.months.map((m, i) => {
       // This month is never hidden whole (the live view); an earlier month you opened shows everything.
       const list = i >= 2 ? m.platforms : m.platforms.filter(show);
@@ -1930,7 +1981,7 @@ async function slaCredits(body) {
       hist.length ? h('div', { class: 'table-wrap' }, h('table', null,
         h('thead', null, h('tr', null, h('th', null, allBox), h('th', null, 'Month'), h('th', null, 'Platform'), h('th', null, 'Counted down'), h('th', null, 'Uptime'), h('th', null, 'Status'), h('th', null, ''))),
         h('tbody', null, hist.map((x) => {
-          const [cls, label] = STATE_LABEL[x.state] || ['', x.state];
+          const [cls, label] = x.state === 'submitted' && x.noCase ? ['warn', 'Submitted — no case number yet'] : STATE_LABEL[x.state] || ['', x.state];
           const k = rowKey(x);
           return h('tr', null,
             h('td', null, flaggable(x) ? h('input', { type: 'checkbox', 'aria-label': `Select ${x.platform}, ${monthName(x.month)}`, checked: naPicked.has(k), onchange: (e) => { e.target.checked ? naPicked.add(k) : naPicked.delete(k); draw(); } }) : null),
@@ -2171,13 +2222,16 @@ async function slaCredits(body) {
       h('div', { style: 'margin-top:8px' }, h('label', { for: 'slaportal' }, 'Kaseya portal page (an "Open Kaseya portal" button on each draft; optional)'), portal),
       h('div', { class: 'row', style: 'margin-top:8px' },
         h('div', { style: 'flex:1;min-width:220px' }, h('label', { for: 'slato' }, 'Email to (for email; also shown with each draft)'), to),
-        h('div', { style: 'flex:1;min-width:220px' }, h('label', { for: 'slacc' }, 'Cc'), cc)),
+        h('div', { style: 'flex:1;min-width:220px' }, h('label', { for: 'slacc' }, 'Cc (e.g. your Account Manager)'), cc)),
+      h('div', { class: 'row', style: 'margin-top:6px;gap:8px;align-items:center' },
+        h('button', { class: 'small secondary', type: 'button', onclick: () => { to.value = KASEYA_BILLING_EMAIL; viaEmail.checked = true; toast('Kaseya Billing\x27s address filled in, Email ticked — Save settings, then Build claim draft again.'); } }, 'Use Kaseya Billing\x27s address'),
+        h('span', { class: 'muted', style: 'font-size:13px' }, `${KASEYA_BILLING_EMAIL} is Kaseya Billing\x27s email-to-case address: a claim sent there skips the product support team. Without the Microsoft 365 mailbox, use Open in email app or Copy text.`)),
       h('div', { class: 'row', style: 'margin-top:8px' },
         h('div', null, h('label', { for: 'slath' }, 'Claim from (minutes down)'), th),
         h('div', null, h('label', { for: 'slaup' }, 'Uptime in your agreement %'), up)),
       h('label', { for: 'slaminor', style: 'display:flex;gap:8px;align-items:center;font-weight:400;margin-top:8px' }, minor, 'Also count minor incidents (degraded performance) — major and critical always count'),
       h('label', { for: 'slanet', style: 'display:flex;gap:8px;align-items:center;font-weight:400;margin-top:4px' }, net, 'Also count measured Autotask outages with no HTTP answer (could be this server\'s own connection)'),
-      h('p', { class: 'muted', style: 'margin:12px 0 4px' }, 'Kaseya\x27s portal sends every ticket to the product\x27s support team, which can\x27t handle credits. Each claim starts with "transfer to Billing, do not close" and numbered steps for the support engineer (transfer it to Billing, copy your Account Manager, keep it open until Billing confirms), then these details.'),
+      h('p', { class: 'muted', style: 'margin:12px 0 4px' }, 'Kaseya\x27s portal sends every ticket to the product\x27s support team, which can\x27t handle credits. A claim for the portal starts with "transfer to Billing, do not close" and numbered steps for the support engineer (transfer it to Billing, copy your Account Manager, keep it open until Billing confirms); one emailed to Kaseya Billing\x27s address goes straight to Billing and just asks to keep the case open. Then these details.'),
       h('div', { class: 'row' },
         h('div', { style: 'flex:1;min-width:200px' }, h('label', { for: 'slaaccn' }, 'Account name'), accName),
         h('div', { style: 'flex:1;min-width:160px' }, h('label', { for: 'slaacci' }, 'Account number'), accId),

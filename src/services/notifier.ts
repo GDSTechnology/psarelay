@@ -27,7 +27,7 @@ export type NotifyEventType =
   | 'platform.upgrade_requested'
   | 'platform.plan_requested'
   | 'm365.link_needed'
-  | 'sla.claim_ready'
+  | 'sla.claim_ready' | 'sla.claim_no_case'
   | 'sla.incident' | 'sla.incident_resolved' | 'sla.check_down' | 'sla.check_back' | 'sla.monthly_review'
   | 'api.others_spike' | 'api.others_back'
   | 'audit.deleted' | 'audit.edited'
@@ -62,6 +62,7 @@ export const NOTIFY_EVENTS: Array<{ type: Exclude<NotifyEventType, 'test'>; labe
   { type: 'platform.plan_requested', label: 'A user asked to choose a plan (free trial or read-only plan)', severity: 'info' },
   { type: 'm365.link_needed', label: 'Someone signed in from Microsoft 365 Copilot and needs to be linked to Autotask', severity: 'info' },
   { type: 'sla.claim_ready', label: 'Monthly SLA credit claims to Kaseya are drafted, ready to submit', severity: 'info' },
+  { type: 'sla.claim_no_case', label: 'An SLA claim sent by email got no case number in 3 days: open it in Kaseya’s portal', severity: 'warning' },
   { type: 'sla.monthly_review', label: 'SLA review on the 1st: last month per watched platform, and claims still to submit', severity: 'info' },
   { type: 'sla.incident', label: 'Kaseya posted an incident on a platform you watch (SLA credits)', severity: 'warning' },
   { type: 'sla.incident_resolved', label: 'That Kaseya incident is resolved (always sent where the incident went)', severity: 'info' },

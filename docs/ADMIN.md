@@ -506,6 +506,27 @@ transfer them): no troubleshooting; transfer to Billing and copy the Account Man
 confirms, or reply with the Billing ticket / contact. Then
 `accountName`, `accountId`, `accountManager` and a summary, then the platform's line from `platformImpact`
 ("Platform: text", `impactFor`), then the periods. Subject `[Billing — please transfer, do not close] SLA credit request — …`.
+A claim emailed to Kaseya Billing's email-to-case address (`KASEYA_BILLING_EMAIL`, `billing.support@kaseya.com`,
+delivery `email`) skips the routing steps: subject `[Billing] …`, "keep this case open until the credit is confirmed".
+The two openings are `DIRECT_HEADER` and `portalHeader()` in `src/sla/claim.ts`.
+
+**No case number back from an emailed claim.** A submitted claim with no case number and no outcome is waiting
+(`caseWait`: since `submittedOn`, else `sentAt`); after `NO_CASE_WAIT_DAYS` (3) it is overdue: Kaseya most likely
+made no ticket from the email. `buildClaim` puts `caseWait` on each submission and `GET /api/sla` on each sent claim.
+The page shows "Sent … — no case number yet", then a box with **Open in portal** (`GET /api/sla/claims/{id}/portal`:
+`portalVersion` swaps the direct subject prefix and opening for the portal's transfer steps; a text already in portal
+form, or edited past recognition, is kept) and **Add case number** (the existing submission edit). `noCaseTick` (with
+the 1st-of-month ticks, every 10 min) sends **`sla.claim_no_case`** (warning) once per overdue claim; the alerted
+ids are kept in `admin_setting` 'sla.config' → `noCaseAlerted` (so a restart doesn't resend), and a claim that gets a
+case number or an outcome drops off. Recording the portal's case number on the same claim keeps its periods claimed
+once: there is no second claim for the same downtime.
+
+Support cases (Kaseya Billing asks for the case opened during the outage): `settings.supportCases` maps a period key
+to the case text (`POST /api/sla/support-case` {key, ref}; empty ref removes; audit `sla.support_case`). `buildClaim`
+puts each on its period (`supportCase`), a "Support cases:" summary line, and — for status-page periods without one —
+a note that Kaseya acknowledged the outage itself. `evidenceText` is the reply to Billing's follow-up: every counted
+period of the month, submitted ones included, with its case (or "posted by Kaseya") and evidence. `sla.incident` and
+`sla.check_down` alerts carry `SUPPORT_CASE_STEP` in the detail and a `to do` field.
 
 On the 1st at 06:00 UTC, when **Draft last month's claims** is on, each watched platform whose counted downtime
 reaches the threshold gets a draft (`sla_claim`, one per month and platform) and the **SLA credit claim ready**

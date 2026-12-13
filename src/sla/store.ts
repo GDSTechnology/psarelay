@@ -10,10 +10,10 @@ import { decryptSecret, encryptSecret, secretKeyStatus } from '../security/secre
 import { outageStatus } from '../services/upstream-guard.js';
 import { notify } from '../services/notifier.js';
 import {
-  AUTOTASK_PLATFORM, buildClaim, EARLIER_MONTHS_MAX, matchIncident, periodsFromApiChecks, type ApiCheckOutageRow, DEFAULT_MONITOR, DEFAULT_SLA_SETTINGS, monthStart, nextMonth, periodsFromIncidents, periodsFromOutages, previousMonth,
+  AUTOTASK_PLATFORM, buildClaim, caseWait, monthLabel, NO_CASE_WAIT_DAYS, EARLIER_MONTHS_MAX, matchIncident, periodsFromApiChecks, type ApiCheckOutageRow, DEFAULT_MONITOR, DEFAULT_SLA_SETTINGS, monthStart, nextMonth, periodsFromIncidents, periodsFromOutages, previousMonth,
   validEmail, watchedPlatforms, type ClaimDraft, type ClaimPeriod, type IncidentRow, type OutageRow, type SlaSettings, type Submission,
 } from './claim.js';
-import { DEFAULT_API_CHECKS, runDueChecks, type CheckState, type ProbeResult } from './api-checks.js';
+import { DEFAULT_API_CHECKS, runDueChecks, SUPPORT_CASE_STEP, SUPPORT_CASE_TODO, type CheckState, type ProbeResult } from './api-checks.js';
 import { saveUsageSample, usageAlert, usageDuring, usageEvidence } from './api-usage.js';
 import { sendGraphMail, validGuid, type GraphMailConfig } from './graph-mail.js';
 import { fetchIncidents, statusPageUrl, type StatusIncident } from './status-page.js';
@@ -42,6 +42,8 @@ export interface MonthStatus {
   state: MonthState;
   notApplicable: { by: string | null; reason: string | null; at: string } | null;
   refs: string[];
+  /** Submitted claims still without a case number (or an answer): they need one, so filters never hide them. */
+  noCase: number;
 }
 export interface HistoryRow extends MonthStatus {
   month: string; platform: string; downtimeSeconds: number; monthDowntimeSeconds: number; countedPeriods: number; uptimePct: number;
@@ -50,12 +52,13 @@ export interface HistoryRow extends MonthStatus {
 export function monthState(d: Pick<ClaimDraft, 'qualifies' | 'monthDowntimeSeconds'>, rows: ClaimRow[]): MonthStatus {
   const sent = rows.filter((c) => c.status === 'sent');
   const refs = sent.map((c) => c.sentRef).filter((x): x is string => !!x);
+  const noCase = sent.filter((c) => !c.sentRef && !c.outcome).length;
   const last = rows[rows.length - 1];
-  if (rows.some((c) => c.status === 'draft' || c.status === 'sending')) return { state: 'draft', notApplicable: null, refs };
-  if (last?.status === 'dismissed') return { state: 'not_applicable', notApplicable: { by: last.dismissedBy, reason: last.note, at: last.updatedAt }, refs };
-  if (d.qualifies) return { state: 'open', notApplicable: null, refs };
-  if (sent.length) return { state: 'submitted', notApplicable: null, refs };
-  return { state: d.monthDowntimeSeconds > 0 ? 'under' : 'none', notApplicable: null, refs };
+  if (rows.some((c) => c.status === 'draft' || c.status === 'sending')) return { state: 'draft', notApplicable: null, refs, noCase };
+  if (last?.status === 'dismissed') return { state: 'not_applicable', notApplicable: { by: last.dismissedBy, reason: last.note, at: last.updatedAt }, refs, noCase };
+  if (d.qualifies) return { state: 'open', notApplicable: null, refs, noCase };
+  if (sent.length) return { state: 'submitted', notApplicable: null, refs, noCase };
+  return { state: d.monthDowntimeSeconds > 0 ? 'under' : 'none', notApplicable: null, refs, noCase };
 }
 
 /** What an admin enters when marking a claim submitted (or editing it later). */
@@ -141,7 +144,7 @@ export class SlaStore {
   }
   async load(): Promise<SlaSettings> {
     const v = (await this.raw()).settings ?? {};
-    return { ...DEFAULT_SLA_SETTINGS, ...v, monitor: { ...DEFAULT_MONITOR, ...(v.monitor ?? {}) }, apiChecks: { ...DEFAULT_API_CHECKS, ...(v.apiChecks ?? {}) }, overrides: v.overrides ?? {} };
+    return { ...DEFAULT_SLA_SETTINGS, ...v, monitor: { ...DEFAULT_MONITOR, ...(v.monitor ?? {}) }, apiChecks: { ...DEFAULT_API_CHECKS, ...(v.apiChecks ?? {}) }, overrides: v.overrides ?? {}, supportCases: v.supportCases ?? {} };
   }
   async saveSettings(settings: SlaSettings, by: string): Promise<void> {
     const v = await this.raw();
@@ -184,6 +187,19 @@ export class SlaStore {
     if (counted === null) delete overrides[key]; else overrides[key] = counted;
     if (Object.keys(overrides).length > 2000) throw new SlaInputError('Too many hand-set periods.');
     await this.saveSettings({ ...s, overrides }, by);
+  }
+
+  /** Record the support case(s) opened with the vendor during one period ('' = none). Kaseya Billing asks for it. */
+  async setSupportCase(key: string, ref: unknown, by: string): Promise<string | null> {
+    if (!/^[mka][A-Za-z0-9_-]{1,64}$/.test(key)) throw new SlaInputError('Not a period key.');
+    const v = String(ref ?? '').replace(/\s+/g, ' ').trim();
+    if (v.length > 200) throw new SlaInputError('Support case: at most 200 characters.');
+    const s = await this.load();
+    const supportCases = { ...s.supportCases };
+    if (v) supportCases[key] = v; else delete supportCases[key];
+    if (Object.keys(supportCases).length > 2000) throw new SlaInputError('Too many recorded support cases.');
+    await this.saveSettings({ ...s, supportCases }, by);
+    return v || null;
   }
 
   // ── downtime logs ──
@@ -594,8 +610,8 @@ export function notifyIncidentChanges(changes: IncidentChange[], settings: SlaSe
       notify({
         type: 'sla.incident', severity: i.impact === 'major' || i.impact === 'critical' ? 'warning' : 'info',
         title: `${kind === 'worse' ? 'Now ' + (IMPACT_WORDS[i.impact] ?? i.impact) : 'Kaseya incident'} — ${platforms.join(', ')}: ${i.name}`.slice(0, 240),
-        detail: `Kaseya posted this on its status page for ${comps.slice(0, 5).join(', ')}, which you watch. It is logged for the month's SLA claim; a message follows when it is resolved.`,
-        fields, dedupeKey: `sla.incident:${i.id}:${i.impact}`, pairKey: i.id, data: { ...incidentData(i, platforms, comps), change: kind },
+        detail: `Kaseya posted this on its status page for ${comps.slice(0, 5).join(', ')}, which you watch. It is logged for the month's SLA claim; a message follows when it is resolved. ${SUPPORT_CASE_STEP}`,
+        fields: { ...fields, 'to do': SUPPORT_CASE_TODO }, dedupeKey: `sla.incident:${i.id}:${i.impact}`, pairKey: i.id, data: { ...incidentData(i, platforms, comps), change: kind },
       });
     }
     sent++;
@@ -690,6 +706,52 @@ export async function monthlyReviewTick(db: Queryable, store: SlaStore, now = Da
   return true;
 }
 
+/** The claims the "no case number" alert was sent for (kept with the settings, so a restart doesn't resend it). */
+async function noCaseAlerted(db: Queryable): Promise<number[]> {
+  const r = await db.query<{ value: any }>('SELECT value FROM admin_setting WHERE key = $1', [SLA_SETTING_KEY]);
+  const v = r.rows[0]?.value?.noCaseAlerted;
+  return Array.isArray(v) ? v.map(Number).filter(Number.isFinite) : [];
+}
+async function setNoCaseAlerted(db: Queryable, ids: number[]): Promise<void> {
+  await db.query(
+    `INSERT INTO admin_setting (key, value, updated_by) VALUES ($1, jsonb_build_object('noCaseAlerted', $2::jsonb), 'system')
+     ON CONFLICT (key) DO UPDATE SET value = jsonb_set(admin_setting.value, '{noCaseAlerted}', $2::jsonb, true)`,
+    [SLA_SETTING_KEY, JSON.stringify(ids)],
+  );
+}
+
+/**
+ * A claim sent by email that has had no case number for NO_CASE_WAIT_DAYS: Kaseya most likely made no ticket from the
+ * email. Alert once per claim (`sla.claim_no_case`) to open it in Kaseya's portal and record that case number. Claims
+ * that got a case number or an answer drop off the list.
+ */
+export async function noCaseTick(db: Queryable, store: SlaStore, now = Date.now()): Promise<ClaimRow[]> {
+  const overdue = (await store.claims(200)).filter((c) => c.status === 'sent'
+    && caseWait({ ref: c.sentRef, outcome: c.outcome, sentAt: c.sentAt, submittedOn: c.submittedOn }, now)?.overdue);
+  const alerted = new Set(await noCaseAlerted(db));
+  const due = overdue.filter((c) => !alerted.has(c.id));
+  const keep = overdue.map((c) => c.id);
+  if (!due.length) {
+    if (keep.length !== alerted.size) await setNoCaseAlerted(db, keep);
+    return [];
+  }
+  const s = await store.load();
+  for (const c of due) {
+    const label = monthLabel(new Date(`${c.month}T00:00:00.000Z`));
+    const day = c.submittedOn ?? c.sentAt?.slice(0, 10) ?? '';
+    const w = caseWait({ ref: c.sentRef, outcome: c.outcome, sentAt: c.sentAt, submittedOn: c.submittedOn }, now)!;
+    notify({
+      type: 'sla.claim_no_case', severity: 'warning', title: `No case number for the ${c.platform} SLA claim — ${label}`,
+      detail: `The claim was ${c.sentFrom ? `emailed from ${c.sentFrom}` : 'sent by email'}${c.to.length ? ` to ${c.to.join(', ')}` : ''} on ${day}, and no case number has been recorded in ${w.days} days: Kaseya most likely made no ticket from it. Check the mailbox for Kaseya's reply first. If there is none, open the claim in Kaseya's portal (Open in portal on the console's SLA credits page gives the text with the routing steps${s.portalUrl ? `; portal: ${s.portalUrl}` : ''}), then record the portal's case number under Add case number.`,
+      fields: { platform: c.platform, month: label, sent: day, 'to do': "Open it in Kaseya's portal; record the case number" },
+      dedupeKey: `sla.claim_no_case:${c.id}`,
+      data: { id: c.id, platform: c.platform, month: c.month, sentOn: day, days: w.days, waitDays: NO_CASE_WAIT_DAYS, to: c.to, portalUrl: s.portalUrl || null },
+    });
+  }
+  await setNoCaseAlerted(db, keep);
+  return due;
+}
+
 /** How often the status page is read: open incidents, and the recent list (for resolutions). */
 export const STATUS_POLL_MS = { unresolved: 2 * 60_000, recent: 30 * 60_000 };
 
@@ -745,6 +807,7 @@ export function startSlaRuntime(o: {
         lastDraftCheck = Date.now();
         await monthlyDraftTick(store);
         await monthlyReviewTick(db, store);
+        await noCaseTick(db, store);
       }
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);

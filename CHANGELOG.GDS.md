@@ -13,7 +13,27 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
-## Unreleased — 2026-12-12 — Alerts from the booking app: Autotask's Outlook sync
+## Unreleased — 2026-12-13 — SLA credits: support cases for Billing; claims emailed straight to Kaseya Billing
+
+- **Why:** Kaseya Billing answered an IT Glue claim asking whether a support case was opened during the outage, and
+  its number, before it would review the credit. And Billing has an email-to-case address
+  (`billing.support@kaseya.com`) that skips the product support team the portal routes through.
+- **Support cases:** each period has a **Support case** (Add / Edit; `POST /api/sla/support-case`, stored in the SLA
+  settings by period key). The claim lists them (a summary line and under each period); a status-page period without
+  one says Kaseya acknowledged the outage itself. **Reply to Billing: support cases and evidence** under each
+  platform's month is a reply to paste for Billing's follow-up: every counted period, its case and its evidence.
+- **Outage alerts** (Kaseya incident, API check failing) now say to open a support case and record its number.
+- **Straight to Billing:** **Use Kaseya Billing's address** under Claim settings ticks Email and fills it in. A
+  claim to that address has subject `[Billing] …` and no "transfer to Billing" steps.
+- **No ticket from the email:** a claim sent with no case number is tracked ("Sent … — no case number yet", **Add case
+  number**). After 3 days it turns red with **Open in portal** (the same claim with the portal's transfer steps, to
+  copy in) and the new `sla.claim_no_case` alert, sent once per claim. The portal's case number is recorded on the
+  same claim, so nothing is claimed twice.
+- Tests in `tests/sla-credits.test.ts`. No migration.
+
+---
+
+## v6.37.0 — 2026-12-13 — Alerts from the booking app: Autotask's Outlook sync
 
 - **Why:** on 11 December Autotask's Exchange sync stopped at 9:40 for everyone, and the travel and close-out calls
   of new visits never reached Outlook. Nobody noticed. Autotask's API has no sync status. The booking app now checks

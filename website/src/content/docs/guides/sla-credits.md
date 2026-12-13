@@ -141,6 +141,8 @@ per event, which channels get it:
   watch: last month's counted downtime, uptime and the state of its claim, plus earlier claims still waiting to be
   submitted. Use it as the reminder to review and submit.
 - **Claims drafted, ready to submit:** when the monthly drafts are made (if drafting is on).
+- **An SLA claim sent by email got no case number in 3 days:** once per claim. Kaseya most likely made no ticket
+  from the email: open it in the portal (see *No case number back?* below).
 
 A JSON webhook gets the same message plus a `data` object with the details, for example the incident id, impact,
 platforms, components, times and link, or for the review each platform's numbers and claim id. Signed with the
@@ -235,6 +237,43 @@ mailbox you choose, as plain text, and saves it in that mailbox's Sent Items. Se
 
 The client secret is stored encrypted with `MCP_SECRET_KEY`. It is never shown again; leave the field empty to keep
 it. Put Kaseya's address in **Email to**.
+
+**Straight to Kaseya Billing.** `billing.support@kaseya.com` is Kaseya Billing's email-to-case address: a claim
+sent there opens a Billing case directly, without going through the product's support team first. Press **Use Kaseya
+Billing's address** under **Claim settings**. It ticks **Email** and fills in **Email to**. Put your Account Manager
+in **Cc**, then **Save settings** and **Build claim draft** again. A claim to that address drops the "transfer to
+Billing" steps: its subject starts with `[Billing]` and it only asks Billing to keep the case open until the credit
+is confirmed. Without the Microsoft 365 mailbox, use **Open in email app** or **Copy text** and send it yourself,
+then **Mark as sent** with Billing's case number.
+
+**No case number back?** Billing's address normally answers with a case number. Until you record one, the claim shows
+**Sent … — no case number yet**: when Billing replies, press **Add case number** and enter it. If **3 days** pass with
+no case number, Kaseya most likely made no ticket from the email. The claim then turns red and an alert
+(*An SLA claim sent by email got no case number in 3 days*) says to open it in the portal:
+
+1. Check the mailbox for Billing's reply first; it may just not be recorded.
+2. Press **Open in portal**. It shows the same claim with the portal's opening (transfer to Billing, copy the Account
+   Manager, do not close), with **Copy** for the subject and **Copy text** for the text, and **Open Kaseya portal**
+   (add the portal's address under **Claim settings** for that button).
+3. Open the ticket in the portal, then **Add case number** with the number the portal gives. That closes the wait,
+   on the same claim, so its periods are never claimed twice.
+
+## Support cases: Billing asks for them
+
+Before it reviews a credit, Kaseya Billing asks whether you **opened a support case during the outage**, and its
+number. So:
+
+- **During an outage, open a support case with the vendor.** Every outage alert says so (Kaseya incident, API check
+  failing), with a **to do** line.
+- **Record it.** Each period on the page has a **Support case** column: **Add** the case number (several are fine).
+  **Build claim draft** again to put it in the claim: a **Support cases** line in the summary, and the case under its
+  period.
+- **No case?** For a period Kaseya posted on status.kaseya.com, the claim says Kaseya acknowledged the outage itself
+  and links the incident record.
+- **Billing's follow-up.** Under each platform's month, **Reply to Billing: support cases and evidence** has a reply
+  to paste: every counted period of the month (submitted ones too) with its support case, or that Kaseya posted it,
+  and the evidence (the status page link, or PSArelay's own measurement), your impact line and the month's
+  availability. **Copy reply** copies it.
 
 ## Claim settings
 

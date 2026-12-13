@@ -64,7 +64,7 @@ import { monthState, notifyIncidentChanges, pollStatusPage, SLA_SETTING_KEY, Sla
 import { sendGraphMail } from '../sla/graph-mail.js';
 import { CHANGE_SOURCES, ChangeInputError, ChangeStore, notifyChangeLogged, notifyNewReleases } from '../service-changes/store.js';
 import { DEFAULT_WATCHED_PRODUCTS, fetchReleaseCalendar, productsOf, releaseCalendarUrl, type ReleaseEntry } from '../service-changes/release-calendar.js';
-import { monthStart, monthsToShow, selectionFromInput, settingsFromInput, watchedPlatforms } from '../sla/claim.js';
+import { caseWait, monthStart, monthsToShow, portalVersion, selectionFromInput, settingsFromInput, watchedPlatforms } from '../sla/claim.js';
 import { fetchPlatforms as fetchStatusPlatforms, statusPageUrl } from '../sla/status-page.js';
 import { API_CHECK_PRESETS, apiChecksFromInput, checkStatuses } from '../sla/api-checks.js';
 import { USAGE_ALERT_DEFAULT_PCT, usageReport, vendorNotice } from '../sla/api-usage.js';
@@ -762,7 +762,7 @@ export function adminHandler(deps: AdminDeps) {
           throw new HttpError(502, `Couldn't read Kaseya's status page (${statusPageUrl()}): ${(e as Error).message}`, 'status_page');
         }
       };
-      const claimMatch = /^\/api\/sla\/claims\/(\d+)(\/sent|\/send|\/dismiss|\/submission|\/unsubmit)?$/.exec(path);
+      const claimMatch = /^\/api\/sla\/claims\/(\d+)(\/sent|\/send|\/dismiss|\/submission|\/unsubmit|\/portal)?$/.exec(path);
       if (path === '/api/sla/mail' && (method === 'PUT' || method === 'DELETE')) {
         return wrap(async () => {
           const b = method === 'DELETE' ? null : await readJson(req, 16 * 1024) as Record<string, unknown>;
@@ -797,7 +797,7 @@ export function adminHandler(deps: AdminDeps) {
             const [drafts, rows] = await Promise.all([sla.draftsFor(m), sla.claimRowsOf(m)]);
             months.push({ month: m.toISOString().slice(0, 10), platforms: drafts.map((d) => ({ ...d, ...monthState(d, rows.get(d.platform) ?? []) })) });
           }
-          return send(res, 200, { settings, mail: await sla.mail(), statusPage: statusPageUrl(), months, claims: await sla.claims(), checks: checkStatuses(), checkPresets: API_CHECK_PRESETS });
+          return send(res, 200, { settings, mail: await sla.mail(), statusPage: statusPageUrl(), months, claims: (await sla.claims()).map((c) => ({ ...c, caseWait: c.status === 'sent' ? caseWait({ ref: c.sentRef, outcome: c.outcome, sentAt: c.sentAt, submittedOn: c.submittedOn }) : null })), checks: checkStatuses(), checkPresets: API_CHECK_PRESETS });
         });
       }
       // Earlier months at a glance: every watched platform, the 24 months before last month, and where each claim stands.
@@ -893,6 +893,14 @@ export function adminHandler(deps: AdminDeps) {
           return send(res, 200, { ok: true, message: counted === null ? 'Back to the rules.' : counted ? 'Counted.' : 'Left out.' });
         });
       }
+      if (path === '/api/sla/support-case' && method === 'POST') {
+        return wrap(async () => {
+          const b = await readJson(req, 4 * 1024) as { key?: unknown; ref?: unknown };
+          const ref = await sla.setSupportCase(String(b.key ?? ''), b.ref, ctx.user!.username);
+          void log(ctx, 'sla.support_case', { key: String(b.key), ref });
+          return send(res, 200, { ok: true, message: ref ? `Support case ${ref} recorded — Build claim draft again to put it in the claim.` : 'Support case removed.' });
+        });
+      }
       if (path === '/api/sla/claims/build' && method === 'POST') {
         return wrap(async () => {
           const b = await readJson(req, 4 * 1024) as { month?: string; platform?: string };
@@ -930,6 +938,14 @@ export function adminHandler(deps: AdminDeps) {
             const row = await sla.editDraft(id, { subject: b.subject, bodyText: b.bodyText });
             void log(ctx, 'sla.claim_edited', { id, month: row.month, platform: row.platform });
             return send(res, 200, { ok: true, claim: row });
+          }
+          // A claim sent by email that made no ticket: its text for Kaseya's portal (the routing steps in place of the
+          // direct opening), to open it there and record that case number.
+          if (claimMatch[2] === '/portal' && method === 'GET') {
+            const c = await sla.claim(id);
+            if (!c) throw new HttpError(404, 'No such claim.');
+            const s = await sla.load();
+            return send(res, 200, { ...portalVersion(c, s.accountManager), portalUrl: s.portalUrl || null });
           }
           if (claimMatch[2] === '/dismiss' && method === 'POST') {
             await sla.dismiss(id, ctx.user!.username);
