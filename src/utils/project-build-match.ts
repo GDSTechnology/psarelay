@@ -13,6 +13,7 @@ export interface ExistingPhase { id: number; title?: string | null; parentPhaseI
 export interface ExistingTask {
   id: number; title?: string | null; phaseID?: number | null;
   assignedResourceID?: number | null; assignedResourceRoleID?: number | null; startDateTime?: string | null; endDateTime?: string | null;
+  billingCodeID?: number | null;
 }
 
 const t = (s: unknown) => String(s ?? '').trim();

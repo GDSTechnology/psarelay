@@ -67,6 +67,7 @@ function svc() {
   const s = new AutotaskService(config, logger);
   jest.spyOn(s, 'getCompany').mockResolvedValue({ id: 0 } as any);
   jest.spyOn(s, 'resolveResourceDefaultRole').mockResolvedValue(29);
+  jest.spyOn(s, 'defaultTaskWorkType').mockResolvedValue({ id: 30, name: 'Project Labor', source: 'project' });
   jest.spyOn(s, 'listTaskPredecessors').mockResolvedValue([]);
   jest.spyOn(s, 'addTaskPredecessor').mockResolvedValue(9);
   return s;
@@ -86,7 +87,7 @@ describe('buildProjectFromPlan with resources, dates and notes', () => {
     expect(createProject.mock.calls[0]![0]).toMatchObject({ companyID: 0, type: 5, status: 1, startDateTime: '2026-12-01T00:00:00Z', endDateTime: '2026-12-31T00:00:00Z' });
     expect(createProject.mock.calls[0]![0]).not.toHaveProperty('projectType');
     expect(r.defaultsApplied).toEqual(['status 1 (New)', 'start 2026-12-01', 'end 2026-12-31']);
-    expect(createTask.mock.calls[0]![0]).toMatchObject({ phaseID: 601, assignedResourceID: 5, assignedResourceRoleID: 29, startDateTime: '2026-12-01T00:00:00Z', endDateTime: '2026-12-01T00:00:00Z' });
+    expect(createTask.mock.calls[0]![0]).toMatchObject({ phaseID: 601, assignedResourceID: 5, assignedResourceRoleID: 29, billingCodeID: 30, startDateTime: '2026-12-01T00:00:00Z', endDateTime: '2026-12-01T00:00:00Z' });
     expect(createTask).toHaveBeenCalledTimes(2); // both "Install AP" tasks
     expect(createNote).toHaveBeenCalledWith(500, expect.objectContaining({ title: 'Scope', description: 'Two APs' }));
     expect(r.summary).toMatchObject({ tasksCreated: 2, notesCreated: 1, dependenciesCreated: 1 });
@@ -108,7 +109,7 @@ describe('buildProjectFromPlan with resources, dates and notes', () => {
 
     const r = await s.buildProjectFromPlan({ plan, companyID: 0, dryRun: false });
     expect(createProject).not.toHaveBeenCalled();
-    expect(updateTask).toHaveBeenCalledWith(701, { projectID: 500, assignedResourceID: 5, assignedResourceRoleID: 29, startDateTime: '2026-12-01T00:00:00Z', endDateTime: '2026-12-01T00:00:00Z' });
+    expect(updateTask).toHaveBeenCalledWith(701, { projectID: 500, assignedResourceID: 5, assignedResourceRoleID: 29, billingCodeID: 30, startDateTime: '2026-12-01T00:00:00Z', endDateTime: '2026-12-01T00:00:00Z' });
     expect(createTask).toHaveBeenCalledTimes(1);
     expect(createNote).not.toHaveBeenCalled();
     expect(r.summary).toMatchObject({ tasksReused: 1, tasksCreated: 1, tasksUpdated: 1, notesReused: 1 });

@@ -13,7 +13,28 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
-## Unreleased — 2026-12-13 — SLA credits: support cases for Billing; claims emailed straight to Kaseya Billing
+## Unreleased — 2026-12-14 — Project tasks get a work type when a resource is assigned
+
+- **Why:** Autotask refuses a task that has a resource but no work type — HTTP 500 "billingCodeID is a required field
+  when a Resource is assigned to a Task". `autotask_create_task` and project plan builds sent the resource alone, so
+  building a project with assigned tasks (e.g. an AI turning a migration plan into a project) failed task by task.
+- **What:** a task write that assigns a resource without a work type gets one, in this order: the caller's
+  (`billingCodeID`, or new `workType` by name, resolved like time entries); the work type most of the project's
+  tasks already use; the new console setting **Default task work type** (`tasks.defaultWorkType`, env
+  `AUTOTASK_TASK_WORK_TYPE_ID`). Never a guess beyond that: the work type sets how time on the task bills.
+  - `autotask_create_task` / `autotask_update_task`: the reply says which work type was used; with none, nothing is
+    written and the result (`status: needs_work_type`) lists the active work types. An update fills one only when
+    the task has none yet.
+  - Plan builds (`autotask_build_project_from_plan`, extend, clone): `billingCodeID` per task or for the whole plan;
+    the default is looked up once per build; a task with no work type anywhere is created **unassigned** and the
+    errors say why, as for a resource with no default role. Clone copies each task's work type.
+- **Files:** `src/utils/task-work-type.ts` (new), `src/services/autotask.service.ts` (`fillTaskWorkType`,
+  `defaultTaskWorkType`, createTask / updateTask, applyPlanToProject, clone), `src/handlers/tool.handler.ts`,
+  `src/handlers/tool.definitions.ts`, `src/admin/settings.ts`, `src/utils/project-plan.ts` / `project-build.ts` /
+  `project-build-match.ts`; tests `tests/task-work-type.test.ts` (new), `tests/project-build-resume.test.ts`.
+- **Not verified live:** no task was written to the tenant; the error text and the fix come from the reported failure.
+
+## v6.38.0 — 2026-12-13 — SLA credits: support cases for Billing; claims emailed straight to Kaseya Billing
 
 - **Why:** Kaseya Billing answered an IT Glue claim asking whether a support case was opened during the outage, and
   its number, before it would review the credit. And Billing has an email-to-case address

@@ -42,6 +42,7 @@ import { WritePlan, WritePlanResult } from '../utils/write-plan';
 import { ProjectBuildPlan, validateBuildPlan } from '../utils/project-plan';
 import { planProjectBuild, buildMarker, hasBuildMarker } from '../utils/project-build';
 import { dayOffset, ExistingPhase, ExistingTask, matchPhases, matchTasks, normalizeProjectDefaults, planDateTime, shiftDay } from '../utils/project-build-match';
+import { pickProjectWorkType, TaskWorkType, TaskWorkTypeRequiredError } from '../utils/task-work-type';
 import { reconcileServiceCall as reconcileServiceCallPure, SCReconResult } from '../utils/service-call-reconciliation';
 import { analyzeTicketBillingGaps as analyzeTicketBillingGapsPure, TBGResult, TBGTimeEntry, COMPLETE_TICKET_STATUS } from '../utils/ticket-billing-gaps';
 import {
@@ -4215,7 +4216,7 @@ export class AutotaskService {
     const byProject = [{ op: 'eq' as const, field: 'projectID', value: projectId }];
     const [phases, tasks, notes] = await Promise.all([
       http.query<ExistingPhase>('Phases', byProject, { includeFields: ['id', 'title', 'parentPhaseID'], maxRecords: 2000, noCache: true }),
-      http.query<ExistingTask>('Tasks', byProject, { includeFields: ['id', 'title', 'phaseID', 'assignedResourceID', 'assignedResourceRoleID', 'startDateTime', 'endDateTime'], maxRecords: 5000, noCache: true }),
+      http.query<ExistingTask>('Tasks', byProject, { includeFields: ['id', 'title', 'phaseID', 'assignedResourceID', 'assignedResourceRoleID', 'startDateTime', 'endDateTime', 'billingCodeID'], maxRecords: 5000, noCache: true }),
       withNotes ? http.query<{ id: number; title?: string }>('ProjectNotes', byProject, { includeFields: ['id', 'title'], maxRecords: 2000, noCache: true }) : Promise.resolve([]),
     ]);
     return { phases, tasks, noteTitles: notes.map((n) => String(n.title ?? '').trim()).filter(Boolean) };
@@ -4284,6 +4285,19 @@ export class AutotaskService {
       if (role == null) errors.push({ step: 'resource', ref: t.ref, detail: `resource ${rid} has no default role — pass assignedResourceRoleID; the task was left unassigned` });
       return role;
     };
+    // A resource needs a work type (Autotask: "billingCodeID is a required field when a Resource is assigned to a
+    // Task"): the task's / plan's own, else the project's default (looked up once). None → left unassigned.
+    let projectWorkType: TaskWorkType | null | undefined;
+    const workTypeFor = async (t: { billingCodeID?: number | undefined }, existing?: number | null): Promise<number | null> => {
+      if (t.billingCodeID != null) return Number(t.billingCodeID);
+      if (existing != null) return Number(existing);
+      if (projectWorkType === undefined) {
+        try { projectWorkType = await this.defaultTaskWorkType(projectId); }
+        catch (e) { this.logger.warn(`Default task work type lookup failed for project ${projectId}: ${(e as Error).message}`); projectWorkType = null; }
+      }
+      return projectWorkType?.id ?? null;
+    };
+    const noWorkType = (ref: string, rid: unknown) => errors.push({ step: 'resource', ref, detail: `resource ${rid} needs a work type and none was given — pass billingCodeID on the task or the plan, or set "Default task work type" in the console; the task was left unassigned` });
     const taskRefToId = new Map<string, number>();
     const reusedTaskIds = new Set<number>();
     let tasksUpdated = 0;
@@ -4291,12 +4305,15 @@ export class AutotaskService {
       try {
         const start = planDateTime(t.startDate);
         const end = planDateTime(t.endDate);
-        const role = await roleFor(t);
-        const assign = role != null ? { assignedResourceID: Number(t.assignedResourceID), assignedResourceRoleID: role } : {};
         const hit = taskMatch.get(t.ref);
+        const needsAssign = t.assignedResourceID != null && (!hit || hit.assignedResourceID == null);
+        let role = needsAssign ? await roleFor(t) : null;
+        const workType = role != null ? await workTypeFor(t, hit?.billingCodeID) : null;
+        if (role != null && workType == null) { noWorkType(t.ref, t.assignedResourceID); role = null; }
+        const assign = role != null ? { assignedResourceID: Number(t.assignedResourceID), assignedResourceRoleID: role, billingCodeID: workType } : {};
         if (hit) {
           const fill: Record<string, any> = {};
-          if (role != null && hit.assignedResourceID == null) Object.assign(fill, assign);
+          if (role != null) Object.assign(fill, assign);
           if (start && !hit.startDateTime) fill.startDateTime = start;
           if (end && !hit.endDateTime) fill.endDateTime = end;
           const filled = Object.keys(fill);
@@ -4310,6 +4327,7 @@ export class AutotaskService {
           continue;
         }
         const payload: Record<string, any> = { projectID: projectId, title: t.title, estimatedHours: t.estimatedHours ?? 0, ...assign };
+        if (payload.billingCodeID == null && t.billingCodeID != null) payload.billingCodeID = Number(t.billingCodeID);
         if (t.description) payload.description = t.description;
         if (t.phaseRef && phaseRefToId.has(t.phaseRef)) payload.phaseID = phaseRefToId.get(t.phaseRef);
         if (t.taskType != null) payload.taskType = t.taskType;
@@ -4483,6 +4501,7 @@ export class AutotaskService {
       return {
         ref: `t${t.id}`, title: String(t.title ?? ''), estimatedHours: Number(t.estimatedHours) || 0,
         ...(phaseRef ? { phaseRef } : {}), ...(t.taskType != null ? { taskType: Number(t.taskType) } : {}),
+        ...(t.billingCodeID != null ? { billingCodeID: Number(t.billingCodeID) } : {}),
         ...(t.description ? { description: String(t.description) } : {}),
         ...(ps.length ? { predecessors: ps.map((x) => `t${x.pred}`), lagDays: Math.max(...ps.map((x) => x.lag)) } : {}),
         ...(o.includeResources && t.assignedResourceID != null ? { assignedResourceID: Number(t.assignedResourceID), ...(t.assignedResourceRoleID != null ? { assignedResourceRoleID: Number(t.assignedResourceRoleID) } : {}) } : {}),
@@ -6310,14 +6329,50 @@ export class AutotaskService {
       if (!task.projectID) {
         throw new Error('projectID is required to create a task');
       }
+      // A resource needs a work type (Autotask: "billingCodeID is a required field when a Resource is assigned").
+      const wt = await this.fillTaskWorkType(task.projectID, task);
+      if (wt) task = { ...task, billingCodeID: wt.id };
       // Tasks are created via POST /Projects/{projectID}/Tasks
-      const id = await http.childCreate('Projects', task.projectID, 'Tasks', task);
+      const id = await http.childCreate('Projects', Number(task.projectID), 'Tasks', task);
       this.logger.info(`Task created with ID: ${id}`);
       return id;
     } catch (error) {
       this.logger.error('Failed to create task:', error);
       throw error;
     }
+  }
+
+  /**
+   * The work type to fill in on a task write that assigns a resource without one (utils/task-work-type):
+   * null when none is needed (no resource, or the write names its own work type); else the project's
+   * most-used work type, then the console's "Default task work type". Throws TaskWorkTypeRequiredError
+   * when neither exists — Autotask would refuse the write anyway.
+   */
+  async fillTaskWorkType(projectID: number, task: { assignedResourceID?: number | null; billingCodeID?: number | null }): Promise<TaskWorkType | null> {
+    if (task.assignedResourceID == null || task.billingCodeID != null) return null;
+    const wt = await this.defaultTaskWorkType(projectID);
+    if (wt) return wt;
+    const choices = (await this.getWorkTypes().catch(() => [])).filter((w) => w.active).map(({ id, name }) => ({ id, name }));
+    throw new TaskWorkTypeRequiredError(choices);
+  }
+
+  /** The default work type for a task in `projectID`: its other tasks' most-used one, else the console setting. null = none. */
+  async defaultTaskWorkType(projectID: number): Promise<TaskWorkType | null> {
+    const http = await this.ensureClient();
+    const workTypes = await this.getWorkTypes();
+    const tasks = await http.query<{ id: number; billingCodeID?: number | null }>('Tasks', [
+      { op: 'eq', field: 'projectID', value: projectID },
+      { op: 'exist', field: 'billingCodeID' },
+    ], { includeFields: ['id', 'billingCodeID'], maxRecords: 500, noCache: true });
+    const fromProject = pickProjectWorkType(tasks, workTypes);
+    if (fromProject) return { ...fromProject, source: 'project' };
+    const setting = Number(settingValue<number>('tasks.defaultWorkType')) || 0;
+    if (setting > 0) {
+      const w = workTypes.find((x) => x.id === setting && x.active);
+      if (w) return { id: w.id, name: w.name, source: 'setting' };
+      this.logger.warn(`Default task work type ${setting} is not an active work type — ignored`);
+    }
+    return null;
   }
 
   async updateTask(id: number, updates: Partial<AutotaskTask>): Promise<void> {
@@ -6327,9 +6382,17 @@ export class AutotaskService {
       if (!updates.projectID) {
         throw new Error('projectID is required to update a task');
       }
+      // Assigning a resource to a task that has no work type yet: fill one in (as createTask does).
+      if (updates.assignedResourceID != null && updates.billingCodeID === undefined) {
+        const current = (await this.getTask(id)) as { billingCodeID?: number | null } | null;
+        if (current && current.billingCodeID == null) {
+          const wt = await this.fillTaskWorkType(updates.projectID, updates);
+          if (wt) updates = { ...updates, billingCodeID: wt.id };
+        }
+      }
       // Update via PATCH on the collection endpoint: /Projects/{projectID}/Tasks
       // with the task ID in the body.
-      await http.childUpdate('Projects', updates.projectID, 'Tasks', id, updates as Record<string, any>);
+      await http.childUpdate('Projects', Number(updates.projectID), 'Tasks', id, updates as Record<string, any>);
       this.logger.info(`Task ${id} updated successfully`);
     } catch (error) {
       this.logger.error(`Failed to update task ${id}:`, error);
