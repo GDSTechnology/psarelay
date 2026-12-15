@@ -153,6 +153,11 @@ tenant's field list offers a modified stamp, otherwise refreshed in full (hourly
 incremental on `updateDateTime` when the tenant's field list has it, otherwise re-read hourly. Booking modules read
 and write them through the integration API.
 
+**Reference lists** (since 6.39): **CompanyLocations** and **Products**, mirrored whole and re-read every 6 hours
+(incremental when the tenant's field list has a change stamp). Monitoring integrations read them through the
+integration API: a customer's locations to map to its sites, and the active products for a configuration item they
+create. Read only — neither is writable through the API.
+
 **Text matching** in the mirror ignores case and whitespace differences (double spaces, line breaks, non-breaking
 spaces), so "replaced the" finds "replaced  the". Time-entry text lives in `summaryNotes` and `internalNotes`.
 

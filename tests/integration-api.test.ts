@@ -302,6 +302,29 @@ describe('writes', () => {
     expect(s.keys.current(7)).toMatchObject({ writes: 1 });
   });
 
+  test('monitoring: CompanyLocations and Products are mirrored and readable, never written', async () => {
+    expect(coercePolicy({ entities: ['companylocations', 'products'] })).toMatchObject({ entities: ['CompanyLocations', 'Products'] });
+    expect(() => coercePolicy({ entities: [], writeEntities: ['CompanyLocations'] })).toThrow();
+    const s = setup({ key: { entities: ['CompanyLocations', 'Products'] } });
+    const asked: Array<{ entity: string; filter: unknown }> = [];
+    s.deps.mirror.query = async (entity, filter, limit) => { asked.push({ entity, filter }); return { ok: true, rows: [{ id: 5, companyID: 123, name: 'Main office', isActive: true }].slice(0, limit), ageSeconds: 60 }; };
+    current = s.deps;
+    // net-monitor's calls, as it sends them.
+    const loc = await call('/api/v1/CompanyLocations/query', { body: {
+      MaxRecords: 500,
+      filter: [{ op: 'eq', field: 'companyID', value: 123 }, { op: 'eq', field: 'isActive', value: true }],
+      IncludeFields: ['id', 'companyID', 'name', 'address1', 'address2', 'city', 'state', 'postalCode', 'isPrimary'],
+    } });
+    expect(loc.status).toBe(200);
+    expect(loc.headers.get('x-psarelay-source')).toBe('mirror');
+    expect((await json(loc)).items).toEqual([{ id: 5, companyID: 123, name: 'Main office' }]);
+    const prod = await call('/api/v1/Products/query', { body: { MaxRecords: 500, filter: [{ op: 'eq', field: 'isActive', value: true }], IncludeFields: ['id', 'name'] } });
+    expect(prod.status).toBe(200);
+    expect(prod.headers.get('x-psarelay-source')).toBe('mirror');
+    expect(asked.map((x) => x.entity)).toEqual(['CompanyLocations', 'Products']);
+    expect(s.upstream).toEqual([]);
+  });
+
   test('bookings: Appointments are mirrored, readable and writable (create + move)', async () => {
     expect(coercePolicy({ entities: ['appointments'], writeEntities: ['appointments'] })).toMatchObject({ entities: ['Appointments'], writeEntities: ['Appointments'] });
     const s = setup({ key: { entities: ['Appointments'], writeEntities: ['Appointments'] } });

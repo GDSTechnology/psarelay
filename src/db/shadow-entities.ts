@@ -4,7 +4,7 @@
 
 export type ShadowEntityName = 'Tickets' | 'TimeEntries' | 'Tasks' | 'Projects' | 'ServiceCalls' | 'CompanyToDos' | 'Companies' | 'Contacts' | 'Contracts' | 'ContractServices' | 'ContractBlocks' | 'Resources'
   | 'Invoices' | 'BillingItems' | 'TicketCharges' | 'ProjectCharges' | 'ContractCharges' | 'TicketNotes'
-  | 'ExpenseItems' | 'Opportunities' | 'ConfigurationItems' | 'Appointments';
+  | 'ExpenseItems' | 'Opportunities' | 'ConfigurationItems' | 'Appointments' | 'CompanyLocations' | 'Products';
 
 import type { ShadowFilter } from './shadow-sql.js';
 
@@ -162,6 +162,11 @@ export const SHADOW_ENTITIES: ShadowEntity[] = [
     window: (c) => ({ op: 'gte', field: 'startDateTime', value: c }),
     windowCovers: (fs, c) => lowerBoundAtLeast(fs, ['startDateTime', 'endDateTime'], c),
   },
+  // Reference lists for monitoring integrations (2026-12-15: net-monitor maps a customer's locations to its sites, and
+  // picks the product of a configuration item it creates). Small, slow-changing: mirrored whole, re-read every 6 hours,
+  // or incremental when the tenant's field list has a change stamp.
+  { name: 'CompanyLocations', watermarkField: null, createField: null, watermarkCandidates: ['lastModifiedDateTime', 'lastModifiedDate'], fullEveryMinutes: 360 },
+  { name: 'Products', watermarkField: null, createField: null, watermarkCandidates: ['lastModifiedDateTime', 'lastModifiedDate'], fullEveryMinutes: 360 },
 ];
 
 export const shadowEntity = (name: string): ShadowEntity | undefined =>

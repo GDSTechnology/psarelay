@@ -13,7 +13,20 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
-## Unreleased — 2026-12-14 — Project tasks get a work type when a resource is assigned
+## Unreleased — 2026-12-15 — CompanyLocations and Products mirrored for the integration API
+
+- **Why:** net-monitor maps a customer's Autotask locations to its sites (so an alert's ticket carries the device's
+  location) and lists the active products when it creates a configuration item. It reads bulk lists only through
+  PSArelay, to protect the hourly call limit, and neither entity was mirrored: a key couldn't be given them (403), so
+  location mapping failed and creating a configuration item needed a direct Autotask API user.
+- **What:** both are mirrored whole (`src/db/shadow-entities.ts`), re-read every 6 hours, or incremental when the
+  tenant's field list has a change stamp (`lastModifiedDateTime` / `lastModifiedDate`; checked at runtime, not
+  verified live yet). They appear under **May read** on the Integrations key form with their mirror age. Not writable.
+- **Tests:** `tests/integration-api.test.ts` (net-monitor's two queries answered from the mirror, no Autotask call),
+  `tests/pg-shadow.test.ts` (registry).
+- **Docs:** `docs/INTEGRATION_API.md`, `docs/POSTGRES.md`.
+
+## v6.38.1 — 2026-12-15 — Project tasks get a work type when a resource is assigned
 
 - **Why:** Autotask refuses a task that has a resource but no work type — HTTP 500 "billingCodeID is a required field
   when a Resource is assigned to a Task". `autotask_create_task` and project plan builds sent the resource alone, so
