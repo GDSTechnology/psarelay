@@ -103,6 +103,12 @@ export class ShadowSync {
    * candidates, and required fields checked — one field-list call per entity
    * per process. Unresolvable (field list unreadable) → used as declared.
    */
+  /** True when the tenant has none of the entity's watermark candidates (so it is re-read whole); undefined until resolved. */
+  isFullRefresh(name: string): boolean | undefined {
+    const r = this.resolved.get(name);
+    return !r || 'error' in r ? undefined : !r.watermarkField;
+  }
+
   async effective(e: ShadowEntity): Promise<ShadowEntity | { error: string }> {
     if (!e.watermarkCandidates && !e.requiredFields) return e;
     const hit = this.resolved.get(e.name);
