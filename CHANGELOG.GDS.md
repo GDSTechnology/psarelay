@@ -13,7 +13,20 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
-## Unreleased — 2026-12-15 — CompanyLocations and Products mirrored for the integration API
+## Unreleased — 2026-12-15 — A full refresh resumes across runs (CompanyLocations never finished)
+
+- **Why:** after v6.39.0, CompanyLocations stayed "Backfilling" with 40,000 rows and Products never appeared. A full
+  refresh (a table with no change stamp) started again from id 0 every run and stopped when the run's 100-call budget
+  ran out. This tenant's locations need more pages than one run has left, so the pass never finished (over 1,000
+  calls spent re-reading the same rows), and every entity listed after it (Products) never got a call.
+- **What:** `fullRefresh` (`src/db/shadow-sync.ts`) keeps its place: `full_cursor` and `full_started_at` in
+  `shadow_sync_state` (migration 0032). The next run resumes there. A pass that spans runs marks rows deleted only if
+  they were last read more than an hour before it began (`liveIdsSyncedBefore`); a one-run pass still compares ids.
+- **Tests:** `tests/pg-shadow.test.ts` (a 1,700-row table on a 3-call budget resumes, finishes, lets Products sync,
+  and a later two-run pass marks only the dropped row deleted).
+- **Docs:** `docs/POSTGRES.md`.
+
+## v6.39.0 — 2026-12-15 — CompanyLocations and Products mirrored for the integration API
 
 - **Why:** net-monitor maps a customer's Autotask locations to its sites (so an alert's ticket carries the device's
   location) and lists the active products when it creates a configuration item. It reads bulk lists only through
