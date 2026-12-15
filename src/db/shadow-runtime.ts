@@ -289,11 +289,14 @@ async function fieldsKnown(rt: ShadowRuntime, name: string, filters: ShadowFilte
  * How old a copy may be and still answer reads. An entity re-copied on a schedule (full or
  * window refresh, e.g. Resources every 60 min) is trusted for its whole interval plus 5 min:
  * with only the global limit (900 s) it went live for ~45 min of every hour — Resources made
- * hundreds of live reads although mirrored. Incremental entities keep the global limit.
+ * hundreds of live reads although mirrored. Incremental entities keep the global limit. An entity whose change
+ * stamp is looked up at runtime (watermarkCandidates) counts as full refresh once the sync found none on this tenant
+ * (CompanyLocations: without it, the 6-hour copy was "stale" after 15 minutes).
  */
-export function maxAgeFor(rt: Pick<ShadowRuntime, 'maxAgeSeconds'>, name: string): number {
+export function maxAgeFor(rt: Pick<ShadowRuntime, 'maxAgeSeconds'> & { sync?: Pick<ShadowSync, 'isFullRefresh'> }, name: string): number {
   const def = shadowEntity(name);
-  const every = def ? (def.refreshEveryMinutes ?? (!def.watermarkField && !def.watermarkCandidates ? def.fullEveryMinutes : undefined)) : undefined;
+  const full = !!def && !def.watermarkField && (!def.watermarkCandidates || rt.sync?.isFullRefresh?.(name) === true);
+  const every = def ? (def.refreshEveryMinutes ?? (full ? def.fullEveryMinutes : undefined)) : undefined;
   return every ? Math.max(rt.maxAgeSeconds, every * 60 + 300) : rt.maxAgeSeconds;
 }
 

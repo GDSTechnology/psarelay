@@ -13,7 +13,18 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
-## Unreleased — 2026-12-15 — A full refresh resumes across runs (CompanyLocations never finished)
+## Unreleased — 2026-12-15 — Reference-list mirrors stay fresh for their whole 6-hour interval
+
+- **Why:** testing net-monitor's queries after v6.39.1 found that CompanyLocations and Products counted as stale 15
+  minutes after each copy. A mirror re-read on a schedule is trusted for its interval (`maxAgeFor`), but the check
+  only looked at the registry: an entity whose change stamp is looked up at runtime (`watermarkCandidates`) always got
+  the global 15-minute limit, even when this tenant has no stamp and the entity is re-read whole every 6 hours. Reads
+  went live (or were refused for a mirror-only key) for about 5¾ of every 6 hours.
+- **What:** `ShadowSync.isFullRefresh(name)` says what the sync resolved; `maxAgeFor` (`src/db/shadow-runtime.ts`)
+  uses the full-refresh interval + 5 minutes once it is known. Until the first run after a restart, the 15-minute limit.
+- **Tests:** `tests/shadow-max-age.test.ts`.
+
+## v6.39.1 — 2026-12-15 — A full refresh resumes across runs (CompanyLocations never finished)
 
 - **Why:** after v6.39.0, CompanyLocations stayed "Backfilling" with 40,000 rows and Products never appeared. A full
   refresh (a table with no change stamp) started again from id 0 every run and stopped when the run's 100-call budget

@@ -9,3 +9,14 @@ test('Resources (full refresh every 60 min) serves for 65 min; Tickets (incremen
   expect(maxAgeFor(rt, 'Tickets')).toBe(900);
   expect(maxAgeFor({ maxAgeSeconds: 7200 }, 'Resources')).toBe(7200); // a larger global limit wins
 });
+
+test('a mirror whose change stamp is looked up at runtime: full-refresh limit once none was found, global limit otherwise', () => {
+  const none = { maxAgeSeconds: 900, sync: { isFullRefresh: () => true } };
+  const stamp = { maxAgeSeconds: 900, sync: { isFullRefresh: () => false } };
+  const unresolved = { maxAgeSeconds: 900, sync: { isFullRefresh: () => undefined } };
+  expect(maxAgeFor(none, 'CompanyLocations')).toBe(365 * 60);   // re-read whole every 6 h
+  expect(maxAgeFor(none, 'Products')).toBe(365 * 60);
+  expect(maxAgeFor(stamp, 'CompanyLocations')).toBe(900);       // incremental on this tenant
+  expect(maxAgeFor(unresolved, 'CompanyLocations')).toBe(900);  // not known yet (just restarted)
+  expect(maxAgeFor({ maxAgeSeconds: 900 }, 'CompanyLocations')).toBe(900);
+});
