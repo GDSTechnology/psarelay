@@ -37,6 +37,7 @@ The API listens on the MCP port (8080), next to `/mcp`. Every call sends `Author
 | `PATCH /api/v1/{Entity}` | Update: `{ id, …only the fields to change }` → `{ itemId }` |
 | `DELETE /api/v1/{Entity}/{id}` | Delete, when the key may delete |
 | `POST` / `PATCH /api/v1/{Parent}/{id}/{Child}` | Autotask's child URLs, e.g. `/Tickets/{id}/Notes`, `/Companies/{id}/Contacts`; `DELETE …/{Child}/{id}` |
+| `POST /api/v1/alerts` | An alert for the Discord / Teams / Slack channels, when the key may post alerts (below). `202` |
 
 ```http
 POST /api/v1/TimeEntries/query
@@ -199,13 +200,41 @@ person's other appointments or service calls unless `allowOverlap`; the same boo
 `autotask_update_appointment` (moving keeps the length) and `autotask_delete_appointment`. A booking module can do the
 same with two reads first: `GET /api/v1/Appointments?resourceID=…` for the day, and the person's service calls.
 
+## Alerts
+
+A system that sees a problem PSArelay can't (the booking app: Autotask's Outlook sync stalled) posts it to the same
+channels as PSArelay's own alerts (admin console → Notifications). The key needs **May post alerts**. No Autotask call
+is made; it counts toward the key's requests per hour.
+
+```http
+POST /api/v1/alerts
+Authorization: Bearer psk_…
+Content-Type: application/json
+
+{ "event": "outlook_sync.stalled", "key": "all",
+  "detail": "None of 6 service calls for 3 people has reached Outlook since 9:40 AM.",
+  "fields": { "Calls missing": "6", "People": "Brian, John, Travis" },
+  "url": "https://time.example.com/staff/integrations#outlook-sync" }
+```
+
+- **`event`**: one of a fixed list. `outlook_sync.stalled`, `outlook_sync.partial` (channel event *Booking app:
+  Autotask's Outlook sync stalled …*) and `outlook_sync.ok` (*… works again*, which also ends the stall alert).
+  Anything else gets 400.
+- **`key`**: what it is about (`all`, a person's id). The same key reaches a channel once per cooldown.
+- **`detail`** up to 1,500 characters; **`fields`** up to 10 (name 60, value 500); **`url`** shown as *Open*, `https://`
+  only (anything else is left out).
+- **"From" is the key's name**, so a system can't post as another.
+- Answer: `202 { data: { status: "sent", event, type }, message }`. The channels that ticked the event get it.
+
+The MCP tool `autotask_integration_alert` does the same for an MCP service token.
+
 ## Errors
 
 | Status | When |
 |---|---|
-| 400 | The filter, `MaxRecords` or `IncludeFields` is invalid |
+| 400 | The filter, `MaxRecords` or `IncludeFields` is invalid, or an alert's `event` is unknown |
 | 401 | No key, or an unknown, revoked or expired key (with `WWW-Authenticate: Bearer`) |
-| 403 | The key may not read / write / delete this entity, or it is limited to the private network and the call came through a proxy or tunnel |
+| 403 | The key may not read / write / delete this entity or post alerts, or it is limited to the private network and the call came through a proxy or tunnel |
 | 405 | Wrong method: queries are `POST`; `PUT` is never accepted (use `PATCH`) |
 | 409 | An `Idempotency-Key` that is still running, was used for a different call, or got no clear answer |
 | 429 | The key's requests-per-hour or writes-per-hour cap is used up (`Retry-After` = until the next hour) |
@@ -217,9 +246,10 @@ same with two reads first: `GET /api/v1/Appointments?resourceID=…` for the day
 | Setting | Default | |
 |---|---|---|
 | May read | — | The mirrored entities this key may read |
-| May write | none | The entities it may create / update (a key needs at least one entity to read or write) |
+| May write | none | The entities it may create / update (a key needs at least one entity to read or write, or May post alerts) |
 | May delete | off | Also delete what it may write |
 | Writes / hour | 200 | Writes sent to Autotask |
+| May post alerts | off | `POST /api/v1/alerts` to the alert channels (fixed events only) |
 | Ask Autotask live | off | Lets a mirror miss go to Autotask, within the live cap |
 | Outside use | off | Off: the key works only from the private network, and calls through a tunnel or proxy get 403 |
 | Requests / hour | 3600 | Every request, wherever it is answered from |

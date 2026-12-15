@@ -13,6 +13,18 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
+## Unreleased — 2026-12-15 — Systems post alerts with their integration key (POST /api/v1/alerts)
+
+- **Why:** v6.37.0 took the booking app's Outlook sync alerts only through the MCP tool `autotask_integration_alert`,
+  from an MCP service token. Systems connect with integration keys (`psk_`, not tied to anyone) on `/api/v1`, so the
+  booking app, which reads with its key, had no way to post: none of its alerts ever reached the channels.
+- **What:** `POST /api/v1/alerts` (`src/integrations/read-api.ts`) for a key with **May post alerts** (migration
+  0033, `api_key.allow_alerts`, off by default; a checkbox on the key in Integrations). Same fixed events and checks
+  as the MCP tool, through one function (`postIntegrationAlert`, `src/services/integration-alerts.ts`); *From* is
+  the key's name. 202 when sent, 403 without the box, 400 for an unknown event. No Autotask call; counts toward the
+  key's requests per hour. `GET /api/v1` reports `key.alerts`. A key may post alerts and read nothing.
+- **Tests:** `tests/integration-api.test.ts` (alerts).
+
 ## Unreleased — 2026-12-15 — Reference-list mirrors stay fresh for their whole 6-hour interval
 
 - **Why:** testing net-monitor's queries after v6.39.1 found that CompanyLocations and Products counted as stale 15

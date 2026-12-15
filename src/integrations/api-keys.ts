@@ -37,14 +37,16 @@ export interface ApiKey {
   id: number; name: string; prefix: string; entities: string[]; allowLive: boolean; allowExternal: boolean;
   hourlyLimit: number; liveHourlyLimit: number;
   writeEntities: string[]; allowDelete: boolean; writeHourlyLimit: number;
+  /** May post alerts to the alert channels (POST /api/v1/alerts, fixed events only). */
+  allowAlerts: boolean;
   createdBy: string; createdAt: string; updatedAt: string | null; updatedBy: string | null; lastUsedAt: string | null;
   expiresAt: string | null; revokedAt: string | null; revokedBy: string | null;
 }
 /** What a verified key allows (the read API's view of it). */
-export type ApiKeyAuth = Pick<ApiKey, 'id' | 'name' | 'entities' | 'allowLive' | 'allowExternal' | 'hourlyLimit' | 'liveHourlyLimit' | 'writeEntities' | 'allowDelete' | 'writeHourlyLimit'>;
+export type ApiKeyAuth = Pick<ApiKey, 'id' | 'name' | 'entities' | 'allowLive' | 'allowExternal' | 'hourlyLimit' | 'liveHourlyLimit' | 'writeEntities' | 'allowDelete' | 'writeHourlyLimit' | 'allowAlerts'>;
 export interface ApiKeyPolicy {
   entities: string[]; allowLive: boolean; allowExternal: boolean; hourlyLimit: number; liveHourlyLimit: number;
-  writeEntities: string[]; allowDelete: boolean; writeHourlyLimit: number;
+  writeEntities: string[]; allowDelete: boolean; writeHourlyLimit: number; allowAlerts: boolean;
 }
 export interface UsageRow { mirror: number; live: number; refused: number; writes: number }
 const ZERO = (): UsageRow => ({ mirror: 0, live: 0, refused: 0, writes: 0 });
@@ -86,30 +88,31 @@ export function coercePolicy(b: Record<string, unknown>, base?: ApiKeyPolicy): A
     if (!w) throw new ApiKeyInputError(`"${String(n)}" can't be written through the API. Writable: ${WRITABLE_ENTITIES.join(', ')}.`);
     return w;
   }))].sort();
-  if (!entities.length && !writeEntities.length) throw new ApiKeyInputError('Choose at least one entity the key may read or write.');
-  const bool = (k: 'allowLive' | 'allowExternal' | 'allowDelete') => {
+  const bool = (k: 'allowLive' | 'allowExternal' | 'allowDelete' | 'allowAlerts') => {
     const v = b[k] === undefined ? base?.[k] ?? false : b[k];
     if (typeof v !== 'boolean') throw new ApiKeyInputError(`${k} must be true or false.`);
     return v;
   };
+  const allowAlerts = bool('allowAlerts');
+  if (!entities.length && !writeEntities.length && !allowAlerts) throw new ApiKeyInputError('Choose at least one entity the key may read or write, or let it post alerts.');
   const int = (k: 'hourlyLimit' | 'liveHourlyLimit' | 'writeHourlyLimit', d: number, max: number) => {
     const v = b[k] === undefined || b[k] === '' ? base?.[k] ?? d : Number(b[k]);
     if (!Number.isInteger(v) || v < 0 || v > max) throw new ApiKeyInputError(`${k} must be a whole number from 0 to ${max}.`);
     return v;
   };
   return { entities, allowLive: bool('allowLive'), allowExternal: bool('allowExternal'), hourlyLimit: int('hourlyLimit', 3600, 1_000_000), liveHourlyLimit: int('liveHourlyLimit', 100, 5000),
-    writeEntities, allowDelete: writeEntities.length ? bool('allowDelete') : false, writeHourlyLimit: int('writeHourlyLimit', 200, 5000) };
+    writeEntities, allowDelete: writeEntities.length ? bool('allowDelete') : false, writeHourlyLimit: int('writeHourlyLimit', 200, 5000), allowAlerts };
 }
 
 const iso = (d: unknown) => (d ? new Date(d as string).toISOString() : null);
 const row = (x: Record<string, any>): ApiKey => ({
   id: Number(x.id), name: x.name, prefix: x.token_prefix, entities: [...(x.entities ?? [])], allowLive: !!x.allow_live, allowExternal: !!x.allow_external,
   hourlyLimit: Number(x.hourly_limit), liveHourlyLimit: Number(x.live_hourly_limit),
-  writeEntities: [...(x.write_entities ?? [])], allowDelete: !!x.allow_delete, writeHourlyLimit: Number(x.write_hourly_limit ?? 200),
+  writeEntities: [...(x.write_entities ?? [])], allowDelete: !!x.allow_delete, writeHourlyLimit: Number(x.write_hourly_limit ?? 200), allowAlerts: !!x.allow_alerts,
   createdBy: x.created_by, createdAt: iso(x.created_at)!, updatedAt: iso(x.updated_at), updatedBy: x.updated_by ?? null, lastUsedAt: iso(x.last_used_at),
   expiresAt: iso(x.expires_at), revokedAt: iso(x.revoked_at), revokedBy: x.revoked_by ?? null,
 });
-const auth = (k: ApiKey): ApiKeyAuth => ({ id: k.id, name: k.name, entities: k.entities, allowLive: k.allowLive, allowExternal: k.allowExternal, hourlyLimit: k.hourlyLimit, liveHourlyLimit: k.liveHourlyLimit, writeEntities: k.writeEntities, allowDelete: k.allowDelete, writeHourlyLimit: k.writeHourlyLimit });
+const auth = (k: ApiKey): ApiKeyAuth => ({ id: k.id, name: k.name, entities: k.entities, allowLive: k.allowLive, allowExternal: k.allowExternal, hourlyLimit: k.hourlyLimit, liveHourlyLimit: k.liveHourlyLimit, writeEntities: k.writeEntities, allowDelete: k.allowDelete, writeHourlyLimit: k.writeHourlyLimit, allowAlerts: k.allowAlerts });
 
 const CACHE_MS = 30_000;
 const TOUCH_MS = 5 * 60_000;
@@ -130,10 +133,10 @@ export class ApiKeyStore {
     const p = o.policy;
     const r = await this.pool.query(
       `INSERT INTO api_key (name, token_hash, token_prefix, entities, allow_live, allow_external, hourly_limit, live_hourly_limit, created_by, expires_at,
-                            write_entities, allow_delete, write_hourly_limit)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
+                            write_entities, allow_delete, write_hourly_limit, allow_alerts)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
       [o.name, hashApiKey(key), key.slice(0, API_KEY_PREFIX.length + 6), p.entities, p.allowLive, p.allowExternal, p.hourlyLimit, p.liveHourlyLimit, o.by, o.expiresAt,
-       p.writeEntities, p.allowDelete, p.writeHourlyLimit]);
+       p.writeEntities, p.allowDelete, p.writeHourlyLimit, p.allowAlerts]);
     return { key, item: row(r.rows[0]) };
   }
   async list(): Promise<ApiKey[]> { return (await this.pool.query('SELECT * FROM api_key ORDER BY revoked_at NULLS FIRST, created_at DESC')).rows.map(row); }
@@ -141,8 +144,8 @@ export class ApiKeyStore {
   async update(id: number, p: ApiKeyPolicy, by: string): Promise<ApiKey | null> {
     const r = await this.pool.query(
       `UPDATE api_key SET entities = $2, allow_live = $3, allow_external = $4, hourly_limit = $5, live_hourly_limit = $6, updated_at = now(), updated_by = $7,
-         write_entities = $8, allow_delete = $9, write_hourly_limit = $10
-       WHERE id = $1 AND revoked_at IS NULL RETURNING *`, [id, p.entities, p.allowLive, p.allowExternal, p.hourlyLimit, p.liveHourlyLimit, by, p.writeEntities, p.allowDelete, p.writeHourlyLimit]);
+         write_entities = $8, allow_delete = $9, write_hourly_limit = $10, allow_alerts = $11
+       WHERE id = $1 AND revoked_at IS NULL RETURNING *`, [id, p.entities, p.allowLive, p.allowExternal, p.hourlyLimit, p.liveHourlyLimit, by, p.writeEntities, p.allowDelete, p.writeHourlyLimit, p.allowAlerts]);
     this.cache.clear(); // a narrowed key applies at once
     return r.rows[0] ? row(r.rows[0]) : null;
   }

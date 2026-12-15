@@ -17,6 +17,8 @@
 //   PATCH  /api/v1/{Entity}                     update { id, …only the fields to change } → { itemId }
 //   DELETE /api/v1/{Entity}/{id}                delete (only when the key allows deletes)
 //   POST | PATCH  /api/v1/{Parent}/{id}/{Child}      Autotask's child URLs (/Tickets/{id}/Notes …); DELETE …/{Child}/{id}
+//   POST   /api/v1/alerts                       { event, key?, detail?, fields?, url? } → the alert channels (keys that may
+//                                               post alerts; fixed events only, services/integration-alerts.ts). No Autotask call.
 //
 // PUT is refused: in Autotask it replaces the whole record and blanks every field left out. A write may carry an
 // Idempotency-Key header: a repeat with the same key replays the first answer instead of writing again.
@@ -33,6 +35,7 @@ import type { ShadowFilter } from '../db/shadow-sql.js';
 import type { Freshness } from '../db/shadow-store.js';
 import { WRITE_CHILD, writableEntity, type ApiKeyAuth, type ApiKeyStore } from './api-keys.js';
 import type { Logger } from '../utils/logger.js';
+import { postIntegrationAlert } from '../services/integration-alerts.js';
 
 export const API_BASE = '/api/v1';
 const MAX_PAGE = 500;
@@ -153,6 +156,7 @@ export async function handleReadApi(req: IncomingMessage, res: ServerResponse, u
     const path = url.pathname.replace(/\/+$/, '');
     const method = req.method ?? 'GET';
     if (path === API_BASE && method === 'GET') return await info(res, key, deps);
+    if (path.toLowerCase() === `${API_BASE}/alerts`) return await alert(req, res, key, method, deps);
     if (method === 'PUT') throw new ApiError(405, 'PUT is not accepted: in Autotask it replaces the whole record and blanks every field left out. Use PATCH with the id and only the fields to change.', {}, { Allow: 'GET, POST, PATCH, DELETE' });
     const fi = /^\/api\/v1\/([A-Za-z]+)\/entityInformation\/fields$/i.exec(path);
     if (fi) {
@@ -190,9 +194,21 @@ async function info(res: ServerResponse, key: ApiKeyAuth, deps: ReadApiDeps): Pr
   deps.keys!.record(key.id, 'mirror');
   send(res, 200, {
     key: { name: key.name, allowLive: key.allowLive, hourlyLimit: key.hourlyLimit, liveHourlyLimit: key.liveHourlyLimit,
-      write: { entities: key.writeEntities, allowDelete: key.allowDelete, hourlyLimit: key.writeHourlyLimit }, usedThisHour: deps.keys!.current(key.id) },
+      write: { entities: key.writeEntities, allowDelete: key.allowDelete, hourlyLimit: key.writeHourlyLimit }, alerts: key.allowAlerts, usedThisHour: deps.keys!.current(key.id) },
     entities,
   });
+}
+
+/** POST /api/v1/alerts: an alert for the alert channels, from a key that may post them. Never calls Autotask. */
+async function alert(req: IncomingMessage, res: ServerResponse, key: ApiKeyAuth, method: string, deps: ReadApiDeps): Promise<void> {
+  if (method !== 'POST') throw new ApiError(405, 'Alerts are sent with POST.', {}, { Allow: 'POST' });
+  if (!key.allowAlerts) throw new ApiError(403, 'This key may not post alerts. Tick "May post alerts" for it on the Integrations page (admin console).');
+  const body = await readBody(req);
+  const r = postIntegrationAlert(key.name, body);
+  if (!r.ok) throw new ApiError(400, r.message, { field: r.field, allowed: r.allowed });
+  deps.keys!.record(key.id, 'mirror'); // answered by PSArelay itself: counts toward the key's requests, not live calls or writes
+  deps.logger?.info(`Integration API alert: key "${key.name}" ${r.event}`);
+  send(res, 202, { data: { status: r.status, event: r.event, type: r.type }, message: r.message });
 }
 
 /** Whether a mirror miss may go to Autotask; throws the 503 the caller gets when it may not. */

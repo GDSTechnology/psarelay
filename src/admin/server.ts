@@ -1360,7 +1360,7 @@ export function adminHandler(deps: AdminDeps) {
       let policy;
       try { policy = coercePolicy(b, cur); } catch (e) { if (e instanceof ApiKeyInputError) throw new HttpError(400, e.message, 'invalid'); throw e; }
       const item = await keys.update(id, policy, ctx.user!.username);
-      void log(ctx, 'integrations.key_updated', { id, before: { entities: cur.entities, allowLive: cur.allowLive, allowExternal: cur.allowExternal, hourlyLimit: cur.hourlyLimit, liveHourlyLimit: cur.liveHourlyLimit, writeEntities: cur.writeEntities, allowDelete: cur.allowDelete, writeHourlyLimit: cur.writeHourlyLimit }, after: policy });
+      void log(ctx, 'integrations.key_updated', { id, before: { entities: cur.entities, allowLive: cur.allowLive, allowExternal: cur.allowExternal, hourlyLimit: cur.hourlyLimit, liveHourlyLimit: cur.liveHourlyLimit, writeEntities: cur.writeEntities, allowDelete: cur.allowDelete, writeHourlyLimit: cur.writeHourlyLimit, allowAlerts: cur.allowAlerts }, after: policy });
       return send(res, 200, { ok: true, item, message: 'Saved. It applies to the next call.' });
     }
 

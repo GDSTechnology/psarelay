@@ -689,11 +689,12 @@ trips. Each channel picks its own events:
 
 **Alerts from our other integrations.** Some problems only another integration can see. The booking app checks
 every 20 minutes that Autotask's Exchange sync is still copying service calls into people's Outlook; Autotask's
-API has no sync status. It reports a stall, a person the sync no longer reaches, and the all-clear through the MCP
-tool `autotask_integration_alert` (`src/services/integration-alerts.ts`), with the same MCP token it uses for
-Autotask. Only fixed events are accepted (`outlook_sync.stalled` / `.partial` / `.ok`), and a person's sign-in
-(ChatGPT, Claude, Copilot) is refused, so a chat can't post to the channels. Tick the two *Booking app* events on
-the channels that should hear it.
+API has no sync status. It reports a stall, a person the sync no longer reaches, and the all-clear with its
+integration key: `POST /api/v1/alerts` (`src/services/integration-alerts.ts`). Tick **May post alerts** on that key
+(Integrations), then the two *Booking app* events on the channels that should hear it. Only fixed events are
+accepted (`outlook_sync.stalled` / `.partial` / `.ok`), and the post shows the key's name as *From*. The MCP tool
+`autotask_integration_alert` does the same for an MCP service token; a person's sign-in (ChatGPT, Claude, Copilot)
+is refused, so a chat can't post to the channels.
 
 **How often you hear about it**
 - The server checks every 20 seconds.

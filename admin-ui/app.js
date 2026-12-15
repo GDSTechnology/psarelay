@@ -953,6 +953,7 @@ async function integrations(body) {
     const wboxes = writable.map((e) => h('label', { class: 'row', style: 'gap:4px;font-size:13px;min-width:170px' }, h('input', { type: 'checkbox', value: e, checked: wpicked.has(e) }), e));
     const del = h('input', { type: 'checkbox', checked: k ? !!k.allowDelete : false });
     const wcap = h('input', { type: 'number', min: 0, max: 5000, value: k && k.writeHourlyLimit != null ? k.writeHourlyLimit : 200, style: 'width:110px' });
+    const alerts = h('input', { type: 'checkbox', checked: k ? !!k.allowAlerts : false });
     const live = h('input', { type: 'checkbox', checked: k ? k.allowLive : false });
     const ext = h('input', { type: 'checkbox', checked: k ? k.allowExternal : false });
     const cap = h('input', { type: 'number', min: 0, value: k ? k.hourlyLimit : 3600, style: 'width:110px' });
@@ -969,10 +970,12 @@ async function integrations(body) {
       h('div', { class: 'row', style: 'flex-wrap:wrap;gap:6px 14px' }, wboxes),
       h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px 18px;margin-top:10px;font-size:13px' },
         h('label', { class: 'row', style: 'gap:4px' }, del, 'May also delete what it may write'),
-        h('label', { class: 'row', style: 'gap:4px' }, 'Writes / hour', wcap)));
+        h('label', { class: 'row', style: 'gap:4px' }, 'Writes / hour', wcap)),
+      h('div', { class: 'muted', style: 'font-size:13px;margin:14px 0 4px' }, 'Alerts:'),
+      h('label', { class: 'row', style: 'gap:4px;font-size:13px' }, alerts, 'May post alerts (to the Discord / Teams / Slack channels under Notifications; fixed events only, e.g. the booking app\'s Outlook sync alerts)'));
     const checked = (list) => list.map((b) => b.querySelector('input')).filter((c) => c.checked).map((c) => c.value);
     const value = () => ({ entities: checked(boxes), allowLive: live.checked, allowExternal: ext.checked, hourlyLimit: cap.value, liveHourlyLimit: liveCap.value,
-      writeEntities: checked(wboxes), allowDelete: del.checked, writeHourlyLimit: wcap.value });
+      writeEntities: checked(wboxes), allowDelete: del.checked, writeHourlyLimit: wcap.value, allowAlerts: alerts.checked });
     return { el, value };
   };
   const draw = async () => {
@@ -1005,7 +1008,7 @@ async function integrations(body) {
           return [h('tr', null,
             h('td', null, k.name, h('div', { class: 'mono muted', style: 'font-size:12px' }, `${k.prefix}…`), k.allowExternal ? h('div', { class: 'muted', style: 'font-size:12px' }, 'outside use allowed') : null),
             h('td', { style: 'font-size:13px;max-width:280px' }, k.entities.length ? k.entities.join(', ') : h('span', { class: 'muted' }, 'nothing')),
-            h('td', { style: 'font-size:13px;max-width:240px' }, (k.writeEntities || []).length ? [k.writeEntities.join(', '), h('div', { class: 'muted' }, `≤${fmt(k.writeHourlyLimit)}/h${k.allowDelete ? ' · may delete' : ''}`)] : h('span', { class: 'muted' }, 'Read-only')),
+            h('td', { style: 'font-size:13px;max-width:240px' }, (k.writeEntities || []).length ? [k.writeEntities.join(', '), h('div', { class: 'muted' }, `≤${fmt(k.writeHourlyLimit)}/h${k.allowDelete ? ' · may delete' : ''}`)] : h('span', { class: 'muted' }, 'Read-only'), k.allowAlerts ? h('div', { class: 'muted' }, 'may post alerts') : null),
             h('td', { style: 'font-size:13px' }, k.allowLive ? `Yes · ≤${fmt(k.liveHourlyLimit)}/h` : 'Mirror only'),
             h('td', { style: 'font-size:13px' }, `${fmt(k.thisHour.total)} / ${fmt(k.hourlyLimit)}`, k.thisHour.live ? h('div', { class: 'muted' }, `${fmt(k.thisHour.live)} live`) : null, k.thisHour.writes ? h('div', { class: 'muted' }, `${fmt(k.thisHour.writes)} writes`) : null),
             h('td', { style: 'font-size:13px' }, total ? `${fmt(total)} · ${Math.floor((u.mirror / total) * 100)}% mirror` : '—', u.writes ? h('div', { class: 'muted' }, `${fmt(u.writes)} writes`) : null, u.refused ? h('div', { class: 'muted' }, `${fmt(u.refused)} refused`) : null),
