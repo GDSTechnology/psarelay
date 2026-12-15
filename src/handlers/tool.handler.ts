@@ -3,6 +3,7 @@ import { Server } from "@modelcontextprotocol/server";
 // Autotask Tool Handler
 // Handles MCP tool calls for Autotask operations (search, create, update)
 import { AutotaskService } from '../services/autotask.service.js';
+import { TaskWorkTypeRequiredError } from '../utils/task-work-type.js';
 import { AutotaskRateLimitError } from '../services/autotask-http.js';
 import { PicklistCache, PicklistValue } from '../services/picklist.cache.js';
 import { Logger } from '../utils/logger.js';
@@ -1204,20 +1205,20 @@ export class AutotaskToolHandler {
     // The client's State, for regional work types (the "Regional work types" setting) —
     // ticket → company, or task → project → company. null = unknown (lookup failed
     // or no state): a regional work type is then only suggested, never used.
-    const clientState = async (ref: { ticketID?: unknown; taskID?: unknown }): Promise<string | null> => {
+    const clientState = async (ref: { ticketID?: unknown; taskID?: unknown; projectID?: unknown }): Promise<string | null> => {
       try {
         let companyID: number | null = null;
         if (ref.ticketID != null && String(ref.ticketID).trim() !== '') companyID = (await s.getTicket(Number(ref.ticketID)))?.companyID ?? null;
         else if (ref.taskID != null && String(ref.taskID).trim() !== '') {
           const projectID = (await s.getTask(Number(ref.taskID)))?.projectID;
           if (projectID != null) companyID = (await s.getProject(projectID))?.companyID ?? null;
-        }
+        } else if (ref.projectID != null && String(ref.projectID).trim() !== '') companyID = (await s.getProject(Number(ref.projectID)))?.companyID ?? null;
         if (companyID == null) return null; // company 0 (own company) is a real company
         const st = (await s.getCompany(companyID))?.state;
         return st != null && String(st).trim() !== '' ? String(st).trim() : null;
       } catch { return null; }
     };
-    const resolveWorkType = async (target: Record<string, any>, scope?: () => Promise<{ ticketID?: unknown; taskID?: unknown } | null>): Promise<WorkTypeCheck> => {
+    const resolveWorkType = async (target: Record<string, any>, scope?: () => Promise<{ ticketID?: unknown; taskID?: unknown; projectID?: unknown } | null>): Promise<WorkTypeCheck> => {
       const named = typeof target.billingCodeID === 'string' && !/^\s*\d+\s*$/.test(target.billingCodeID) ? target.billingCodeID : null;
       const spoken = target.workType != null && String(target.workType).trim() !== '' ? String(target.workType) : named;
       delete target.workType;
@@ -1268,6 +1269,30 @@ export class AutotaskToolHandler {
       }
       const bad = await checkWorkType(target.billingCodeID);
       return bad ? { stop: bad } : { matched };
+    };
+    // A project task's work type: a name (workType) resolved like time entries; and when the write assigns a
+    // resource without one, the project's / console's default (Autotask refuses a resource with no work type).
+    // `note` says which work type was used, for the reply. taskId: the task being updated (null on create).
+    const taskWorkType = async (t: Record<string, any>, taskId: unknown): Promise<{ stop: { result: unknown; message: string } } | { note: string; workType?: unknown }> => {
+      const projectID = t.projectID;
+      const named = (t.workType != null && String(t.workType).trim() !== '') || typeof t.billingCodeID === 'string';
+      const wt = await resolveWorkType(t, async () => (taskId != null ? { taskID: taskId } : { projectID }));
+      if ('stop' in wt) return wt;
+      if (named && wt.matched) return { note: workTypeBit(wt.matched), workType: wt.matched };
+      if (t.assignedResourceID == null || t.billingCodeID != null || projectID == null) return { note: '' };
+      if (taskId != null) {
+        const current = (await s.getTask(Number(taskId)).catch(() => null)) as { billingCodeID?: number | null } | null;
+        if (!current || current.billingCodeID != null) return { note: '' };
+      }
+      try {
+        const fill = await s.fillTaskWorkType(Number(projectID), t);
+        if (!fill) return { note: '' };
+        t.billingCodeID = fill.id;
+        return { note: ` — work type ${fill.name ?? fill.id} (${fill.source === 'project' ? "the project's usual one" : 'the default task work type'})`, workType: fill };
+      } catch (e) {
+        if (e instanceof TaskWorkTypeRequiredError) return { stop: { result: { status: 'needs_work_type', choices: e.choices }, message: e.message } };
+        throw e;
+      }
     };
     const workTypeBit = (m: { name: string; requested: string } | null): string => (m ? ` — work type ${m.name}${m.requested.trim().toLowerCase() !== m.name.toLowerCase() ? ` (from "${m.requested}")` : ''}` : '');
     // How a ticket / task is NAMED in a reply. Voice assistants read the message
@@ -3529,7 +3554,10 @@ export class AutotaskToolHandler {
       }],
       ['autotask_create_task', async (a) => {
         const taskData = { ...a, taskType: a.taskType ?? 1 };
-        const id = await s.createTask(taskData); return { result: id, message: `Created ${(await taskRef(id)).label}` };
+        const wt = await taskWorkType(taskData, null);
+        if ('stop' in wt) return wt.stop;
+        const id = await s.createTask(taskData);
+        return { result: id, ...(wt.note ? { workType: wt.workType } : {}), message: `Created ${(await taskRef(id)).label}${wt.note}` };
       }],
       ['autotask_get_task', async (a) => {
         const r = await s.getTask(a.id);
@@ -3547,7 +3575,11 @@ export class AutotaskToolHandler {
         return { result: r, message: msg };
       }],
       ['autotask_update_task', async (a) => {
-        const { id, ...rest } = a; await s.updateTask(id, rest); return { result: undefined, message: `Updated ${(await taskRef(id)).label}` };
+        const { id, ...rest } = a;
+        const wt = await taskWorkType(rest, id);
+        if ('stop' in wt) return wt.stop;
+        await s.updateTask(id, rest);
+        return { result: undefined, ...(wt.note ? { workType: wt.workType } : {}), message: `Updated ${(await taskRef(id)).label}${wt.note}` };
       }],
       ['autotask_complete_task', async (a) => {
         await s.completeTask(a.id, { projectID: a.projectID, statusId: a.statusId });

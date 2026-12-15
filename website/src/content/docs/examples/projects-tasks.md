@@ -122,10 +122,14 @@ description: Example prompts for searching and managing projects and tasks.
 
 **What happens:** The server calls `autotask_create_task` with `title: "Set up VPN tunnel"`, `projectID: 5021`, and `assignedResourceID: 12345`.
 
+Autotask needs a **work type** on any task with a resource. Name one ("…as Project Labor") or the server fills it in:
+the work type most of the project's tasks already use, else the console's **Default task work type**. The reply says
+which one it used. With neither, nothing is written and the reply lists the work types to pick from.
+
 **Expected output:**
 ```json
 {
-  "message": "Created task with ID: 78005",
+  "message": "Created task T20261214.0003 — Set up VPN tunnel — work type Project Labor (the project's usual one)",
   "data": 78005
 }
 ```

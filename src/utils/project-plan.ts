@@ -40,6 +40,8 @@ export interface PlanTask {
   /** Resource to assign (build step "resources"). The role defaults to the resource's default role. */
   assignedResourceID?: number;
   assignedResourceRoleID?: number;
+  /** Work type (billing code id). Autotask needs one once a resource is assigned; default: plan.billingCodeID, then the project's / console's default. */
+  billingCodeID?: number;
   /** Task dates, YYYY-MM-DD or ISO (build step "dates"; e.g. from autotask_calculate_project_schedule). */
   startDate?: string;
   endDate?: string;
@@ -61,6 +63,8 @@ export interface ProjectBuildPlan {
   tasks: PlanTask[];
   /** Project notes to write after the tasks (optional). */
   notes?: PlanNote[];
+  /** Work type (billing code id) for every task that names none. */
+  billingCodeID?: number;
 }
 
 export interface PlanValidationResult {

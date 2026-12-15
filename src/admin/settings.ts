@@ -111,6 +111,11 @@ export const SETTINGS: SettingDef[] = [
     envDefault: (env) => workTypeRuleLines(env.AUTOTASK_WORK_TYPE_REGIONS),
   },
   {
+    key: 'tasks.defaultWorkType', group: 'Defaults', type: 'integer', min: 0, label: 'Default task work type',
+    description: 'Work type (billing code id, see autotask_list_work_types) for a project task that gets a resource when the request names none and the project\'s other tasks have none to copy — Autotask refuses a task with a resource and no work type. 0 = none: such a task is then refused (create_task) or left unassigned (project builds).',
+    envDefault: (env) => intEnv(env.AUTOTASK_TASK_WORK_TYPE_ID, 0),
+  },
+  {
     key: 'callers.labels', group: 'Diagnostics', type: 'lines', label: 'Caller names',
     description: 'Names for clients that do not say who they are (shown as "unknown"). One rule per line, pattern=name. The pattern matches the IP address exactly, or appears in the client name (user agent). First match wins. Example: 172.19.0.3=n8n, Python-urllib=cron, Go-http-client=ChatGPT.',
     envDefault: (env) => (env.MCP_CALLER_LABELS ?? '').split(',').map((s) => s.trim()).filter(Boolean),

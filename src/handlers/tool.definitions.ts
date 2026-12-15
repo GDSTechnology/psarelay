@@ -2758,6 +2758,7 @@ export const TOOL_DEFINITIONS: McpTool[] = [
                   description: { type: 'string' },
                   assignedResourceID: { type: 'number', description: 'Resource to assign' },
                   assignedResourceRoleID: { type: 'number', description: "Role for the assignment (default the resource's default role)" },
+                  billingCodeID: { type: 'number', description: "Work type (billing code id; autotask_list_work_types). Autotask needs one once a resource is assigned. Default: plan.billingCodeID, then the work type the project's tasks already use, then the console's Default task work type — with none the task is created unassigned and the result's errors say so." },
                   startDate: { type: 'string', description: 'Task start YYYY-MM-DD (or ISO)' },
                   endDate: { type: 'string', description: 'Task end YYYY-MM-DD (or ISO)' }
                 },
@@ -2768,7 +2769,8 @@ export const TOOL_DEFINITIONS: McpTool[] = [
               type: 'array',
               description: 'Project notes to write after the tasks (optional). Each: { title, description }. A note whose title the project already has is not written again.',
               items: { type: 'object', properties: { title: { type: 'string' }, description: { type: 'string' } }, required: ['title', 'description'] }
-            }
+            },
+            billingCodeID: { type: 'number', description: 'Work type (billing code id) for every task that names none — Autotask needs one on a task with a resource.' }
           },
           required: ['name', 'tasks']
         },
@@ -5327,7 +5329,7 @@ export const TOOL_DEFINITIONS: McpTool[] = [
   },
   {
     name: 'autotask_create_task',
-    description: 'Create a new task in Autotask',
+    description: 'Create a new task in a project. Autotask requires a work type once a resource is assigned; when none is given PSArelay uses the work type most of the project\'s tasks already use, else the console\'s "Default task work type" — the reply says which. With neither, nothing is written and the result (status needs_work_type) lists the work types to pick from.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -5365,8 +5367,9 @@ export const TOOL_DEFINITIONS: McpTool[] = [
         },
         billingCodeID: {
           type: 'number',
-          description: 'Work type / billing code ID'
+          description: 'Work type / billing code ID. Required by Autotask with assignedResourceID — defaulted when omitted (see the tool description).'
         },
+        workType: { type: 'string', description: 'Work type BY NAME (e.g. "Project Labor"), resolved like time entries — a loose or unclear name writes nothing and returns needs_confirmation with choices. Use this OR billingCodeID.' },
         estimatedHours: {
           type: 'number',
           description: 'Estimated hours for the task'
@@ -5409,7 +5412,7 @@ export const TOOL_DEFINITIONS: McpTool[] = [
   },
   {
     name: 'autotask_update_task',
-    description: 'Update a project task. projectID is required (task update is a child-route PATCH). Only provided fields are changed. Supports moving between phases via phaseID.',
+    description: 'Update a project task. projectID is required (task update is a child-route PATCH). Only provided fields are changed. Supports moving between phases via phaseID. Assigning a resource to a task with no work type fills one in the way autotask_create_task does.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -5422,7 +5425,8 @@ export const TOOL_DEFINITIONS: McpTool[] = [
         assignedResourceID: { type: 'number' },
         assignedResourceRoleID: { type: 'number' },
         departmentID: { type: 'number' },
-        billingCodeID: { type: 'number' },
+        billingCodeID: { type: 'number', description: 'Work type / billing code ID' },
+        workType: { type: 'string', description: 'Work type BY NAME (e.g. "Project Labor"), resolved like time entries — a loose or unclear name writes nothing and returns needs_confirmation with choices. Use this OR billingCodeID.' },
         estimatedHours: { type: 'number' },
         startDateTime: { type: 'string' },
         endDateTime: { type: 'string' }

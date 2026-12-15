@@ -60,7 +60,8 @@ export function orderPhasesForCreate(phases: PlanPhase[]): PlanPhase[] {
 /** Turn a validated plan into the ordered mutation blueprint. */
 export function planProjectBuild(plan: ProjectBuildPlan): BuildBlueprint {
   const orderedPhases = orderPhasesForCreate(plan.phases ?? []);
-  const tasks = [...(plan.tasks ?? [])];
+  const planWorkType = plan.billingCodeID != null && Number.isFinite(Number(plan.billingCodeID)) ? Number(plan.billingCodeID) : null;
+  const tasks = (plan.tasks ?? []).map((t) => (planWorkType != null && t.billingCodeID == null ? { ...t, billingCodeID: planWorkType } : t));
   const dependencies: DependencyEdge[] = [];
   for (const t of tasks) {
     for (const pre of t.predecessors ?? []) {
