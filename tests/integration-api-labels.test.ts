@@ -10,7 +10,7 @@ import { ApiKeyStore, newApiKey, type ApiKeyAuth } from '../src/integrations/api
 
 const GOOD = newApiKey();
 const KEY: ApiKeyAuth = { id: 7, name: 'CRM', entities: ['Companies'], allowLive: false, allowExternal: true, hourlyLimit: 100, liveHourlyLimit: 5,
-  writeEntities: [], allowDelete: false, writeHourlyLimit: 3 };
+  writeEntities: [], allowDelete: false, writeHourlyLimit: 3, allowAlerts: false };
 const FIELDS = [
   { name: 'id', isPickList: false },
   { name: 'companyName', isPickList: false },

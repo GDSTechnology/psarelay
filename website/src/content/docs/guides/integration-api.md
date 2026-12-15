@@ -33,6 +33,7 @@ by service name (`http://psarelay:8080`). From outside the private network the k
 | `PATCH /api/v1/{Entity}` | Update `{ id, …only the fields to change }`. PUT is refused: Autotask blanks every field left out |
 | `DELETE /api/v1/{Entity}/{id}` | Delete, when the key may delete |
 | `/api/v1/{Parent}/{id}/{Child}` | Autotask's child URLs, e.g. `/Tickets/{id}/Notes`, `/Companies/{id}/Contacts` |
+| `POST /api/v1/alerts` | Post an alert to the Discord / Teams / Slack channels (keys with **May post alerts**; fixed events, e.g. the booking app's Outlook sync alerts) |
 
 ```http
 POST /api/v1/Contacts/query
@@ -49,6 +50,8 @@ gets `picklistLabels` with the tenant's label for every picklist field it carrie
 
 ## Good to know
 
+- **Alerts**: tick **May post alerts** on the key, then the event on the channels under **Notifications**. The
+  post shows the key's name as *From*. A key may post alerts and read nothing.
 - **Readable**: the 22 mirrored entities (tickets, notes, time, tasks, projects, service calls, to-dos, companies,
   contacts, contracts, resources, billing, opportunities, configuration items, appointments), user-defined fields
   included.

@@ -8,10 +8,11 @@ import type { Pool } from 'pg';
 import { handleReadApi, validateFilter, writeRoute, type ReadApiDeps } from '../src/integrations/read-api';
 import { ApiKeyStore, coercePolicy, apiKeyShapeOk, newApiKey, hashApiKey, type ApiKeyAuth, type WriteClaim } from '../src/integrations/api-keys';
 import { _setShadowRuntime, mirrorQuery, shadowRead } from '../src/db/shadow-runtime';
+import { _setNotifier, type NotifyEvent } from '../src/services/notifier';
 
 const GOOD = newApiKey();
 const baseKey: ApiKeyAuth = { id: 7, name: 'Time module', entities: ['Companies', 'TimeEntries'], allowLive: false, allowExternal: true, hourlyLimit: 100, liveHourlyLimit: 5,
-  writeEntities: [], allowDelete: false, writeHourlyLimit: 3 };
+  writeEntities: [], allowDelete: false, writeHourlyLimit: 3, allowAlerts: false };
 
 function setup(over: { key?: Partial<ApiKeyAuth>; mirror?: Partial<ReadApiDeps['mirror']>; pressure?: 'ok' | 'stop'; writeError?: Error; claim?: WriteClaim } = {}) {
   const fakePool = { query: async () => ({ rows: [], rowCount: 0 }) } as unknown as Pool;
@@ -80,7 +81,7 @@ describe('keys', () => {
     expect(() => coercePolicy({ entities: ['Companies'], liveHourlyLimit: 99999 })).toThrow(/0 to 5000/);
     expect(() => coercePolicy({ entities: ['Companies'], allowLive: 'yes' })).toThrow(/true or false/);
     // An edit keeps what it doesn't name.
-    expect(coercePolicy({ allowLive: true }, { entities: ['Tickets'], allowLive: false, allowExternal: true, hourlyLimit: 10, liveHourlyLimit: 2, writeEntities: [], allowDelete: false, writeHourlyLimit: 200 }))
+    expect(coercePolicy({ allowLive: true }, { entities: ['Tickets'], allowLive: false, allowExternal: true, hourlyLimit: 10, liveHourlyLimit: 2, writeEntities: [], allowDelete: false, writeHourlyLimit: 200, allowAlerts: false }))
       .toMatchObject({ entities: ['Tickets'], allowLive: true, allowExternal: true, hourlyLimit: 10, liveHourlyLimit: 2 });
   });
 });
@@ -457,5 +458,62 @@ describe('writes', () => {
     // an existing read-only key keeps its writes off when edited without them
     const base = coercePolicy({ entities: ['Companies'] });
     expect(coercePolicy({ hourlyLimit: 10 }, base)).toMatchObject({ writeEntities: [], allowDelete: false });
+  });
+});
+
+describe('alerts (POST /api/v1/alerts)', () => {
+  let sent: NotifyEvent[];
+  beforeEach(() => { sent = []; _setNotifier({ emit: (e: NotifyEvent) => { sent.push(e); } } as never); });
+  afterEach(() => _setNotifier(null));
+  const stalled = { event: 'outlook_sync.stalled', key: 'all', detail: '6 service calls are missing from Outlook.', fields: { People: 'A, B', From: 'someone else' }, url: 'https://booking.example.com/staff/integrations#outlook-sync', source: 'not me' };
+
+  test('a key that may post alerts: 202, one alert from the key\'s name, nothing sent to Autotask', async () => {
+    const { deps, upstream } = setup({ key: { name: 'Booking app', allowAlerts: true } });
+    current = deps;
+    const r = await call('/api/v1/alerts', { body: stalled });
+    expect(r.status).toBe(202);
+    expect(await json(r)).toMatchObject({ data: { status: 'sent', event: 'outlook_sync.stalled', type: 'integration.outlook_sync' } });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      type: 'integration.outlook_sync', severity: 'warning', detail: '6 service calls are missing from Outlook.',
+      dedupeKey: 'integration.outlook_sync:Booking app:all',
+      fields: { From: 'Booking app', People: 'A, B', Open: 'https://booking.example.com/staff/integrations#outlook-sync' },
+    });
+    expect(upstream).toEqual([]);
+  });
+
+  test('the all-clear clears the stall alert', async () => {
+    current = setup({ key: { allowAlerts: true } }).deps;
+    expect((await call('/api/v1/alerts', { body: { event: 'outlook_sync.ok', key: 'all' } })).status).toBe(202);
+    expect(sent[0]).toMatchObject({ type: 'integration.outlook_sync_ok', severity: 'info', clears: ['integration.outlook_sync'] });
+  });
+
+  test('refused without "May post alerts", for an unknown event, and for GET; no key is 401', async () => {
+    current = setup().deps;
+    const no = await call('/api/v1/alerts', { body: stalled });
+    expect(no.status).toBe(403);
+    expect((await json(no)).error).toMatch(/May post alerts/);
+    current = setup({ key: { allowAlerts: true } }).deps;
+    const bad = await call('/api/v1/alerts', { body: { event: 'anything.else' } });
+    expect(bad.status).toBe(400);
+    expect(await json(bad)).toMatchObject({ error: expect.stringMatching(/event must be one of/), field: 'event' });
+    expect((await call('/api/v1/alerts')).status).toBe(405);
+    expect((await call('/api/v1/alerts', { body: stalled, key: null })).status).toBe(401);
+    expect(sent).toHaveLength(0);
+  });
+
+  test('a non-https link is left out; GET /api/v1 says whether the key may post alerts', async () => {
+    current = setup({ key: { allowAlerts: true } }).deps;
+    await call('/api/v1/alerts', { body: { event: 'outlook_sync.stalled', url: 'javascript:alert(1)' } });
+    expect(sent[0]!.fields!.Open).toBeUndefined();
+    expect((await json(await call('/api/v1'))).key.alerts).toBe(true);
+  });
+
+  test('policy: an alerts-only key is allowed, and edits keep the box unless they change it', () => {
+    expect(coercePolicy({ entities: [], allowAlerts: true })).toMatchObject({ entities: [], writeEntities: [], allowAlerts: true });
+    expect(() => coercePolicy({ entities: [], allowAlerts: false })).toThrow(/at least one/);
+    const base = coercePolicy({ entities: ['Companies'], allowAlerts: true });
+    expect(coercePolicy({ hourlyLimit: 10 }, base).allowAlerts).toBe(true);
+    expect(coercePolicy({ entities: ['Companies'] }).allowAlerts).toBe(false);
   });
 });
