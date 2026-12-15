@@ -45,6 +45,8 @@ export interface EntityReport { entity: string; mode: 'backfill' | 'incremental'
 export interface RunReport { skipped?: string; calls: number; entities: EntityReport[] }
 
 const PAGE = 500;
+/** A multi-run full refresh marks a row deleted only if it was last read this long before the pass began. */
+const FULL_PASS_MARGIN_MS = 60 * 60_000;
 type Row = Record<string, unknown> & { id: number };
 
 export class ShadowSync {
@@ -179,7 +181,7 @@ export class ShadowSync {
       if (!st?.backfill_done) return this.backfill(e, st?.backfill_cursor ?? 0, st?.watermark ?? null, st?.window_from ?? null, now);
       return this.windowRefresh(e, st, now);
     }
-    if (!e.watermarkField) return this.fullRefresh(e, st?.last_full_at ?? null, now);
+    if (!e.watermarkField) return this.fullRefresh(e, st, now);
     if (!st?.backfill_done) return this.backfill(e, st?.backfill_cursor ?? 0, st?.watermark ?? null, st?.window_from ?? null, now);
     return this.incremental(e, st.watermark, now);
   }
@@ -274,12 +276,21 @@ export class ShadowSync {
     return { entity: e.name, mode: refreshed ? 'refresh' : 'incremental', calls: this.calls - before, rows, done: newDone, deleted };
   }
 
-  private async fullRefresh(e: ShadowEntity, lastFull: Date | null, now: Date): Promise<EntityReport> {
-    const due = !lastFull || now.getTime() - new Date(lastFull).getTime() >= (e.fullEveryMinutes ?? 60) * 60_000;
+  /**
+   * Full-refresh mode (no change stamp): re-read the whole table every fullEveryMinutes. A pass resumes across runs
+   * (full_cursor), so a table bigger than one run's budget still finishes and the entities after it get their turn.
+   * Rows a complete pass did not return are marked deleted: in a one-run pass exactly the ids not seen; in a multi-run
+   * pass the live rows not re-read since the pass began (minus a margin for clock skew between app and database).
+   */
+  private async fullRefresh(e: ShadowEntity, st: { last_full_at: Date | null; full_cursor?: number; full_started_at?: Date | null } | null, now: Date): Promise<EntityReport> {
+    const resuming = (st?.full_cursor ?? 0) > 0 && !!st?.full_started_at;
+    const lastFull = st?.last_full_at ?? null;
+    const due = resuming || !lastFull || now.getTime() - new Date(lastFull).getTime() >= (e.fullEveryMinutes ?? 60) * 60_000;
     if (!due) return { entity: e.name, mode: 'skip', calls: 0, rows: 0 };
     const before = this.calls;
+    const startedAt = resuming ? new Date(st!.full_started_at!) : now;
     const seen = new Set<number>();
-    let cursor = 0, rows = 0, complete = false;
+    let cursor = resuming ? st!.full_cursor! : 0, rows = 0, complete = false;
     while (this.budgetLeft() > 0) {
       const page = await this.page(e, [{ op: 'gt', field: 'id', value: cursor }]);
       rows += await this.store.upsert(e, page);
@@ -288,8 +299,15 @@ export class ShadowSync {
       if (page.length < PAGE) { complete = true; break; }
     }
     let deleted = 0;
-    if (complete) deleted = await this.store.markDeleted(e.name, (await this.store.liveIds(e.name)).filter((id) => !seen.has(id)));
-    await this.store.saveState(e.name, { ...(complete ? { last_full_at: now, backfill_done: true, last_backfill_at: now, last_error: null } : {}), apiCalls: this.calls - before });
+    if (complete) {
+      const gone = resuming
+        ? (await this.store.liveIdsSyncedBefore(e.name, new Date(startedAt.getTime() - FULL_PASS_MARGIN_MS))).filter((id) => !seen.has(id))
+        : (await this.store.liveIds(e.name)).filter((id) => !seen.has(id));
+      deleted = await this.store.markDeleted(e.name, gone);
+      await this.store.saveState(e.name, { last_full_at: now, backfill_done: true, last_backfill_at: now, last_error: null, full_cursor: 0, full_started_at: null, apiCalls: this.calls - before });
+    } else {
+      await this.store.saveState(e.name, { full_cursor: cursor, full_started_at: startedAt, apiCalls: this.calls - before });
+    }
     return { entity: e.name, mode: 'full', calls: this.calls - before, rows, done: complete, deleted };
   }
 

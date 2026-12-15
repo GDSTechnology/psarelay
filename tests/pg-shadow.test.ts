@@ -86,11 +86,14 @@ function memStore() {
   const deleted = new Map<string, Set<number>>();
   const states = new Map<string, any>();
   const tbl = (e: string) => rows.get(e) ?? rows.set(e, new Map()).get(e)!;
+  const synced = new Map<string, number>(); let clock = 0;
+  const setClock = (t: number) => { clock = t; };
   return {
-    rows, deleted, states,
-    upsert: jest.fn(async (e: any, rs: any[]) => { for (const r of rs) { tbl(e.name).set(Number(r.id), r); deleted.get(e.name)?.delete(Number(r.id)); } return rs.length; }),
+    rows, deleted, states, synced, setClock,
+    upsert: jest.fn(async (e: any, rs: any[]) => { for (const r of rs) { tbl(e.name).set(Number(r.id), r); synced.set(e.name + ':' + Number(r.id), clock); deleted.get(e.name)?.delete(Number(r.id)); } return rs.length; }),
     markDeleted: jest.fn(async (e: string, ids: number[]) => { const d = deleted.get(e) ?? deleted.set(e, new Set()).get(e)!; ids.forEach((i) => d.add(i)); return ids.length; }),
     liveIds: jest.fn(async (e: string) => [...tbl(e).keys()].filter((i) => !deleted.get(e)?.has(i))),
+    liveIdsSyncedBefore: jest.fn(async (e: string, before: Date) => [...tbl(e).keys()].filter((i) => !deleted.get(e)?.has(i) && (synced.get(e + ':' + i) ?? 0) < before.getTime())),
     getState: jest.fn(async (e: string) => states.get(e) ?? null),
     saveState: jest.fn(async (e: string, p: any) => { const { apiCalls = 0, ...f } = p; const s = states.get(e) ?? { entity: e, backfill_cursor: 0, backfill_done: false, api_calls_total: 0 }; states.set(e, { ...s, ...f, api_calls_total: s.api_calls_total + apiCalls }); }),
   };
@@ -188,6 +191,37 @@ describe('ShadowSync', () => {
     const due = await sync.runOnce(new Date('2026-10-06T13:01:00Z'));
     expect(due.entities.find((e) => e.entity === 'Resources')).toMatchObject({ mode: 'full', deleted: 1 });
     expect([...store.deleted.get('Resources')!]).toEqual([3]);
+  });
+
+  test('a full-refresh table bigger than one run resumes, finishes, and the entity after it gets its turn', async () => {
+    const locs = range(1700, (i) => ({ id: i }));
+    const products = range(3, (i) => ({ id: i }));
+    const at = fakeAutotask({ CompanyLocations: locs, Products: products });
+    const store = memStore();
+    // Only the two reference tables, in registry order, so the run budget is theirs alone.
+    const all = [...SHADOW_ENTITIES]; const list = SHADOW_ENTITIES as any[];
+    list.splice(0, list.length, ...all.filter((x) => ['CompanyLocations', 'Products'].includes(x.name)));
+    try {
+    const sync = new ShadowSync(at.http, store as any, logger, { maxCallsPerRun: 3, pauseAtPct: 50 });
+    const t0 = new Date('2026-12-15T20:00:00Z');
+    store.setClock(t0.getTime());
+    const r1 = await sync.runOnce(t0);
+    expect(r1.entities.find((e) => e.entity === 'CompanyLocations')).toMatchObject({ mode: 'full', rows: 1500, done: false });
+    expect(r1.entities.find((e) => e.entity === 'Products')).toMatchObject({ mode: 'skip', error: 'run budget spent' });
+    expect(store.states.get('CompanyLocations')).toMatchObject({ full_cursor: 1500, full_started_at: t0 });
+    const r2 = await sync.runOnce(new Date('2026-12-15T20:05:00Z')); // resumes at id 1500, not 0
+    expect(at.calls.filter((c) => c.entity === 'CompanyLocations')[3].filter).toEqual([{ op: 'gt', field: 'id', value: 1500 }]);
+    expect(r2.entities.find((e) => e.entity === 'CompanyLocations')).toMatchObject({ rows: 200, done: true, deleted: 0 });
+    expect(store.states.get('CompanyLocations')).toMatchObject({ full_cursor: 0, full_started_at: null, backfill_done: true });
+    expect(r2.entities.find((e) => e.entity === 'Products')).toMatchObject({ mode: 'full', rows: 3, done: true });
+    // Next pass, 6 h later, also spans two runs: a row Autotask dropped is marked deleted; rows read this pass are not.
+    locs.splice(9, 1); // id 10 gone
+    const t2 = new Date('2026-12-16T03:00:00Z'); store.setClock(t2.getTime());
+    await sync.runOnce(t2);
+    const r4 = await sync.runOnce(new Date('2026-12-16T03:05:00Z'));
+    expect(r4.entities.find((e) => e.entity === 'CompanyLocations')).toMatchObject({ done: true, deleted: 1 });
+    expect([...store.deleted.get('CompanyLocations')!]).toEqual([10]);
+    } finally { list.splice(0, list.length, ...all); }
   });
 
   test('pauses when tenant usage is at/above the threshold; written rows are refreshed first', async () => {

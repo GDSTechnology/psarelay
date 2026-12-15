@@ -17,6 +17,9 @@ export interface SyncState {
   last_incremental_at: Date | null;
   last_full_at: Date | null;
   last_reconcile_at: Date | null;
+  /** Full-refresh pass in progress: highest id read so far, and when the pass began. */
+  full_cursor?: number;
+  full_started_at?: Date | null;
   row_count: number;
   api_calls_total: number;
   last_error: string | null;
@@ -28,7 +31,7 @@ export interface Freshness { entity: string; ready: boolean; lastSyncedAt: strin
 const MAX_LIMIT = 5000;
 
 /** The sync-state columns saveState may set (column names are never caller-supplied). */
-const STATE_COLUMNS = new Set(['watermark', 'window_from', 'backfill_cursor', 'backfill_done', 'last_backfill_at', 'last_incremental_at', 'last_full_at', 'last_reconcile_at', 'last_error', 'last_error_at']);
+const STATE_COLUMNS = new Set(['watermark', 'window_from', 'backfill_cursor', 'backfill_done', 'last_backfill_at', 'last_incremental_at', 'last_full_at', 'last_reconcile_at', 'last_error', 'last_error_at', 'full_cursor', 'full_started_at']);
 
 export class ShadowStore {
   /** Receives row-diff audit events (set by the runtime to write the ledger). */
@@ -169,15 +172,21 @@ export class ShadowStore {
     return r.rows.map((x) => Number(x.id));
   }
 
+  /** Live ids not re-read since `before` (a multi-run full refresh: rows Autotask stopped returning). */
+  async liveIdsSyncedBefore(entity: string, before: Date): Promise<number[]> {
+    const r = await this.pool.query<{ id: string }>(`SELECT id FROM shadow_record WHERE entity = $1 AND deleted_at IS NULL AND synced_at < $2`, [entity, before]);
+    return r.rows.map((x) => Number(x.id));
+  }
+
   async getState(entity: string): Promise<SyncState | null> {
     const r = await this.pool.query<SyncState>(`SELECT * FROM shadow_sync_state WHERE entity = $1`, [entity]);
     const s = r.rows[0];
-    return s ? { ...s, backfill_cursor: Number(s.backfill_cursor), row_count: Number(s.row_count), api_calls_total: Number(s.api_calls_total) } : null;
+    return s ? { ...s, backfill_cursor: Number(s.backfill_cursor), full_cursor: Number(s.full_cursor ?? 0), row_count: Number(s.row_count), api_calls_total: Number(s.api_calls_total) } : null;
   }
 
   async allStates(): Promise<SyncState[]> {
     const r = await this.pool.query<SyncState>(`SELECT * FROM shadow_sync_state ORDER BY entity`);
-    return r.rows.map((s) => ({ ...s, backfill_cursor: Number(s.backfill_cursor), row_count: Number(s.row_count), api_calls_total: Number(s.api_calls_total) }));
+    return r.rows.map((s) => ({ ...s, backfill_cursor: Number(s.backfill_cursor), full_cursor: Number(s.full_cursor ?? 0), row_count: Number(s.row_count), api_calls_total: Number(s.api_calls_total) }));
   }
 
   /** Merge fields into an entity's sync state (creating it), refreshing row_count. */

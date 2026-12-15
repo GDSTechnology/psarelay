@@ -158,6 +158,11 @@ and write them through the integration API.
 integration API: a customer's locations to map to its sites, and the active products for a configuration item they
 create. Read only — neither is writable through the API.
 
+**Full refresh resumes** (since 6.39.1): a table with no change stamp is re-read page by page across runs
+(`full_cursor` / `full_started_at` in `shadow_sync_state`), so one bigger than a run's call budget still finishes and
+the entities after it get their turn. Rows a multi-run pass did not return are marked deleted only if last read more
+than an hour before the pass began.
+
 **Text matching** in the mirror ignores case and whitespace differences (double spaces, line breaks, non-breaking
 spaces), so "replaced the" finds "replaced  the". Time-entry text lives in `summaryNotes` and `internalNotes`.
 
