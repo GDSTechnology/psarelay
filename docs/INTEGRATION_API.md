@@ -95,8 +95,8 @@ Dead, Cancellation, Vendor, Partner by default, plus any the MSP added.
 
 A key reads the mirrored entities ticked under **May read**: Tickets, TicketNotes, TimeEntries, Tasks, Projects,
 ServiceCalls, CompanyToDos, Companies, Contacts, Contracts, ContractServices, ContractBlocks, Resources, Invoices,
-BillingItems, TicketCharges, ProjectCharges, ContractCharges, ExpenseItems, Opportunities, ConfigurationItems and
-Appointments. Each row is the full Autotask record, user-defined fields included (`userDefinedFields`), so UDF filters
+BillingItems, TicketCharges, ProjectCharges, ContractCharges, ExpenseItems, Opportunities, ConfigurationItems,
+Appointments, CompanyLocations and Products (read only). Each row is the full Autotask record, user-defined fields included (`userDefinedFields`), so UDF filters
 (`"udf": true`) work. Tickets, TicketNotes, TimeEntries, the billing entities and Appointments keep a history window
 (see below); the rest are mirrored whole. `GET /api/v1` lists each entity's copy age and window.
 
