@@ -37,6 +37,7 @@ The API listens on the MCP port (8080), next to `/mcp`. Every call sends `Author
 | `PATCH /api/v1/{Entity}` | Update: `{ id, …only the fields to change }` → `{ itemId }` |
 | `DELETE /api/v1/{Entity}/{id}` | Delete, when the key may delete |
 | `POST` / `PATCH /api/v1/{Parent}/{id}/{Child}` | Autotask's child URLs, e.g. `/Tickets/{id}/Notes`, `/Companies/{id}/Contacts`; `DELETE …/{Child}/{id}` |
+| `POST /api/v1/alerts` | Post one of the fixed alerts to the Discord / Teams / Slack channels (keys with **May post alerts**; see [Alerts](#alerts)) |
 
 ```http
 POST /api/v1/TimeEntries/query
@@ -199,13 +200,46 @@ person's other appointments or service calls unless `allowOverlap`; the same boo
 `autotask_update_appointment` (moving keeps the length) and `autotask_delete_appointment`. A booking module can do the
 same with two reads first: `GET /api/v1/Appointments?resourceID=…` for the day, and the person's service calls.
 
+### Alerts
+
+A system can report a problem only it can see to the team's alert channels, like PSArelay's own alerts. The key needs
+**May post alerts** (off by default). No Autotask call is made and nothing is written there; each post counts toward
+the key's requests per hour, not its writes.
+
+```http
+POST /api/v1/alerts
+Authorization: Bearer psk_…
+Content-Type: application/json
+
+{ "event": "outlook_sync.stalled", "key": "all",
+  "detail": "Autotask's Outlook sync has stalled: none of 6 service call(s) for 3 people …",
+  "fields": { "Calls missing": "6" },
+  "url": "https://booking.example.com/staff/integrations#outlook-sync" }
+```
+
+| Field | Rule |
+|---|---|
+| `event` | `outlook_sync.stalled`, `outlook_sync.partial` or `outlook_sync.ok`; anything else is refused |
+| `key` | What it is about (`all`, a person's id), up to 120 characters. The same event type and key go out once per channel cooldown |
+| `detail` | Up to 1,500 characters. Empty: the event's title |
+| `fields` | Optional, up to 10: names up to 60 characters, values up to 500 |
+| `url` | Optional, `https://` only. Shown as **Open** |
+
+- **"From" is the key's name.** A `source` in the body is ignored, so a system can't claim to be another one.
+- **`outlook_sync.ok`** clears the stall alert (it is always sent where the stall alert went).
+- **Answers:** 202 `{ "data": { "status": "sent", "event", "type" }, "message" }`; 400 for an unknown event, a bad
+  field or a non-https link (`{ "error", "field" }`, nothing sent); 403 when the key may not post alerts.
+  `GET /api/v1` reports `key.alerts: true | false`, so a system can check first.
+- Each post is logged with the key name, event, key and whether it was sent.
+- The MCP tool `autotask_integration_alert` takes the same body through the same checks.
+
 ## Errors
 
 | Status | When |
 |---|---|
-| 400 | The filter, `MaxRecords` or `IncludeFields` is invalid |
+| 400 | The filter, `MaxRecords` or `IncludeFields` is invalid, or an alert's event or fields are |
 | 401 | No key, or an unknown, revoked or expired key (with `WWW-Authenticate: Bearer`) |
-| 403 | The key may not read / write / delete this entity, or it is limited to the private network and the call came through a proxy or tunnel |
+| 403 | The key may not read / write / delete this entity or post alerts, or it is limited to the private network and the call came through a proxy or tunnel |
 | 405 | Wrong method: queries are `POST`; `PUT` is never accepted (use `PATCH`) |
 | 409 | An `Idempotency-Key` that is still running, was used for a different call, or got no clear answer |
 | 429 | The key's requests-per-hour or writes-per-hour cap is used up (`Retry-After` = until the next hour) |
@@ -217,9 +251,10 @@ same with two reads first: `GET /api/v1/Appointments?resourceID=…` for the day
 | Setting | Default | |
 |---|---|---|
 | May read | — | The mirrored entities this key may read |
-| May write | none | The entities it may create / update (a key needs at least one entity to read or write) |
+| May write | none | The entities it may create / update (a key needs at least one entity to read or write, or May post alerts) |
 | May delete | off | Also delete what it may write |
 | Writes / hour | 200 | Writes sent to Autotask |
+| May post alerts | off | `POST /api/v1/alerts`: the fixed alert events, to the Discord / Teams / Slack channels |
 | Ask Autotask live | off | Lets a mirror miss go to Autotask, within the live cap |
 | Outside use | off | Off: the key works only from the private network, and calls through a tunnel or proxy get 403 |
 | Requests / hour | 3600 | Every request, wherever it is answered from |

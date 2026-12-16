@@ -13,7 +13,24 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
-## Unreleased — 2026-12-15 — Reference-list mirrors stay fresh for their whole 6-hour interval
+## Unreleased — 2026-12-15 — Systems post alerts with their integration key (POST /api/v1/alerts)
+
+- **Why:** #288 (v6.37.0) took the booking app's Outlook sync alerts only as an MCP tool, from an MCP service token.
+  Systems connect with integration keys (`psk_…`, `/api/v1`); the booking app already has one, so its alerts never
+  went out without a second credential of the wrong kind.
+- **What:** `POST /api/v1/alerts` (`src/integrations/read-api.ts`) after the usual key checks (valid key, private
+  network unless outside use, hourly request cap). A per-key **May post alerts** (`allow_alerts`, migration 0033, off
+  by default) on the key form; `GET /api/v1` reports `key.alerts`. The event table and checks moved into
+  `postIntegrationAlert` (`src/services/integration-alerts.ts`), used by the endpoint and the MCP tool. "From" is the
+  key's name; a body `source` is ignored. 202 sent; 400 unknown event / bad field / non-https link; 403 box not ticked.
+  No Autotask call; counts toward the request cap, not the write cap. Each post is logged with key name, event and key.
+  The MCP tool now refuses a non-https link (it used to drop it and send), and checks the same lengths.
+- **Errors** use the API's existing shape, `{ "error": "message", "field" }` (not `{ "error": { "message" } }`).
+- **Tests:** `tests/integration-api.test.ts` (202 + one notify with type / fields / dedupe key, 403 and nothing sent,
+  400s, From from the key name, the all-clear clears, info flag, policy), `tests/integration-alerts.test.ts`.
+- **Docs:** `docs/INTEGRATION_API.md`, `docs/ADMIN.md`, website `guides/integration-api.md`.
+
+## v6.39.2 — 2026-12-15 — Reference-list mirrors stay fresh for their whole 6-hour interval
 
 - **Why:** testing net-monitor's queries after v6.39.1 found that CompanyLocations and Products counted as stale 15
   minutes after each copy. A mirror re-read on a schedule is trusted for its interval (`maxAgeFor`), but the check

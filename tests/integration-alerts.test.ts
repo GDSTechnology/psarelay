@@ -40,8 +40,9 @@ describe('autotask_integration_alert (booking app → alert channels)', () => {
     const bad = await handler({ event: 'anything.else' });
     expect((bad.result as { status: string }).status).toBe('invalid_value');
     expect(sent).toHaveLength(0);
-    await handler({ event: 'outlook_sync.stalled', url: 'javascript:alert(1)' });
-    expect(sent[0]!.fields!.Open).toBeUndefined();
+    const link = await handler({ event: 'outlook_sync.stalled', url: 'javascript:alert(1)' });
+    expect(link.result).toMatchObject({ status: 'invalid_value', field: 'url' });
+    expect(sent).toHaveLength(0); // the same rules as POST /api/v1/alerts (one shared function)
   });
 
   test('the events are listed for channels and the tool is defined', () => {

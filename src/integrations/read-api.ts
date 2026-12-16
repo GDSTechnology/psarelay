@@ -17,6 +17,8 @@
 //   PATCH  /api/v1/{Entity}                     update { id, …only the fields to change } → { itemId }
 //   DELETE /api/v1/{Entity}/{id}                delete (only when the key allows deletes)
 //   POST | PATCH  /api/v1/{Parent}/{id}/{Child}      Autotask's child URLs (/Tickets/{id}/Notes …); DELETE …/{Child}/{id}
+//   POST   /api/v1/alerts                       { event, key?, detail?, fields?, url? } → 202, to the Discord / Teams / Slack
+//                                               channels (keys with "May post alerts"; fixed events; no Autotask call)
 //
 // PUT is refused: in Autotask it replaces the whole record and blanks every field left out. A write may carry an
 // Idempotency-Key header: a repeat with the same key replays the first answer instead of writing again.
@@ -32,6 +34,7 @@ import type { MirrorGetResult, MirrorQueryResult } from '../db/shadow-runtime.js
 import type { ShadowFilter } from '../db/shadow-sql.js';
 import type { Freshness } from '../db/shadow-store.js';
 import { WRITE_CHILD, writableEntity, type ApiKeyAuth, type ApiKeyStore } from './api-keys.js';
+import { postIntegrationAlert } from '../services/integration-alerts.js';
 import type { Logger } from '../utils/logger.js';
 
 export const API_BASE = '/api/v1';
@@ -153,6 +156,10 @@ export async function handleReadApi(req: IncomingMessage, res: ServerResponse, u
     const path = url.pathname.replace(/\/+$/, '');
     const method = req.method ?? 'GET';
     if (path === API_BASE && method === 'GET') return await info(res, key, deps);
+    if (path.toLowerCase() === `${API_BASE}/alerts`) {
+      if (method !== 'POST') throw new ApiError(405, 'Alerts are posted with POST.', {}, { Allow: 'POST' });
+      return await alert(req, res, key, deps);
+    }
     if (method === 'PUT') throw new ApiError(405, 'PUT is not accepted: in Autotask it replaces the whole record and blanks every field left out. Use PATCH with the id and only the fields to change.', {}, { Allow: 'GET, POST, PATCH, DELETE' });
     const fi = /^\/api\/v1\/([A-Za-z]+)\/entityInformation\/fields$/i.exec(path);
     if (fi) {
@@ -190,9 +197,31 @@ async function info(res: ServerResponse, key: ApiKeyAuth, deps: ReadApiDeps): Pr
   deps.keys!.record(key.id, 'mirror');
   send(res, 200, {
     key: { name: key.name, allowLive: key.allowLive, hourlyLimit: key.hourlyLimit, liveHourlyLimit: key.liveHourlyLimit,
-      write: { entities: key.writeEntities, allowDelete: key.allowDelete, hourlyLimit: key.writeHourlyLimit }, usedThisHour: deps.keys!.current(key.id) },
+      write: { entities: key.writeEntities, allowDelete: key.allowDelete, hourlyLimit: key.writeHourlyLimit }, alerts: !!key.allowAlerts, usedThisHour: deps.keys!.current(key.id) },
     entities,
   });
+}
+
+/**
+ * POST /api/v1/alerts: one of the fixed integration events, sent to the alert channels that ticked it. "From" is the
+ * key's name (a `source` in the body is ignored). No Autotask call and nothing written there: it counts toward the
+ * key's hourly request cap (as served here), not its write cap. Logged with the key name, event and key either way.
+ */
+async function alert(req: IncomingMessage, res: ServerResponse, key: ApiKeyAuth, deps: ReadApiDeps): Promise<void> {
+  if (!key.allowAlerts) {
+    deps.logger?.warn(`Integration API alert refused: key "${key.name}" may not post alerts`);
+    throw new ApiError(403, 'This key may not post alerts. Tick "May post alerts" for it on the Integrations page.');
+  }
+  const b = await readBody(req);
+  const what = `key "${key.name}" ${String(b.event ?? '?').slice(0, 40)} (${String(b.key ?? '').slice(0, 120) || 'no key'})`;
+  const r = postIntegrationAlert(key.name, b);
+  if (!r.ok) {
+    deps.logger?.warn(`Integration API alert refused: ${what}: ${r.message}`);
+    throw new ApiError(400, r.message, { field: r.field, ...(r.allowed ? { allowed: r.allowed } : {}) });
+  }
+  deps.keys!.record(key.id, 'mirror'); // answered here: no Autotask call
+  deps.logger?.info(`Integration API alert sent: ${what}`);
+  send(res, 202, { data: { status: 'sent', event: r.event, type: r.type }, message: r.message });
 }
 
 /** Whether a mirror miss may go to Autotask; throws the 503 the caller gets when it may not. */

@@ -33,6 +33,7 @@ by service name (`http://psarelay:8080`). From outside the private network the k
 | `PATCH /api/v1/{Entity}` | Update `{ id, …only the fields to change }`. PUT is refused: Autotask blanks every field left out |
 | `DELETE /api/v1/{Entity}/{id}` | Delete, when the key may delete |
 | `/api/v1/{Parent}/{id}/{Child}` | Autotask's child URLs, e.g. `/Tickets/{id}/Notes`, `/Companies/{id}/Contacts` |
+| `POST /api/v1/alerts` | Post a fixed alert (`outlook_sync.stalled` / `.partial` / `.ok`) to the team's Discord / Teams / Slack channels. Needs **May post alerts** on the key |
 
 ```http
 POST /api/v1/Contacts/query
@@ -58,6 +59,9 @@ gets `picklistLabels` with the tenant's label for every picklist field it carrie
   (`X-PSArelay-Source: mirror | live | replay`) and how old it is.
 - **When the mirror can't answer**, a mirror-only key gets 503 with the reason; a key allowed to go live makes one
   Autotask call within its live cap.
+- **Alerts** (`POST /api/v1/alerts`, body `{ event, key, detail, fields, url }`): sent as from the key's name, once per
+  channel cooldown for the same event and key; no Autotask call. An unknown event or a non-https link gets 400, a key
+  without **May post alerts** gets 403.
 - **No push events**: to react to changes, poll the mirror (free). Autotask webhooks forwarded to PSArelay make the
   mirror re-read changed tickets, ticket notes, companies, contacts and configuration items on the next run.
 - **Every write is logged** and listed on the Integrations page.
