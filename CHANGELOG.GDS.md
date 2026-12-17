@@ -38,6 +38,11 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
   labour or fee product wrongly marked as needing procurement is named with the fix (set
   `doesNotRequireProcurement` on the product). `fetchProductsByIds` now also reads that flag.
 
+  Checked against a real 177-line purchasing sheet:
+  - Lines on a **Complete** ticket or project (72 of 177) now say not to order them, because the work is done.
+  - When stock covers only part of a line, the step says how many to pick and how many are still short.
+  - QuoteWerks' `QWGeneralProduct` placeholder counts as generic.
+
   Every result carries `writeLimit`, which tells the AI never to fake a fulfillment with a stock write-down or
   a charge edit. Engine: `src/utils/charge-fulfillment.ts`. Findings: `docs/INVENTORY-FULFILLMENT.md`.
   Guide: *Purchasing backlog & fulfillment*.

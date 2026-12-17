@@ -41,8 +41,16 @@ Picked or reserved stock of the same product that belongs to another charge is l
 | `non_stock` | Labour, travel or a fee; a product marked *does not require procurement*; or a generic / miscellaneous product | Not an inventory requirement. When a labour or fee product is marked as needing procurement, the step names it: tick *does not require procurement* on the product so new charges stop landing on the order sheet. A generic charge that names a specific item is flagged |
 | `delivered`, `canceled` | Done | Nothing |
 
-Warnings point out the cases that are easy to get wrong: picks that belong to another charge, picks that
-name no charge, a charge that's already billed, and stock picked at a warehouse when a technician holds it.
+Warnings point out the cases that are easy to get wrong:
+
+- picks that belong to another charge;
+- picks that name no charge;
+- a charge that's already billed;
+- stock picked at a warehouse when a technician holds it;
+- a line on a **Complete** ticket or project. The work is done, so the goods were most likely used from
+  stock or bought outside Autotask. Don't order them: record how they were supplied.
+
+When stock covers only part of a line, the step says how many to pick and how many are still short.
 
 ## What the API can and can't do
 
