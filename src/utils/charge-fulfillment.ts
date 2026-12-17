@@ -379,7 +379,7 @@ export function computeChargeFulfillment(input: FulfillmentInput): ChargeFulfill
 
     const parentLabel = c.parentType === 'ticket' ? 'ticket' : c.parentType === 'project' ? 'project' : 'contract';
     const where = `In Autotask, open the ${parentLabel}'s Charges, charge "${c.name ?? c.id}"`;
-    let manualStep: string | null = null;
+    let manualStep: string | null;
     switch (state) {
       case 'ready_to_deliver': {
         const ids = allocations.filter((a) => a.picked + a.reserved > 0).map((a) => a.stockedItemId);
