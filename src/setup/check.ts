@@ -118,7 +118,7 @@ export async function probeEntities(probe: ProbeFn, modules: ModuleSpec[] = MODU
 /** How to connect AI clients to this instance's MCP endpoint. */
 export function connectionGuide(mcpUrl: string): Array<{ client: string; how: string }> {
   return [
-    { client: 'ChatGPT', how: `Settings → Connectors → Create → URL ${mcpUrl}, Authentication OAuth → sign in with your console login (console → Connect). After a PSArelay update, ask ChatGPT to refresh its tool list.` },
+    { client: 'ChatGPT', how: `Plugins → + → Add custom MCP server → Server URL ${mcpUrl}, Authentication OAuth → Create as a plugin → sign in with your console login (console → Connect). After a PSArelay update, refresh the plugin on its details page.` },
     { client: 'Claude Desktop / claude.ai', how: `Settings → Connectors → Add custom connector → ${mcpUrl} → Connect → sign in with your console login.` },
     { client: 'Codex', how: `codex mcp add psarelay --url ${mcpUrl}, then codex mcp login psarelay (signs in with your console login).` },
     { client: 'Claude Code', how: `claude mcp add --transport http psarelay ${mcpUrl} — then /mcp to sign in.` },

@@ -120,7 +120,7 @@ that already holds the `autotask-mcp` service. Take the backups in
 
    To pin a known-good build or roll back, replace `:latest` with a specific tag
    (`:3.2.0`) or a digest and re-run `up -d`.
-3. Point the ChatGPT connector / Teams relay at `:18081`; leave n8n and cron on
+3. Point the ChatGPT plugin / Teams relay at `:18081`; leave n8n and cron on
    `:18080`.
 4. Verify attribution — each instance stamps its label:
 

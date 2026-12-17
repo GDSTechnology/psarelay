@@ -376,7 +376,7 @@ client sends it on every call as `Authorization: Bearer psr_…`. A token decide
 
 A presented token must be valid even while tokens are optional: an unknown, revoked or expired one gets **HTTP 401**,
 so a revoked client never silently keeps working. When every client has its token, turn on **Settings → Security →
-Require an access token on /mcp**; from then on a call without one gets 401. ChatGPT and Claude connectors can't send
+Require an access token on /mcp**; from then on a call without one gets 401. ChatGPT plugins and Claude connectors can't send
 a token yet (they will sign in with OAuth) — keep the requirement off while they connect directly, and protect the
 endpoint at the tunnel (Cloudflare Access) meanwhile.
 

@@ -18,11 +18,20 @@ user**: Autotask applies their own permissions to every change, and the console 
 
 ## ChatGPT
 
-1. ChatGPT → **Settings → Connectors → Create**.
-2. Name **PSArelay**, the address from console → **Connect**, Authentication **OAuth**.
-3. **Connect** — a PSArelay sign-in page opens. Sign in with your console login.
+ChatGPT adds MCP servers as **plugins** (they used to be called connectors, then apps).
 
-Business and Enterprise workspaces: an admin adds it once and shares it; each person still signs in as themselves.
+1. ChatGPT → **Plugins** → **+** → **Add custom MCP server**.
+2. Name **PSArelay**. Under **Connection**, the Server URL is the address from console → **Connect**. Authentication
+   **OAuth**.
+3. Tick **I understand and want to continue** → **Create as a plugin**. A PSArelay sign-in page opens: sign in with
+   your console login.
+
+Business, Enterprise and Edu workspaces: an admin or owner creates it once and publishes it (Admin Console →
+**Plugins**); each person installs it from **Settings → Plugins** and signs in as themselves. OpenAI offers custom MCP
+plugins on those plans.
+
+After a PSArelay update, open the plugin's details page and refresh it so ChatGPT picks up new tools (admins: Admin
+Console → **Plugins** → the plugin → **Tool control** → **Refresh**, unless *Use dynamic tools* is on).
 
 ## Claude (claude.ai, Desktop)
 
