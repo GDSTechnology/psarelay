@@ -4258,6 +4258,39 @@ export const TOOL_DEFINITIONS: McpTool[] = [
     annotations: { title: 'Inventory close-out report', readOnlyHint: true }
   },
   {
+    name: 'autotask_get_charge_inventory_allocations',
+    description: 'Inventory allocations of product charges (read-only, live). For each ticket / project charge: the stocked items that belong to IT (linked to the charge directly, or received on the purchase-order item bought for it), with location, serial number, status (reserved / picked / delivered), PO and receipt; required / reserved / picked / delivered / on-order / remaining quantities; the fulfillment state; stock of the product per location; picked or reserved stock that belongs to OTHER charges (never reuse it); warnings; and the step left for a person in Autotask. Aggregate picked counts on an inventory product do NOT say whose picks they are; use this instead. Autotask\'s API has no pick / reserve / deliver operation, so this tool never changes anything. Give chargeId(s), or a ticketId / projectId for all its charges.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        chargeId: { type: 'number', description: 'One ticket or project charge id' },
+        chargeIds: { type: 'array', items: { type: 'number' }, description: 'Several charge ids' },
+        ticketId: { type: 'number', description: 'All charges on this ticket' },
+        projectId: { type: 'number', description: 'All charges on this project' }
+      },
+      required: []
+    },
+    annotations: { title: 'Charge inventory allocations', readOnlyHint: true }
+  },
+  {
+    name: 'autotask_reconcile_charge_fulfillment',
+    description: 'Purchasing-backlog reconciliation (read-only, live). Sorts product charges that are still Need to Order / On Order / Ready to Deliver (or the charges of one ticket / project / list) by what is really left: ready_to_deliver (stock already picked for that charge: only Deliver/Ship is left), partially_picked, on_order (a PO for the charge is not fully received), fulfill_from_stock (free stock exists), needs_purchase (genuinely nothing in stock or on order), non_stock (generic / misc charge, not an inventory requirement), delivered, canceled. Each line carries its allocations, warnings (e.g. picks that belong to another charge) and the manual Autotask step. Use it to clear lines from a purchasing export that are not real purchasing needs. Never changes stock or charges: Autotask\'s API has no fulfillment operation.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        chargeIds: { type: 'array', items: { type: 'number' }, description: 'Reconcile these charges only' },
+        ticketId: { type: 'number', description: 'Reconcile one ticket\'s charges' },
+        projectId: { type: 'number', description: 'Reconcile one project\'s charges' },
+        states: { type: 'array', items: { type: 'string', enum: ['delivered', 'ready_to_deliver', 'partially_picked', 'on_order', 'fulfill_from_stock', 'needs_purchase', 'non_stock', 'canceled'] }, description: 'Only return lines in these states (summary still counts all)' },
+        since: { type: 'string', description: 'Backlog only: charges created on or after this date (YYYY-MM-DD)' },
+        detail: { type: 'boolean', description: 'Return every line in full (allocations, stock per location, holds). Default false: compact lines; use autotask_get_charge_inventory_allocations for the full view of a few charges' },
+        maxCharges: { type: 'number', description: 'Most charges to reconcile (default 1000, max 2000; the oldest come first)', minimum: 1 }
+      },
+      required: []
+    },
+    annotations: { title: 'Reconcile charge fulfillment', readOnlyHint: true }
+  },
+  {
     name: 'autotask_report_inventory_stale',
     description: 'Inventory stale/trending report. On-hand stock aged by receipt date with recent-movement counts, flagging dead stock (in stock longer than the stale threshold with no recent removals) and ranking by tied-up value. Each stale line carries an aging `bucket` (lt90 / d90_180 / d180_365 / d365plus, with per-bucket totals in `byBucket`) and a `classification`: "phantom" = never decremented in Autotask (no removal ever on record — likely a stock-count error to reconcile against physical) vs "dead-stock" = had movement but has stalled (genuine dead inventory). Summary includes phantomCount/phantomValue and deadStockCount/deadStockValue. The "is it selling, rotting on the shelf, or never really there" report.',
     inputSchema: {
@@ -7208,7 +7241,7 @@ export const TOOL_CATEGORIES: Record<string, { description: string; tools: strin
   },
   products_and_services: {
     description: 'Products, services, and service bundles catalog',
-    tools: ['autotask_get_product', 'autotask_search_products', 'autotask_find_product', 'autotask_list_product_categories', 'autotask_find_catalog_gaps', 'autotask_find_duplicate_products', 'autotask_bulk_update_products', 'autotask_merge_products', 'autotask_create_product', 'autotask_update_product', 'autotask_search_inventory_products', 'autotask_get_inventory_product', 'autotask_create_inventory_product', 'autotask_update_inventory_product', 'autotask_search_inventory_locations', 'autotask_get_inventory_location', 'autotask_create_inventory_location', 'autotask_update_inventory_location', 'autotask_search_inventory_stocked_items', 'autotask_get_inventory_stocked_item', 'autotask_search_inventory_transfers', 'autotask_create_inventory_transfer', 'autotask_add_inventory_stock', 'autotask_remove_inventory_stock', 'autotask_report_inventory_reorder', 'autotask_report_inventory_closeouts', 'autotask_report_inventory_stale', 'autotask_get_service', 'autotask_search_services', 'autotask_get_service_field_info', 'autotask_find_service_by_sku', 'autotask_validate_service', 'autotask_create_service', 'autotask_update_service', 'autotask_get_service_bundle', 'autotask_search_service_bundles']
+    tools: ['autotask_get_product', 'autotask_search_products', 'autotask_find_product', 'autotask_list_product_categories', 'autotask_find_catalog_gaps', 'autotask_find_duplicate_products', 'autotask_bulk_update_products', 'autotask_merge_products', 'autotask_create_product', 'autotask_update_product', 'autotask_search_inventory_products', 'autotask_get_inventory_product', 'autotask_create_inventory_product', 'autotask_update_inventory_product', 'autotask_search_inventory_locations', 'autotask_get_inventory_location', 'autotask_create_inventory_location', 'autotask_update_inventory_location', 'autotask_search_inventory_stocked_items', 'autotask_get_inventory_stocked_item', 'autotask_search_inventory_transfers', 'autotask_create_inventory_transfer', 'autotask_add_inventory_stock', 'autotask_remove_inventory_stock', 'autotask_report_inventory_reorder', 'autotask_report_inventory_closeouts', 'autotask_report_inventory_stale', 'autotask_get_charge_inventory_allocations', 'autotask_reconcile_charge_fulfillment', 'autotask_get_service', 'autotask_search_services', 'autotask_get_service_field_info', 'autotask_find_service_by_sku', 'autotask_validate_service', 'autotask_create_service', 'autotask_update_service', 'autotask_get_service_bundle', 'autotask_search_service_bundles']
   },
   resources: {
     description: 'Search Autotask resources (technicians/staff) and roles (for assignment / time entries)',

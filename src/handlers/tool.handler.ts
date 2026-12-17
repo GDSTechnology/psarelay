@@ -16,6 +16,7 @@ import { classifyLockError, lockReason } from '../utils/timesheet-lock.js';
 import { RoleSource, needsRoleSelectionMessage, invalidRoleMessage } from '../utils/time-entry-role.js';
 import { partitionTicketNotes } from '../utils/ticket-note-kind.js';
 import type { MaterialLine } from '../utils/ticket-materials.js';
+import { FULFILLMENT_WRITE_LIMIT, summarizeFulfillment, compactFulfillment } from '../utils/charge-fulfillment.js';
 import { internalTextProblem } from '../utils/invoice-text.js';
 import type { ServiceWriteResult } from '../utils/service-catalog.js';
 import { defaultWorkDate, formatChoices, localDayWindow, matchPicklist, matchPicklistExact, TimeGap } from '../utils/staff-tools.js';
@@ -3442,6 +3443,32 @@ export class AutotaskToolHandler {
       ['autotask_report_inventory_closeouts', async (a) => {
         const r = await s.getInventoryCloseouts({ includeGenerics: a.includeGenerics });
         return { result: r, message: `${r.count} to-order charge(s) already in stock (${r.generics} generic/flagged)` };
+      }],
+      ['autotask_get_charge_inventory_allocations', async (a) => {
+        const chargeIds = [...(a.chargeIds ?? []), ...(a.chargeId != null ? [a.chargeId] : [])];
+        if (!chargeIds.length && a.ticketId == null && a.projectId == null) {
+          return { result: { error: 'Give chargeId, chargeIds, ticketId or projectId.' }, message: 'Not run: give chargeId, chargeIds, ticketId or projectId.' };
+        }
+        const r = await s.getChargeFulfillment({ chargeIds, ticketId: a.ticketId, projectId: a.projectId });
+        const lines = r.charges.map((c) => `charge ${c.charge.id} "${c.charge.name ?? ''}": ${c.state} (${c.quantities.delivered}/${c.quantities.required} delivered, ${c.quantities.picked} picked, ${c.quantities.remaining} left)`);
+        const miss = r.notFound.length ? ` Not found: ${r.notFound.join(', ')}.` : '';
+        return {
+          result: { ...r, writeLimit: FULFILLMENT_WRITE_LIMIT },
+          message: `${r.charges.length} charge(s): ${lines.join('; ')}.${miss}`,
+        };
+      }],
+      ['autotask_reconcile_charge_fulfillment', async (a) => {
+        const scoped = (a.chargeIds?.length ?? 0) > 0 || a.ticketId != null || a.projectId != null;
+        const r = await s.getChargeFulfillment({ chargeIds: a.chargeIds, ticketId: a.ticketId, projectId: a.projectId, backlog: !scoped, since: a.since, maxCharges: a.maxCharges });
+        const summary = summarizeFulfillment(r.charges);
+        const wanted = Array.isArray(a.states) && a.states.length ? new Set<string>(a.states) : null;
+        const picked = wanted ? r.charges.filter((c) => wanted.has(c.state)) : r.charges;
+        const lines = a.detail ? picked : picked.map(compactFulfillment);
+        const notPurchasing = summary.ready_to_deliver + summary.partially_picked + summary.fulfill_from_stock + summary.non_stock + summary.delivered + summary.canceled;
+        return {
+          result: { summary, truncated: r.truncated, notFound: r.notFound, lines, writeLimit: FULFILLMENT_WRITE_LIMIT },
+          message: `${summary.total} charge(s)${scoped ? '' : ' in the purchasing backlog'}: ${summary.needs_purchase} need purchasing, ${summary.on_order} on order, ${notPurchasing} are not purchasing needs (${summary.ready_to_deliver} ready to deliver, ${summary.partially_picked} partly picked, ${summary.fulfill_from_stock} can come from stock, ${summary.non_stock} non-stock, ${summary.delivered} delivered, ${summary.canceled} canceled)${r.truncated ? '. TRUNCATED: raise maxCharges or narrow the scope' : ''}. Nothing was changed.`,
+        };
       }],
       ['autotask_report_inventory_stale', async (a) => {
         const r = await s.getInventoryStale({ staleDays: a.staleDays, recentDays: a.recentDays });

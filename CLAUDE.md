@@ -6,6 +6,15 @@ Workflow defaults (commits, changelog, memory) come from the global `~/.claude/C
 ## Learnings
 ## Learnings - 2026-12-17
 
+- **No inventory fulfillment in the REST API**: no reserve / pick / deliver / unpick endpoint (checked against
+  the swagger at `<zone>/atservicesrest/swagger/docs/v1`, ~2,080 paths). `TicketCharges.status` and
+  `InventoryStockedItems.ticket/project/contractChargeID` are read-only. Never "fulfil" with a write-down or a
+  charge edit. Stock picked on PO receipt has NO charge id and NO statusID: its owner is only
+  `PurchaseOrderItems.chargeID` via `purchaseOrderItemID`. Aggregate `pickedUnits` on an InventoryProduct mixes
+  charges (live: two of three "picked" parts belonged to another ticket). `statusID` on stocked items is marked
+  writable but its effect is undocumented (doc page 404s) and untested.
+- The backlog's "Ready to Deliver/Ship" holds ~1,600 product-less charges back to 2014; filter `productID` exists.
+
 - **"does not have the adequate permissions to create this entity type" on a write sent as a person has TWO causes**
   Autotask doesn't tell apart: the API user's level lacks Web Services API → Resource Impersonation for that entity,
   or the person's level lacks the action / "allow impersonation". PSArelay's API user sat on the built-in **API User

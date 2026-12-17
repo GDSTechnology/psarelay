@@ -13,7 +13,28 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
-## Unreleased — 2026-12-17 — Acting as people: the API user's Resource Impersonation is named first and checked by Setup
+## Unreleased — 2026-12-17 — Purchasing backlog: which charges really need buying, and whose picked stock is whose
+
+- **Why:** a purchasing export of open product charges mixes real buys with lines whose stock is already
+  picked and only waiting for delivery. A request asked PSArelay to reserve, pick and deliver stock against
+  charges. Autotask's REST API has **no** reserve / pick / deliver / unpick operation (checked against its
+  ~2,000 published endpoints), and `TicketCharges.status` and `InventoryStockedItems.ticketChargeID` are
+  read-only, so it can't be done natively. Aggregate picked counts were also misleading: on the first live
+  ticket, two of three "picked" parts were picked for the same products on another ticket.
+- **What:** two read-only tools, both reading live (`noCache`):
+  - `autotask_get_charge_inventory_allocations` lists, per charge, the stocked items that belong to it,
+    linked directly by charge id or through the PO item bought for it (`PurchaseOrderItems.chargeID` →
+    `InventoryStockedItems.purchaseOrderItemID`). It gives quantities, state, stock per location, the
+    stock held for OTHER charges, warnings, and the manual Autotask step.
+  - `autotask_reconcile_charge_fulfillment` covers the backlog (product charges in Need to Order / On Order /
+    Ready to Deliver, `since` filter) or one ticket / project / list. It returns compact lines with a
+    summary by state.
+
+  Every result carries `writeLimit`, which tells the AI never to fake a fulfillment with a stock write-down or
+  a charge edit. Engine: `src/utils/charge-fulfillment.ts`. Findings: `docs/INVENTORY-FULFILLMENT.md`.
+  Guide: *Purchasing backlog & fulfillment*.
+
+## v6.40.3 — 2026-12-17 — Acting as people: the API user's Resource Impersonation is named first and checked by Setup
 
 - **Why:** the refusals below were NOT about the person. PSArelay's API user (resource 30683921) is on the built-in
   "API User (system)" security level, which allows no Resource Impersonation and can't be edited: it had never
