@@ -30,7 +30,9 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
   README, `getting-started/installation.md`, `guides/connect.md` and `docs/ADMIN.md`, and a new page **Getting started → Autotask permissions**
   (`getting-started/autotask-permissions.md`): the API user, its level (copy of *API User (system)* + Resource
   Impersonation), each person's level, and what each module reads and writes. `tests/autotask-permissions-doc.test.ts`
-  fails if the page misses a module, record type or impersonation row the setup check names.
+  fails if the page misses a module, record type or impersonation row the setup check names. The page and
+  the install callout also cover **Other → Webhooks → Can create Webhooks** + **Maximum number of Webhooks**: the
+  API user couldn't even query TicketWebhooks without it (checked live, read-only, 2026-12-17).
 
 ## v6.40.2 — 2026-12-17 — A write Autotask refuses for the signed-in person says whose permissions they are
 

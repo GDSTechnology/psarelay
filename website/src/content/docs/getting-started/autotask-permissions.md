@@ -48,7 +48,18 @@ user**, so its level decides what those integrations can do too.
    Ticking all of them gives nobody extra rights. A person working through PSArelay can still only do what **their
    own** security level allows (part 3). The built-in *API User (system)* level has none of these ticked and can't be
    edited, which is why you need the copy.
-4. **Contact Impersonation** and **Can approve / reject Time Off Requests (using impersonation)**: not needed.
+4. **Other → Webhooks → Can create Webhooks**: ticked, with **Maximum number of Webhooks** filled in. Webhooks
+   are how Autotask tells PSArelay and the systems behind it (n8n, ticket bots) about changes as they happen.
+   Autotask allows them for Tickets, Ticket Notes, Companies, Contacts and Configuration Items. Without this box the
+   API user can't even *list* webhooks: `autotask_search_webhooks` and `autotask_create_webhook` get "does not have
+   the adequate permissions". It's off by default on every level, *API User (system)* included.
+   - **How many**: each receiver needs one webhook per record type it follows, so up to 5 per system that listens.
+     Autotask counts the webhooks this level may *create*, and some integration guides say the count is over the
+     account's lifetime: a webhook you delete and recreate may still use up one. Leave plenty of headroom; **50**
+     (Autotask's usual default) suits most setups. Raise it before it runs out, not after.
+   - Set `AUTOTASK_WEBHOOK_SECRET` so new webhooks are signed. The API user's own changes are excluded
+     automatically, so PSArelay's writes don't trigger its own webhooks again.
+5. **Contact Impersonation** and **Can approve / reject Time Off Requests (using impersonation)**: not needed.
 
 Save, then give the copy to the API user: on the level's **Resources** tab, or **Resources → the API user →
 Security Level**.

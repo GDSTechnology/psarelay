@@ -18,7 +18,9 @@ adequate permissions…":
    Items & Subscriptions, Projects, Project Notes and Task Notes. This grants nobody extra rights: each person can
    still only do what their own level allows. Contact Impersonation isn't needed. The built-in
    **API User (system)** level allows none of this and can't be edited: copy it, tick these boxes, and give the copy
-   to the API user (Admin → Resources → the API user → Security Level). Integrations that call PSArelay with a key
+   to the API user (Admin → Resources → the API user → Security Level). On the same copy tick **Other → Webhooks →
+   Can create Webhooks** and set **Maximum number of Webhooks** (for example 50). Without it the API user can't list
+   or create webhooks. Integrations that call PSArelay with a key
    (n8n, ticket bots, cron) keep running as the API user: a copy that changes only Resource Impersonation changes
    nothing for them.
 2. **Each person's level** — must allow the action itself (add tickets, add time entries, …) and, under **Web
