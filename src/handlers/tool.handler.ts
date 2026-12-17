@@ -5056,7 +5056,7 @@ export function personPermissionDenied(error: unknown, resourceId: number, resou
     error_type: 'autotask_user_permission',
     error: `Autotask refused this for ${who}: PSArelay sends every change as the signed-in person, and Autotask checks that person's own security level. Nothing was written.`,
     acting_resource_id: resourceId,
-    fix: 'An Autotask administrator opens Admin → Account Settings & Users → Security Levels → the security level of this person: it must allow this action on this kind of record (e.g. add tickets, add time entries), and under Web Services API it must allow the person to be impersonated by API users. Then try again.',
+    fix: 'An Autotask administrator opens Admin → Account Settings & Users → Security Levels → the security level of this person: it must allow this action on this kind of record (e.g. add tickets, add time entries), and under Web Services API it must allow the person to be impersonated by API users. If both are already set, compare with someone for whom the same action works (e.g. the record\'s company, such as your own company, or the ticket\'s assignment): Autotask\'s error does not say which rule failed. Then try again.',
     autotask_error: raw,
     instruction: 'Do not retry and do not try another way (browser, another tool, raw requests): tell the user their own Autotask permissions blocked it and pass on the fix. PSArelay\'s API user is not the problem.',
   };
