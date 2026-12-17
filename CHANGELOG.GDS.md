@@ -13,6 +13,18 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
+## Unreleased — 2026-12-17 — A write Autotask refuses for the signed-in person says whose permissions they are
+
+- **Why:** a newly linked person whose security level didn't allow it got "The logged in Resource does not
+  have the adequate permissions to create this entity type" on a ticket and a time entry. ChatGPT read the raw error
+  as "PSArelay's account lacks permission" and asked for the API user to be given rights; its safety review then
+  blocked a browser workaround. The refusal was about the person: PSArelay sends every change as them (impersonation).
+- **What:** when a write sent as a person fails with that wording, the tool answers `error_type:
+  "autotask_user_permission"` naming the person (name and resource id), "Nothing was written", the fix (their
+  Autotask security level must allow the action and allow impersonation under Web Services API) and an instruction
+  not to retry or work around it; Autotask's own text stays in `autotask_error` (`personPermissionDenied`,
+  `src/handlers/tool.handler.ts`). `guides/connect.md`: the security-level check is part of setting a person up.
+
 ## Unreleased — 2026-12-17 — ChatGPT plugins: Connect page and guide use ChatGPT's current names
 
 - **Why:** ChatGPT now adds MCP servers as **plugins** (Plugins → + → Add custom MCP server → Create as a plugin);
