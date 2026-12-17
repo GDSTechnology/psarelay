@@ -147,7 +147,8 @@ with the security level your tools need. The API zone is detected from the usern
 > Configuration Items & Subscriptions, Projects, Project Notes, Task Notes. That grants nobody extra rights: each
 > person is still limited by their own level. The built-in *API User (system)* level can't be edited and allows none of it: copy it, tick these,
 > and give the copy to the API user. Each person's own level must allow the action and being impersonated. The
-> console's Setup page checks this (*Acting as people*).
+> console's Setup page checks this (*Acting as people*). The full list, module by module, is on the website:
+> **Getting started → Autotask permissions**.
 
 ## Production deployment
 

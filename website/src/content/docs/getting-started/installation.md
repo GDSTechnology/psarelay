@@ -27,7 +27,7 @@ adequate permissions…":
 
 The console's **Setup** page checks this: *Acting as people* reads tickets, notes and time entries as the admin
 running the check (link your console user to your Autotask user first). Add and Edit can't be checked without
-writing.
+writing. Everything PSArelay needs, module by module: [Autotask permissions](/getting-started/autotask-permissions/).
 :::
 
 ## Claude Code
