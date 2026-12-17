@@ -34,6 +34,10 @@ import {
   InvProductRow, ProductRow, LocationRow, OpenChargeRow, StockedItemRow,
 } from '../utils/inventory-reports';
 import { summarizeTicketCharges, ChargeRow } from '../utils/charge-report';
+import {
+  computeChargeFulfillment, type ChargeFulfillment, type FulfillmentCharge, type FulfillmentPoItem,
+  type FulfillmentStockedItem, type FulfillmentInvProduct, type FulfillmentLocation,
+} from '../utils/charge-fulfillment';
 import { summarizeUnbilled, UnbilledItem } from '../utils/unbilled-report';
 import { buildProjectHierarchy } from '../utils/project-structure';
 import { summarizeProjectLabor } from '../utils/project-labor';
@@ -8566,7 +8570,7 @@ export class AutotaskService {
     const unique = [...new Set(ids.filter((x) => x != null))];
     for (let i = 0; i < unique.length; i += 200) {
       const rows = await http.query<ProductRow>('Products', [{ op: 'in', field: 'id', value: unique.slice(i, i + 200) }], {
-        includeFields: ['id', 'name', 'sku', 'unitCost', 'isActive'],
+        includeFields: ['id', 'name', 'sku', 'unitCost', 'isActive', 'doesNotRequireProcurement'],
         maxRecords: 500,
       });
       for (const r of rows) out[String(r.id)] = r;
@@ -8589,6 +8593,110 @@ export class AutotaskService {
     const { lines, totalEstCost } = computeReorder(inv, products, locationsById);
     const filtered = opts.warehouseOnly ? lines.filter((l) => l.locationType === 'warehouse') : lines;
     return { count: filtered.length, totalEstCost: opts.warehouseOnly ? Math.round(filtered.reduce((s, l) => s + l.estCost, 0) * 100) / 100 : totalEstCost, lines: filtered };
+  }
+
+  /**
+   * Charge fulfillment (read-only): for product charges, the stock that belongs to each
+   * one (linked directly or through the PO item bought for it), quantities, state, stock
+   * held for OTHER charges, and the step a person still has to do in Autotask.
+   * Always reads live (noCache): it is used right before someone changes stock.
+   */
+  async getChargeFulfillment(opts: {
+    chargeIds?: number[]; ticketId?: number; projectId?: number; backlog?: boolean; since?: string; maxCharges?: number;
+  }): Promise<{ charges: ChargeFulfillment[]; truncated: boolean; notFound: number[] }> {
+    const http = await this.ensureClient();
+    const max = Math.min(Math.max(1, opts.maxCharges ?? 1000), 2000);
+    const live = { noCache: true } as const;
+    const chunk = <T,>(xs: T[], size = 200): T[][] => { const r: T[][] = []; for (let i = 0; i < xs.length; i += size) r.push(xs.slice(i, i + size)); return r; };
+    const chargeFields = ['id', 'ticketID', 'projectID', 'name', 'description', 'productID', 'status', 'isBilled', 'unitQuantity', 'purchaseOrderNumber', 'internalPurchaseOrderNumber'];
+
+    const charges: FulfillmentCharge[] = [];
+    const take = (rows: any[], parentType: 'ticket' | 'project') => {
+      for (const r of rows) charges.push({ ...r, id: Number(r.id), parentType, parentId: parentType === 'ticket' ? r.ticketID ?? null : r.projectID ?? null });
+    };
+    const ids = [...new Set((opts.chargeIds ?? []).map(Number).filter((x) => Number.isFinite(x)))];
+    if (ids.length) {
+      for (const part of chunk(ids)) {
+        take(await http.query<any>('TicketCharges', [{ op: 'in', field: 'id', value: part }], { includeFields: chargeFields.filter((f) => f !== 'projectID'), maxRecords: 500, ...live }), 'ticket');
+        const found = new Set(charges.map((c) => c.id));
+        const rest = part.filter((x) => !found.has(x));
+        if (rest.length) take(await http.query<any>('ProjectCharges', [{ op: 'in', field: 'id', value: rest }], { includeFields: chargeFields.filter((f) => f !== 'ticketID'), maxRecords: 500, ...live }), 'project');
+      }
+    }
+    if (opts.ticketId != null) {
+      take(await http.query<any>('TicketCharges', [{ op: 'eq', field: 'ticketID', value: opts.ticketId }], { includeFields: chargeFields.filter((f) => f !== 'projectID'), maxRecords: 500, ...live }), 'ticket');
+    }
+    if (opts.projectId != null) {
+      take(await http.query<any>('ProjectCharges', [{ op: 'eq', field: 'projectID', value: opts.projectId }], { includeFields: chargeFields.filter((f) => f !== 'ticketID'), maxRecords: 500, ...live }), 'project');
+    }
+    if (opts.backlog) {
+      // The purchasing backlog: PRODUCT charges still to order, on order, or waiting delivery.
+      // (Ready to Deliver also holds years of product-less charges: fees, misc lines.)
+      const f: any[] = [{ op: 'in', field: 'status', value: [3, 4, 6] }, { op: 'exist', field: 'productID' }];
+      if (opts.since) f.push({ op: 'gte', field: 'createDate', value: opts.since });
+      take(await http.query<any>('TicketCharges', f, { includeFields: chargeFields.filter((x) => x !== 'projectID'), maxRecords: max + 1, ...live }), 'ticket');
+      take(await http.query<any>('ProjectCharges', f, { includeFields: chargeFields.filter((x) => x !== 'ticketID'), maxRecords: max + 1, ...live }), 'project');
+    }
+    const seen = new Set<number>();
+    let list = charges.filter((c) => (seen.has(c.id) ? false : (seen.add(c.id), true)));
+    const truncated = list.length > max;
+    list = list.slice(0, max);
+    const notFound = ids.filter((x) => !seen.has(x));
+    if (!list.length) return { charges: [], truncated: false, notFound };
+
+    // Parent status: a Complete ticket / project means the work is done, so nothing should be ordered.
+    const ticketIds = [...new Set(list.filter((c) => c.parentType === 'ticket' && c.parentId != null).map((c) => c.parentId as number))];
+    const projectIds = [...new Set(list.filter((c) => c.parentType === 'project' && c.parentId != null).map((c) => c.parentId as number))];
+    const complete = new Set<string>();
+    for (const part of chunk(ticketIds)) for (const t of await http.query<{ id: number; status: number }>('Tickets', [{ op: 'in', field: 'id', value: part }], { includeFields: ['id', 'status'], maxRecords: 500, ...live })) if (Number(t.status) === 5) complete.add('ticket:' + t.id);
+    for (const part of chunk(projectIds)) for (const p of await http.query<{ id: number; status: number }>('Projects', [{ op: 'in', field: 'id', value: part }], { includeFields: ['id', 'status'], maxRecords: 500, ...live })) if (Number(p.status) === 5) complete.add('project:' + p.id);
+    for (const c of list) c.parentComplete = complete.has(c.parentType + ':' + c.parentId);
+
+    const chargeIdList = list.map((c) => c.id);
+    const poFields = ['id', 'orderID', 'chargeID', 'ticketID', 'projectID', 'contractID', 'salesOrderID', 'productID', 'quantity', 'inventoryLocationID'];
+    const poItems: FulfillmentPoItem[] = [];
+    for (const part of chunk(chargeIdList)) poItems.push(...await http.query<FulfillmentPoItem>('PurchaseOrderItems', [{ op: 'in', field: 'chargeID', value: part }], { includeFields: poFields, maxRecords: 2000, ...live }));
+
+    const stockedFields = ['id', 'inventoryProductID', 'currentInventoryLocationID', 'statusID', 'ticketChargeID', 'projectChargeID', 'contractChargeID', 'purchaseOrderID', 'purchaseOrderItemID', 'purchaseOrderItemReceivingID', 'serialNumber', 'onHandUnits', 'availableUnits', 'reservedUnits', 'pickedUnits', 'deliveredUnits', 'removedUnits', 'transferredUnits', 'pickedRemovedDateTime', 'pickedRemovedByResourceID', 'createDateTime', 'parentStockedItemReceivedUnits'];
+    const stocked = new Map<number, FulfillmentStockedItem & { parentStockedItemReceivedUnits?: number | null }>();
+    const addStocked = (rows: any[]) => { for (const r of rows) stocked.set(Number(r.id), r); };
+    const ticketChargeIds = list.filter((c) => c.parentType === 'ticket').map((c) => c.id);
+    const projectChargeIds = list.filter((c) => c.parentType === 'project').map((c) => c.id);
+    for (const part of chunk(ticketChargeIds)) addStocked(await http.query('InventoryStockedItems', [{ op: 'in', field: 'ticketChargeID', value: part }], { includeFields: stockedFields, maxRecords: 5000, ...live }));
+    for (const part of chunk(projectChargeIds)) addStocked(await http.query('InventoryStockedItems', [{ op: 'in', field: 'projectChargeID', value: part }], { includeFields: stockedFields, maxRecords: 5000, ...live }));
+    for (const part of chunk(poItems.map((p) => p.id))) addStocked(await http.query('InventoryStockedItems', [{ op: 'in', field: 'purchaseOrderItemID', value: part }], { includeFields: stockedFields, maxRecords: 5000, ...live }));
+
+    const productIds = [...new Set(list.map((c) => c.productID).filter((x): x is number => x != null))];
+    const invProducts: FulfillmentInvProduct[] = [];
+    for (const part of chunk(productIds)) invProducts.push(...await http.query<FulfillmentInvProduct>('InventoryProducts', [{ op: 'in', field: 'productID', value: part }], { includeFields: ['id', 'productID', 'inventoryLocationID', 'onHandUnits', 'availableUnits', 'reservedUnits', 'pickedUnits', 'unitsOnOrder'], maxRecords: 5000, ...live }));
+
+    // Picked / reserved stock of the same inventory products: shows what is held for other charges.
+    const heldInv = invProducts.filter((p) => Number(p.pickedUnits) > 0 || Number(p.reservedUnits) > 0).map((p) => p.id);
+    for (const part of chunk(heldInv)) {
+      addStocked(await http.query('InventoryStockedItems', [{ op: 'in', field: 'inventoryProductID', value: part }, { op: 'gt', field: 'pickedUnits', value: 0 }], { includeFields: stockedFields, maxRecords: 5000, ...live }));
+      addStocked(await http.query('InventoryStockedItems', [{ op: 'in', field: 'inventoryProductID', value: part }, { op: 'gt', field: 'reservedUnits', value: 0 }], { includeFields: stockedFields, maxRecords: 5000, ...live }));
+    }
+    const knownPo = new Set(poItems.map((p) => p.id));
+    const otherPoIds = [...new Set([...stocked.values()].map((s) => s.purchaseOrderItemID).filter((x): x is number => x != null && !knownPo.has(x)))];
+    const otherPoItems: FulfillmentPoItem[] = [];
+    for (const part of chunk(otherPoIds)) otherPoItems.push(...await http.query<FulfillmentPoItem>('PurchaseOrderItems', [{ op: 'in', field: 'id', value: part }], { includeFields: poFields, maxRecords: 2000, ...live }));
+
+    const receivedByPoItem: Record<string, number> = {};
+    for (const s of stocked.values()) {
+      if (s.purchaseOrderItemID == null) continue;
+      const units = s.parentStockedItemReceivedUnits ?? (Number(s.onHandUnits || 0) + Number(s.deliveredUnits || 0) + Number(s.removedUnits || 0) + Number(s.transferredUnits || 0));
+      receivedByPoItem[String(s.purchaseOrderItemID)] = (receivedByPoItem[String(s.purchaseOrderItemID)] || 0) + Number(units || 0);
+    }
+
+    const locRows = await http.query<FulfillmentLocation>('InventoryLocations', [{ op: 'gte', field: 'id', value: 0 }], { includeFields: ['id', 'locationName', 'resourceID', 'isActive'], maxRecords: 500 });
+    const locations: Record<string, FulfillmentLocation> = {};
+    for (const l of locRows) locations[String(l.id)] = l;
+    const products = await this.fetchProductsByIds(productIds);
+
+    const rows = computeChargeFulfillment({
+      charges: list, poItems, stockedItems: [...stocked.values()], otherPoItems, invProducts, locations, products, receivedByPoItem,
+    });
+    return { charges: rows, truncated, notFound };
   }
 
   /** Close-out report: to-order ticket charges (status 3/4) whose product has stock. Generics flagged. */

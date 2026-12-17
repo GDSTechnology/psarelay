@@ -32,6 +32,7 @@ export default defineConfig({
 						{ label: 'Safety model', slug: 'guides/safety' },
 						{ label: 'Customer notifications', slug: 'guides/notifications' },
 						{ label: 'Parts on tickets', slug: 'guides/parts-on-tickets' },
+						{ label: 'Purchasing backlog & fulfillment', slug: 'guides/fulfillment' },
 						{ label: 'Postgres mirror', slug: 'guides/mirror' },
 						{ label: 'Admin console', slug: 'guides/console' },
 						{ label: 'Merges & bulk cleanup', slug: 'guides/bulk-cleanup' },

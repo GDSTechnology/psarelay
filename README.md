@@ -8,7 +8,7 @@
 **Your Autotask, relayed to AI and automation — safely.**
 
 PSArelay is a [Model Context Protocol](https://modelcontextprotocol.io/) server and automation platform for Kaseya Autotask PSA. ChatGPT, Claude,
-n8n and any other MCP client get **~290 tools** across tickets, time, projects, contracts, billing, CRM and
+n8n and any other MCP client get **~340 tools** across tickets, time, projects, contracts, billing, CRM and
 reporting — plus the parts that make it safe to run against a live tenant: a Postgres mirror that answers
 most reads without touching Autotask, change plans that a person approves by hash, paced bulk jobs, tenant-wide
 throttling and a web portal.
@@ -54,7 +54,7 @@ Claude), hardened against real tenant data.
 | **Companies & contacts** (23) | Search / create / update with name guards (no "Gmail" or "Hi John" companies), company locations / sites, duplicate finders, a **safe merge** workflow (ID-only plans of Autotask UI steps, verified afterwards) and **bulk cleanup** of placeholder companies and junk contacts. → [MERGE](docs/MERGE.md) |
 | **Reports** (26) | Unbilled work / revenue leakage, block-hour usage, contract labour by month (covered vs excluded, block-hour factors, burn and forecast), SLA compliance, ticket throughput, project P&L, contract recurring revenue, time-entry compliance, activity without time, inventory reorder / stale stock. |
 | **Audit & activity** (10) | A ticket-history index, an activity feed, resource daily audits; actors classified as person / integration / system so automation is never mistaken for a technician. |
-| **Products & catalog** (31) | Products, services, bundles; duplicate products, catalog standardisation plans. |
+| **Products & catalog** (33) | Products, services, bundles; duplicate products, catalog standardisation plans; inventory fulfillment of charges — which stocked items belong to each charge, and a purchasing-backlog reconciliation (ready to deliver / on order / from stock / needs purchase / non-stock; read-only). → [INVENTORY-FULFILLMENT](docs/INVENTORY-FULFILLMENT.md) |
 | **Service calls, to-dos, CIs, resources** (36) | Dispatching, company to-dos, configuration items with entitlement, resources and roles. |
 | **Webhooks** (7) | Create and manage Autotask outbound webhooks; signed delivery to n8n. → [N8N_WEBHOOKS](docs/N8N_WEBHOOKS.md) |
 | **Platform** | Postgres mirror tools (`shadow_query`, `shadow_aggregate` — 0 Autotask calls), `get_backpressure` for dispatchers, `report_gap` (agents report what's missing), `execute_tool` / `list_category_tools` for clients with a stale tool list. |
@@ -71,7 +71,7 @@ flowchart LR
     N8N[n8n / cron]
   end
   subgraph MCP[PSArelay server]
-    T[~290 tools<br/>+ safety gates]
+    T[~340 tools<br/>+ safety gates]
     W[Bulk-job worker]
     C[Admin console]
   end

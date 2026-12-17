@@ -13,7 +13,41 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
-## Unreleased — 2026-12-17 — Acting as people: the API user's Resource Impersonation is named first and checked by Setup
+## Unreleased — 2026-12-17 — Purchasing backlog: which charges really need buying, and whose picked stock is whose
+
+- **Why:** a purchasing export of open product charges mixes real buys with lines whose stock is already
+  picked and only waiting for delivery. A request asked PSArelay to reserve, pick and deliver stock against
+  charges. A live test on two real charges showed what the REST API can do:
+  - It can **order** against a charge (a PO item with `chargeID`) and **receive** that item, which picks
+    the stock for the charge and moves it to Ready to Deliver/Ship.
+  - It can't reserve, pick shelf stock, unpick or **deliver**. `TicketCharges.status` is read-only, and a
+    Delivered `statusID` is refused for non-serialized products.
+
+  Aggregate picked counts were also misleading: on that ticket, two of three "picked" parts had been picked
+  for the same products on another ticket.
+- **What:** two read-only tools, both reading live (`noCache`):
+  - `autotask_get_charge_inventory_allocations` lists, per charge, the stocked items that belong to it,
+    linked directly by charge id or through the PO item bought for it (`PurchaseOrderItems.chargeID` →
+    `InventoryStockedItems.purchaseOrderItemID`). It gives quantities, state, stock per location, the
+    stock held for OTHER charges, warnings, and the manual Autotask step.
+  - `autotask_reconcile_charge_fulfillment` covers the backlog (product charges in Need to Order / On Order /
+    Ready to Deliver, `since` filter) or one ticket / project / list. It returns compact lines with a
+    summary by state.
+
+  Labour, travel and fee charges and products marked *does not require procurement* count as non-stock. A
+  labour or fee product wrongly marked as needing procurement is named with the fix (set
+  `doesNotRequireProcurement` on the product). `fetchProductsByIds` now also reads that flag.
+
+  Checked against a real 177-line purchasing sheet:
+  - Lines on a **Complete** ticket or project (72 of 177) now say not to order them, because the work is done.
+  - When stock covers only part of a line, the step says how many to pick and how many are still short.
+  - QuoteWerks' `QWGeneralProduct` placeholder counts as generic.
+
+  Every result carries `writeLimit`, which tells the AI never to fake a fulfillment with a stock write-down or
+  a charge edit. Engine: `src/utils/charge-fulfillment.ts`. Findings: `docs/INVENTORY-FULFILLMENT.md`.
+  Guide: *Purchasing backlog & fulfillment*.
+
+## v6.40.3 — 2026-12-17 — Acting as people: the API user's Resource Impersonation is named first and checked by Setup
 
 - **Why:** the refusals below were NOT about the person. PSArelay's API user (resource 30683921) is on the built-in
   "API User (system)" security level, which allows no Resource Impersonation and can't be edited: it had never

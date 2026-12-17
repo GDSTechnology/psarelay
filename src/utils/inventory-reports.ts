@@ -22,6 +22,7 @@ export interface ProductRow {
   sku?: string;
   unitCost?: number;
   isActive?: boolean;
+  doesNotRequireProcurement?: boolean;
 }
 export interface LocationRow {
   id: number;
