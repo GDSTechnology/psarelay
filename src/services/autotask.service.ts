@@ -8570,7 +8570,7 @@ export class AutotaskService {
     const unique = [...new Set(ids.filter((x) => x != null))];
     for (let i = 0; i < unique.length; i += 200) {
       const rows = await http.query<ProductRow>('Products', [{ op: 'in', field: 'id', value: unique.slice(i, i + 200) }], {
-        includeFields: ['id', 'name', 'sku', 'unitCost', 'isActive'],
+        includeFields: ['id', 'name', 'sku', 'unitCost', 'isActive', 'doesNotRequireProcurement'],
         maxRecords: 500,
       });
       for (const r of rows) out[String(r.id)] = r;

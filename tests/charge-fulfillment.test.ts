@@ -157,13 +157,35 @@ describe('computeChargeFulfillment', () => {
     expect(c).not.toHaveProperty('stock');
   });
 
+  test('labour / travel / fee charges are not inventory: a product wrongly needing procurement is named', () => {
+    const rows = computeChargeFulfillment({
+      charges: [
+        { id: 71, parentType: 'ticket', parentId: 1, name: 'CT - Travel Fee', productID: 700, status: 3, isBilled: true, unitQuantity: 1 },
+        { id: 72, parentType: 'ticket', parentId: 1, name: 'Permit fee', productID: 701, status: 6, unitQuantity: 1 },
+        { id: 73, parentType: 'ticket', parentId: 1, name: 'Rack shelf', productID: 702, status: 6, unitQuantity: 1 },
+      ],
+      poItems: [], stockedItems: [], invProducts: [], locations,
+      products: {
+        '700': { id: 700, name: 'CT - Travel Fee', sku: '', doesNotRequireProcurement: false },
+        '701': { id: 701, name: 'Permit fee', sku: 'Permit fee', doesNotRequireProcurement: true },
+        '702': { id: 702, name: 'Rack shelf', sku: 'RS-1', doesNotRequireProcurement: true },
+      },
+    });
+    expect(rows.map((r) => r.state)).toEqual(['non_stock', 'non_stock', 'non_stock']);
+    expect(rows[0]!.manualStep).toMatch(/Labour \/ travel \/ fee.*"CT - Travel Fee" is marked as needing procurement.*doesNotRequireProcurement: true/);
+    expect(rows[1]!.manualStep).toMatch(/Not an inventory requirement/);
+    expect(rows[2]!.manualStep).toMatch(/Not an inventory requirement/); // flagged by the product, not the name
+    // a real product with "fee" only in a long description is NOT a service charge
+    expect(isNonStockCharge({ id: 1, parentType: 'ticket', parentId: 1, name: 'SW-24', productID: 400, description: 'includes no setup fee' }, products['400'])).toBe(false);
+  });
+
   test('summary counts every state', () => {
     const s = summarizeFulfillment(run());
     expect(s).toMatchObject({ total: 5, ready_to_deliver: 1, needs_purchase: 1, non_stock: 1, delivered: 1, on_order: 1 });
   });
 
   test('the write limit tells callers not to fake fulfillment', () => {
-    expect(FULFILLMENT_WRITE_LIMIT).toMatch(/no pick, reserve, deliver or unpick/);
+    expect(FULFILLMENT_WRITE_LIMIT).toMatch(/no reserve, no pick from shelf stock, no unpick, and no delivery/);
     expect(FULFILLMENT_WRITE_LIMIT).toMatch(/write-down/);
   });
 });

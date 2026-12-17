@@ -342,7 +342,7 @@ Products, services, and service bundles catalog
 | `autotask_report_inventory_closeouts` | read-only | Inventory close-out report. |
 | `autotask_report_inventory_stale` | read-only | Inventory stale/trending report. |
 | `autotask_get_charge_inventory_allocations` | read-only | Inventory allocations of product charges: the stocked items that belong to each charge, quantities, state, stock held for other charges, and the step left in Autotask. |
-| `autotask_reconcile_charge_fulfillment` | read-only | Purchasing-backlog reconciliation: sorts open product charges into ready to deliver / on order / from stock / needs purchase / non-stock. Never changes stock: the API has no fulfillment operation. |
+| `autotask_reconcile_charge_fulfillment` | read-only | Purchasing-backlog reconciliation: sorts open product charges into ready to deliver / on order / from stock / needs purchase / non-stock (labour, travel, fees, no-procurement products). Never changes stock or charges. |
 | `autotask_get_service` | read-only | Get one catalog Service (recurring service definition: price, billing period, billing code, SKU) by id. |
 | `autotask_search_services` | read-only | Search for services with optional filters |
 | `autotask_get_service_field_info` | read-only | Before creating or changing a catalog Service: the Services fields this tenant has (required, read-only, max length), the billing-period picklist (periodType: e.g. which value is Monthly) with how many active services… |

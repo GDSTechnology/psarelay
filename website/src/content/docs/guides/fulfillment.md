@@ -37,23 +37,28 @@ Picked or reserved stock of the same product that belongs to another charge is l
 | `partially_picked` | Some units are picked for it, more are needed | Pick the rest, or deliver what's picked |
 | `on_order` | A purchase order item for the charge isn't fully received | Receive the PO, then deliver |
 | `fulfill_from_stock` | Nothing allocated yet, but free stock exists | Pick from the named location, then deliver |
-| `needs_purchase` | Nothing in stock, on order or allocated | Order it. If it was bought outside Autotask (drop-shipped to a tech, say), receive it into inventory first, then pick and deliver |
-| `non_stock` | A generic or miscellaneous product | Not an inventory requirement; it is flagged when the charge names a specific item |
+| `needs_purchase` | Nothing in stock, on order or allocated | Order it. If it was bought outside Autotask (drop-shipped to a tech, say), record it with a purchase order for the charge and receive that at the tech's location: receiving picks it for the charge. Then deliver |
+| `non_stock` | Labour, travel or a fee; a product marked *does not require procurement*; or a generic / miscellaneous product | Not an inventory requirement. When a labour or fee product is marked as needing procurement, the step names it: tick *does not require procurement* on the product so new charges stop landing on the order sheet. A generic charge that names a specific item is flagged |
 | `delivered`, `canceled` | Done | Nothing |
 
 Warnings point out the cases that are easy to get wrong: picks that belong to another charge, picks that
 name no charge, a charge that's already billed, and stock picked at a warehouse when a technician holds it.
 
-## Why PSArelay doesn't pick or deliver
+## What the API can and can't do
 
-Autotask's REST API has **no** pick, reserve, deliver or unpick operation. None of its roughly 2,000
-published endpoints does any of these. A charge's `status` is read-only, and so is a stocked item's link to
-a charge. The only stock writes the API has are add, remove (a write-down) and transfer, and none of them
-records a fulfillment.
+These were tested live on a real pair of charges:
 
-So PSArelay never fulfills a charge itself. Every result carries `writeLimit`, which tells the assistant not
-to fake a fulfillment with a stock write-down or a charge edit. The last step is done by a person in
-Autotask, on the ticket's or project's **Charges** tab.
+| Step | Through the API? |
+| --- | --- |
+| Order against a charge | **Yes.** A purchase order with an item whose `chargeID` is the charge |
+| Receive, which picks the stock | **Yes.** Receiving that item puts the stock at the item's location, already picked for the charge, and the charge moves to *Ready to Deliver/Ship* |
+| Pick from stock already on the shelf | No |
+| Reserve, unpick | No |
+| Deliver / ship | **No.** A charge's status is read-only, and setting a stocked item to *Delivered* is refused for non-serialized products |
+
+So delivery is always done by a person in Autotask, on the ticket's or project's **Charges** tab. These two
+tools never change anything. Every result carries `writeLimit`, which tells the assistant not to fake a
+fulfillment with a stock write-down or a charge edit: that changes the counts but records no fulfillment.
 
 ## Examples
 

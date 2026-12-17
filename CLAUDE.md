@@ -6,13 +6,20 @@ Workflow defaults (commits, changelog, memory) come from the global `~/.claude/C
 ## Learnings
 ## Learnings - 2026-12-17
 
-- **No inventory fulfillment in the REST API**: no reserve / pick / deliver / unpick endpoint (checked against
-  the swagger at `<zone>/atservicesrest/swagger/docs/v1`, ~2,080 paths). `TicketCharges.status` and
-  `InventoryStockedItems.ticket/project/contractChargeID` are read-only. Never "fulfil" with a write-down or a
-  charge edit. Stock picked on PO receipt has NO charge id and NO statusID: its owner is only
-  `PurchaseOrderItems.chargeID` via `purchaseOrderItemID`. Aggregate `pickedUnits` on an InventoryProduct mixes
-  charges (live: two of three "picked" parts belonged to another ticket). `statusID` on stocked items is marked
-  writable but its effect is undocumented (doc page 404s) and untested.
+- **Inventory fulfillment through the REST API = order + receive only** (live test, PO 2178):
+  - A PO item with `chargeID`, then `POST PurchaseOrderItems/{id}/Receiving` (PO must be Submitted, status 2),
+    receives the stock at the item's location ALREADY PICKED for the charge and moves the charge to Ready to
+    Deliver/Ship.
+  - No reserve, no pick of shelf stock, no unpick, no deliver: `TicketCharges.status` and
+    `InventoryStockedItems.*ChargeID` are read-only; `statusID: 4` on a stocked item → "invalid for the
+    non-serialized Product" (serialized untested).
+  - Receipts and the charge status change are recorded as the API USER even when impersonating; only the PO
+    creator is the person.
+  - Never "fulfil" with a write-down or a charge edit.
+  - Stock picked on receipt has NO charge id and NO statusID: its owner is only `PurchaseOrderItems.chargeID`
+    via `purchaseOrderItemID`. Aggregate `pickedUnits` mixes charges.
+- Labour / travel / fee products can be wrongly marked as needing procurement, so their charges land on the
+  order sheet ("CT - Travel Fee", "Labor"): fix `Products.doesNotRequireProcurement`.
 - The backlog's "Ready to Deliver/Ship" holds ~1,600 product-less charges back to 2014; filter `productID` exists.
 
 - **"does not have the adequate permissions to create this entity type" on a write sent as a person has TWO causes**

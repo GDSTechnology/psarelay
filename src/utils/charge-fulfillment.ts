@@ -14,11 +14,16 @@
 //      charge and picked on receipt carries no charge id and no statusID, only
 //      the PO item.
 //
-// Writes aren't here on purpose. Autotask's REST API has no pick, reserve,
-// deliver or unpick operation (none in its published endpoint list), and
+// What the API can do (verified live 2026-12-17 on a real charge pair):
+//   - ORDER against a charge: a PurchaseOrder + PurchaseOrderItem with chargeID.
+//   - RECEIVE that PO item (POST PurchaseOrderItems/{id}/Receiving): the stock is
+//     received at the item's location ALREADY PICKED for the charge, and the
+//     charge moves to Ready to Deliver/Ship. That is the API's only native pick.
+// What it can't: reserve, pick from shelf stock, unpick, or DELIVER. Setting a
+// stocked item's statusID to Delivered is refused for non-serialized products
+// ("statusID [4] is invalid for the non-serialized Product"); serialized is untested.
 // TicketCharges.status and InventoryStockedItems.ticketChargeID are read-only.
-// So fulfillment can't be done natively through the API; this module says what
-// state each charge is in and the exact Autotask step left for a person.
+// This module is read-only: it says what state each charge is in and the step left.
 
 export type ChargeParentType = 'ticket' | 'project' | 'contract';
 
@@ -85,7 +90,7 @@ export interface FulfillmentInvProduct {
 }
 
 export interface FulfillmentLocation { id: number; locationName?: string | null; resourceID?: number | null; isActive?: boolean | null }
-export interface FulfillmentProduct { id: number; name?: string | null; sku?: string | null }
+export interface FulfillmentProduct { id: number; name?: string | null; sku?: string | null; doesNotRequireProcurement?: boolean | null }
 
 export const CHARGE_STATUS: Record<number, string> = {
   1: 'Pending', 2: 'Waiting Approval', 3: 'Need to Order/Fulfill', 4: 'On Order',
@@ -107,12 +112,25 @@ export type FulfillmentState =
 
 const n = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 
-/** Generic catch-all charges (Misc / Equipment / freight / labour) aren't inventory requirements. */
+/** Labour, travel and fees: billed work, not a physical item. */
+const SERVICE_LIKE = /\b(labou?r|travel|trip charge|mileage|fees?|permit|porting|service call|programming|consult(ing)?)\b/i;
+/** Generic catch-all products: their stock counts can't be trusted. */
+const GENERIC = /\b(misc|miscellaneous|generic|non-?stock|shipping|freight|install(ation)? kit)\b/i;
+
+/** Labour / travel / fee charges: work, not goods. Judged on the product's and charge's names only. */
+export function isServiceCharge(charge: FulfillmentCharge, product?: FulfillmentProduct): boolean {
+  return SERVICE_LIKE.test(`${product?.name ?? ''} ${charge.name ?? ''}`);
+}
+
+/**
+ * Charges that aren't inventory requirements: no product, a product marked "does not require
+ * procurement", labour / travel / fees, or a generic catch-all product.
+ */
 export function isNonStockCharge(charge: FulfillmentCharge, product?: FulfillmentProduct): boolean {
   if (charge.productID == null) return true;
-  const label = `${product?.name ?? ''} ${charge.name ?? ''} ${charge.description ?? ''}`;
-  if (/\b(misc|miscellaneous|generic|non-?stock|shipping|freight|labou?r|install(ation)? kit)\b/i.test(label)) return true;
-  return false;
+  if (product?.doesNotRequireProcurement) return true;
+  if (isServiceCharge(charge, product)) return true;
+  return GENERIC.test(`${product?.name ?? ''} ${charge.name ?? ''} ${charge.description ?? ''}`);
 }
 
 export interface Allocation {
@@ -380,10 +398,17 @@ export function computeChargeFulfillment(input: FulfillmentInput): ChargeFulfill
         manualStep = `Nothing is in stock or on order for this charge. If it was bought outside Autotask (for example drop-shipped to a technician), receive it into inventory first (a purchase order for the charge, or add stock at the location holding it), then Pick and Deliver/Ship. Otherwise it still needs ordering.`;
         break;
       case 'non_stock': {
-        const specific = product?.name && c.name && c.name.trim().toLowerCase() !== product.name.trim().toLowerCase() && !isNonStockCharge({ ...c, productID: 0 }, { id: 0, name: '' });
-        manualStep = specific
-          ? `Not tracked in inventory, but the charge names a specific item ("${c.name}") under the generic product "${product!.name}": it may still need buying outside inventory. Check with purchasing.`
-          : 'Not an inventory requirement: leave it, or settle it outside inventory.';
+        const service = isServiceCharge(c, product);
+        const flagged = !!product?.doesNotRequireProcurement;
+        const specific = !service && !flagged && product?.name && c.name && c.name.trim().toLowerCase() !== product.name.trim().toLowerCase()
+          && !GENERIC.test(c.name);
+        if (service && product && !flagged) {
+          manualStep = `Labour / travel / fee, not a physical item, but the product "${product.name ?? product.id}" is marked as needing procurement, so its charges land on the order sheet. Fix the product: tick "does not require procurement" (autotask_update_product, doesNotRequireProcurement: true) so new charges skip it. This charge's status is read-only in the API; settle it in Autotask.`;
+        } else if (specific) {
+          manualStep = `Not tracked in inventory, but the charge names a specific item ("${c.name}") under the generic product "${product!.name}": it may still need buying outside inventory. Check with purchasing.`;
+        } else {
+          manualStep = 'Not an inventory requirement: leave it, or settle it outside inventory.';
+        }
         break;
       }
       default:
@@ -430,6 +455,7 @@ export function compactFulfillment(r: ChargeFulfillment) {
 
 /** Why the write tools in the request don't exist: returned with every result so callers don't improvise. */
 export const FULFILLMENT_WRITE_LIMIT =
-  "Autotask's REST API has no pick, reserve, deliver or unpick operation, and a charge's status and a stocked item's charge link are read-only. " +
-  'PSArelay therefore never fulfils a charge itself: it reports the state and the step left, and a person does that step in Autotask. ' +
+  "Through Autotask's REST API a charge can only be ordered (a purchase order item for the charge) and received (which picks the stock for that charge). " +
+  'There is no reserve, no pick from shelf stock, no unpick, and no delivery: a charge\'s status and a stocked item\'s charge link are read-only, and a Delivered status is refused for non-serialized products. ' +
+  'These tools only report the state and the step left; delivery is done by a person in Autotask. ' +
   "Don't substitute a stock write-down (remove stock) or a charge edit: that changes the counts without recording a fulfilment.";
