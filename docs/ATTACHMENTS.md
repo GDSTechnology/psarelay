@@ -24,7 +24,7 @@ share one ingestion path (`src/services/attachment-ingest.ts`). Each call gives 
 
 - whether the download URL needs any header (PSArelay sends none, and never sends its own credentials);
 - how long the URL lives and whether it can be reused;
-- which ChatGPT surfaces pass files (web, desktop, mobile; developer-mode connector vs app);
+- which ChatGPT surfaces pass files (web, desktop, mobile; custom MCP plugin vs a published workspace plugin);
 - whether images pasted into the chat count as uploaded files.
 
 What does NOT work, and why the incident on 2026-12-04 failed: an image handle, a `sediment://` or `file_…` id,

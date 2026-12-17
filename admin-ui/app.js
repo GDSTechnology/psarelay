@@ -825,10 +825,11 @@ async function connect(body) {
     allowed.length < 6 ? h('p', { class: 'muted', style: 'font-size:13px' }, 'Only the AI clients your administrator allows are shown (Settings → Security → AI clients allowed to connect).') : null,
     h('div', { class: 'row', style: 'flex-wrap:wrap;gap:12px;align-items:stretch' },
       on('chatgpt') && card('ChatGPT', [
-        h('span', null, link('https://chatgpt.com/#settings/Connectors', 'ChatGPT → Settings → Connectors'), ' → ', h('strong', null, 'Create'), ' (custom connector).'),
-        h('span', null, 'Name it ', h('strong', null, 'PSArelay'), ', paste the address above, Authentication: ', h('strong', null, 'OAuth'), '.'),
-        'Press Create / Connect — a PSArelay sign-in opens. Sign in with this console login.',
-        'Business / Enterprise: a workspace admin can add it once and share it with the people who should have it; each person still signs in as themselves.',
+        h('span', null, link('https://chatgpt.com/plugins', 'ChatGPT → Plugins'), ' → ', h('strong', null, '+'), ' → ', h('strong', null, 'Add custom MCP server'), '.'),
+        h('span', null, 'Name it ', h('strong', null, 'PSArelay'), '. Under ', h('strong', null, 'Connection'), ', paste the address above as the Server URL. Authentication: ', h('strong', null, 'OAuth'), '.'),
+        h('span', null, 'Tick ', h('strong', null, 'I understand and want to continue'), ' → ', h('strong', null, 'Create as a plugin'), '. When the PSArelay sign-in opens, sign in with this console login.'),
+        h('span', null, 'Business / Enterprise / Edu: a workspace admin or owner creates it once and publishes it (Admin Console → ', h('strong', null, 'Plugins'), '); each person installs it from ', h('strong', null, 'Settings → Plugins'), ' and signs in as themselves.'),
+        h('span', { class: 'muted' }, 'After a PSArelay update, open the plugin\'s details page and refresh it to pick up new tools.'),
       ]),
       on('claude') && card('Claude', [
         h('span', null, link('https://claude.ai/settings/connectors', 'Claude → Settings → Connectors'), ' → ', h('strong', null, 'Add custom connector'), '.'),
@@ -2711,7 +2712,7 @@ function myConnections() {
       } catch (x) { toast(x.message); } finally { create.disabled = false; }
     } }, 'Create my token');
     fill(box, h('h2', null, 'Connect your AI'),
-      h('p', { class: 'muted', style: 'font-size:13px' }, 'Your own access to the MCP for a client you use (Codex, n8n, a script). It works as ', h('strong', null, r.linked.name || `resource #${r.linked.id}`), ' in Autotask, so you can only change what your Autotask account may change. ChatGPT and Claude connectors will sign in directly instead (coming).'),
+      h('p', { class: 'muted', style: 'font-size:13px' }, 'Your own access to the MCP for a client you use (Codex, n8n, a script). It works as ', h('strong', null, r.linked.name || `resource #${r.linked.id}`), ' in Autotask, so you can only change what your Autotask account may change. A ChatGPT plugin or Claude connector signs in directly instead (Connect page).'),
       shown,
       h('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px' }, name, days, create),
       r.tokens.length ? h('div', { class: 'table-wrap', style: 'margin-top:12px' }, h('table', null,

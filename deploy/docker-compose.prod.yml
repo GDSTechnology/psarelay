@@ -22,7 +22,7 @@
 #   autotask-mcp        (:18080)  n8n + cron + internal automations
 #                                 AUTOTASK_IMPERSONATION_MODE=off  → runs as the
 #                                 integration user, cannot impersonate anyone.
-#   autotask-mcp-gpt    (:18081)  ChatGPT connector + Hermes-in-Teams
+#   autotask-mcp-gpt    (:18081)  ChatGPT plugin + Hermes-in-Teams
 #                                 AUTOTASK_IMPERSONATION_MODE=caller → resolves
 #                                 the calling user and attributes writes to them.
 #
@@ -75,7 +75,7 @@ services:
         limits: { cpus: '0.5', memory: 256M }
         reservations: { cpus: '0.1', memory: 128M }
 
-  # ── User-facing assistants: ChatGPT connector + Hermes-in-Teams ───────────
+  # ── User-facing assistants: ChatGPT plugin + Hermes-in-Teams ───────────
   autotask-mcp-gpt:
     image: ghcr.io/gdstechnology/psarelay:latest
     container_name: autotask-mcp-gpt

@@ -13,7 +13,17 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
-## Unreleased — 2026-12-15 — Systems post alerts with their integration key (POST /api/v1/alerts)
+## Unreleased — 2026-12-17 — ChatGPT plugins: Connect page and guide use ChatGPT's current names
+
+- **Why:** ChatGPT now adds MCP servers as **plugins** (Plugins → + → Add custom MCP server → Create as a plugin);
+  the Connect page still sent people to Settings → Connectors → Create, which no longer exists.
+- **What:** the ChatGPT card on Connect (`admin-ui/app.js`), the setup check's hint (`src/setup/check.ts`) and
+  `guides/connect.md` give the plugin steps, how a Business / Enterprise / Edu admin publishes it (Admin Console →
+  Plugins) and how to refresh its tools after an update. "ChatGPT connector" → "ChatGPT plugin" in DEPLOY.md,
+  docs/DEPLOYMENT.md, docs/ADMIN.md, docs/ATTACHMENTS.md and the prod compose comments. Sign-in is unchanged (any
+  https return address; ChatGPT is still recognised by its host).
+
+## v6.40.0 — 2026-12-15 — Systems post alerts with their integration key (POST /api/v1/alerts)
 
 - **Why:** v6.37.0 took the booking app's Outlook sync alerts only through the MCP tool `autotask_integration_alert`,
   from an MCP service token. Systems connect with integration keys (`psk_`, not tied to anyone) on `/api/v1`, so the
@@ -25,7 +35,7 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
   key's requests per hour. `GET /api/v1` reports `key.alerts`. A key may post alerts and read nothing.
 - **Tests:** `tests/integration-api.test.ts` (alerts).
 
-## Unreleased — 2026-12-15 — Reference-list mirrors stay fresh for their whole 6-hour interval
+## v6.39.2 — 2026-12-15 — Reference-list mirrors stay fresh for their whole 6-hour interval
 
 - **Why:** testing net-monitor's queries after v6.39.1 found that CompanyLocations and Products counted as stale 15
   minutes after each copy. A mirror re-read on a schedule is trusted for its interval (`maxAgeFor`), but the check

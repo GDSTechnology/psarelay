@@ -255,7 +255,7 @@ docker image inspect ghcr.io/gdstechnology/psarelay:rollback --format '{{.Id}}'
 #    -> the two IDs differ (unless nothing new was released)
 
 # 3. A real MCP read works end-to-end (initialize + a read tool), not just /health.
-#    From the ChatGPT connector / n8n, call autotask_test_connection (read-only,
+#    From the ChatGPT plugin / n8n, call autotask_test_connection (read-only,
 #    changes nothing) and confirm a successful response.
 ```
 
@@ -314,7 +314,7 @@ fixed release is published, restore
 - [ ] Saved the current `/health` to `~/autotask-mcp-prev-health.json`.
 - [ ] Ran the §4 re-run-safe deploy command in `/opt/n8n`.
 - [ ] `/health` on `127.0.0.1:18080` reports the expected version.
-- [ ] `autotask_test_connection` succeeds through the ChatGPT connector.
+- [ ] `autotask_test_connection` succeeds through the ChatGPT plugin.
 - [ ] `docker images ghcr.io/gdstechnology/psarelay` shows `:latest` and
       `:rollback`, and no `<none>` images.
 
