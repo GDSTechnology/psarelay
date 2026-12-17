@@ -4,6 +4,18 @@ Task management: Task Master (`task-master` CLI; config in `.taskmaster/`).
 Workflow defaults (commits, changelog, memory) come from the global `~/.claude/CLAUDE.md`.
 
 ## Learnings
+## Learnings - 2026-12-17
+
+- **"does not have the adequate permissions to create this entity type" on a write sent as a person has TWO causes**
+  Autotask doesn't tell apart: the API user's level lacks Web Services API → Resource Impersonation for that entity,
+  or the person's level lacks the action / "allow impersonation". PSArelay's API user sat on the built-in **API User
+  (system)** level (no impersonation, not editable), so every person-token write was refused — for an admin too. Test
+  it with a READ sent as a person (`ImpersonationResourceId`): that's what the setup check's *Acting as people* does.
+  Reads are otherwise never impersonated, so successful person reads prove nothing. Check `impersonatorCreatorResourceID`
+  in the mirror for WHICH API user made a write-as-a-person: other integrations (with their own API users) do too.
+- `Resources.userType` is the security level id (picklist labels = level names); `licenseType` is unrelated to
+  API permissions (the user: Autotask uses it for dashboards, the security level decides).
+
 ## Learnings - 2026-11-30
 
 - **TicketHistory names fields by their UI label, not the API name, and some labels are old**: the company is

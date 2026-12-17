@@ -7,6 +7,29 @@ You need an Autotask **API user**: Admin → Resources, license type *API User*,
 integration code and a security level that allows what your tools do. The server finds your API zone from the
 username.
 
+:::caution[Permissions PSArelay needs]
+PSArelay sends every change a signed-in person makes as that person (Autotask impersonation). The API user's
+security level must allow it, or Autotask refuses every such change with "The logged in Resource does not have the
+adequate permissions…":
+
+1. **The API user's level** — Admin → Account Settings & Users → Security Levels → *its level* → **Web Services API →
+   Resource Impersonation**: tick **View, Add and Edit** (and **Delete** where offered) on every row — at least
+   Tickets, Ticket Notes, Service Calls, Time Entries, Attachments, To-Dos, Accounts, Contact, Notes, Configuration
+   Items & Subscriptions, Projects, Project Notes and Task Notes. This grants nobody extra rights: each person can
+   still only do what their own level allows. Contact Impersonation isn't needed. The built-in
+   **API User (system)** level allows none of this and can't be edited: copy it, tick these boxes, and give the copy
+   to the API user (Admin → Resources → the API user → Security Level). Integrations that call PSArelay with a key
+   (n8n, ticket bots, cron) keep running as the API user: a copy that changes only Resource Impersonation changes
+   nothing for them.
+2. **Each person's level** — must allow the action itself (add tickets, add time entries, …) and, under **Web
+   Services API**, *Allow impersonation of resources with this security level*. Time entries also follow Autotask's
+   proxy time entry setting.
+
+The console's **Setup** page checks this: *Acting as people* reads tickets, notes and time entries as the admin
+running the check (link your console user to your Autotask user first). Add and Edit can't be checked without
+writing.
+:::
+
 ## Claude Code
 
 ```bash

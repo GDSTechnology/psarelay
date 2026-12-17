@@ -13,9 +13,25 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
-## Unreleased — 2026-12-17 — A write Autotask refuses for the signed-in person says whose permissions they are
+## Unreleased — 2026-12-17 — Acting as people: the API user's Resource Impersonation is named first and checked by Setup
 
-- **Why:** a newly linked person whose security level didn't allow it got "The logged in Resource does not
+- **Why:** the refusals below were NOT about the person. PSArelay's API user (resource 30683921) is on the built-in
+  "API User (system)" security level, which allows no Resource Impersonation and can't be edited: it had never
+  written as anyone (mirror: no record with it as `impersonatorCreatorResourceID`), and a read sent as an
+  administrator was refused the same way. The writes-as-a-person in the mirror all came from another integration's API
+  user on a level with full impersonation rights. v6.40.2's message told the AI "PSArelay's API user is not the
+  problem" and sent admins to the person's level: wrong.
+- **What:** `personPermissionDenied` (`error_type: "autotask_impersonation_permission"`) says Autotask gives the same
+  text for both causes and lists the fix in order: (1) the API user's level → Web Services API → Resource
+  Impersonation → View / Add / Edit per record type (copy the system level), (2) the person's level. The setup check
+  (`autotask_setup_check`, console → Setup) gains **Acting as people**: one read each of Tickets / TicketNotes /
+  TimeEntries sent as the linked person running it (`IMPERSONATION_PROBES`, `src/setup/check.ts`); a refusal shows
+  *Blocked* with the fix, and the summary says ACTING AS PEOPLE BLOCKED. A "Permissions PSArelay needs" callout is in
+  README, `getting-started/installation.md`, `guides/connect.md` and `docs/ADMIN.md`.
+
+## v6.40.2 — 2026-12-17 — A write Autotask refuses for the signed-in person says whose permissions they are
+
+- **Why:** a newly linked person got "The logged in Resource does not
   have the adequate permissions to create this entity type" on a ticket and a time entry. ChatGPT read the raw error
   as "PSArelay's account lacks permission" and asked for the API user to be given rights; its safety review then
   blocked a browser workaround. The refusal was about the person: PSArelay sends every change as them (impersonation).
@@ -25,7 +41,7 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
   not to retry or work around it; Autotask's own text stays in `autotask_error` (`personPermissionDenied`,
   `src/handlers/tool.handler.ts`). `guides/connect.md`: the security-level check is part of setting a person up.
 
-## Unreleased — 2026-12-17 — ChatGPT plugins: Connect page and guide use ChatGPT's current names
+## v6.40.1 — 2026-12-17 — ChatGPT plugins: Connect page and guide use ChatGPT's current names
 
 - **Why:** ChatGPT now adds MCP servers as **plugins** (Plugins → + → Add custom MCP server → Create as a plugin);
   the Connect page still sent people to Settings → Connectors → Create, which no longer exists.

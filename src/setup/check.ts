@@ -115,6 +115,38 @@ export async function probeEntities(probe: ProbeFn, modules: ModuleSpec[] = MODU
   return { probes };
 }
 
+/**
+ * Acting as people (Autotask impersonation). Every change a signed-in person makes is sent as them, so the API user's
+ * security level must tick Web Services API → Resource Impersonation for each kind of record people change. The
+ * built-in "API User (system)" level ticks none and can't be edited (found live 2026-12-17: every write as a person
+ * was refused). A read sent as a linked person probes the View box; Add / Edit can't be probed without writing.
+ */
+export const IMPERSONATION_PROBES: Array<{ entity: string; label: string }> = [
+  { entity: 'Tickets', label: 'Tickets' },
+  { entity: 'TicketNotes', label: 'Ticket Notes' },
+  { entity: 'TimeEntries', label: 'Time Entries' },
+];
+/** The Autotask "Resource Impersonation" rows people's changes need (View, Add and Edit on each). */
+export const IMPERSONATION_NEEDS = ['Tickets', 'Ticket Notes', 'Service Calls', 'Time Entries', 'Attachments', 'To-Dos', 'Accounts', 'Contact', 'Notes', 'Configuration Items & Subscriptions', 'Projects', 'Project Notes', 'Task Notes'];
+export const IMPERSONATION_FIX = `Autotask → Admin → Account Settings & Users → Security Levels → the API user's security level → Web Services API → Resource Impersonation: tick View, Add and Edit (and Delete where it is offered) on every row, at least ${IMPERSONATION_NEEDS.join(', ')}. This grants nobody extra rights: each person can still only do what their own security level allows. The built-in "API User (system)" level can't be edited: copy it, tick these, and give the copy to the API user (Admin → Resources → the API user → Security Level). Each person's own level must also allow the action and, under Web Services API, allow them to be impersonated.`;
+
+export interface ImpersonationResult {
+  status: 'ok' | 'blocked' | 'unchecked';
+  actAs: { id: number; name: string | null } | null;
+  probes: Array<{ entity: string; label: string; outcome: ProbeOutcome; detail?: string }>;
+  detail: string;
+  fix: string;
+}
+
+export function impersonationResult(actAs: ImpersonationResult['actAs'], probes: ImpersonationResult['probes']): ImpersonationResult {
+  if (!actAs) return { status: 'unchecked', actAs: null, probes: [], detail: 'Not checked: link your console user to your Autotask user (Users page), then run the check again.', fix: IMPERSONATION_FIX };
+  const who = actAs.name ? `${actAs.name} (#${actAs.id})` : `resource #${actAs.id}`;
+  const denied = probes.filter((p) => p.outcome === 'denied').map((p) => p.label);
+  if (denied.length) return { status: 'blocked', actAs, probes, detail: `Autotask refused reading ${denied.join(', ')} as ${who}: the API user may not act as people there, so changes people make through an AI client will be refused.`, fix: IMPERSONATION_FIX };
+  if (!probes.length || probes.some((p) => p.outcome !== 'ok')) return { status: 'unchecked', actAs, probes, detail: `Could not fully check acting as ${who}.`, fix: IMPERSONATION_FIX };
+  return { status: 'ok', actAs, probes, detail: `The API user can read as ${who}. Add and Edit can't be checked without writing: make sure they're ticked too.`, fix: IMPERSONATION_FIX };
+}
+
 /** How to connect AI clients to this instance's MCP endpoint. */
 export function connectionGuide(mcpUrl: string): Array<{ client: string; how: string }> {
   return [
