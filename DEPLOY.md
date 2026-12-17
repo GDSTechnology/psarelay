@@ -97,7 +97,7 @@ Webhooks (set when the MCP creates Autotask webhooks for n8n):
 
 | Var | Purpose |
 |---|---|
-| `AUTOTASK_WEBHOOK_SECRET` | Shared signing secret (≤ 64 chars; Autotask recommends 10+). `autotask_create_webhook` uses it when `secretKey` is omitted, so the secret never appears in chat, and it is never echoed back. The **n8n service needs the same value** to verify `X-Hook-Signature` |
+| `AUTOTASK_WEBHOOK_SECRET` | (Webhooks need the API user's security level to tick **Other → Webhooks → Can create Webhooks** with a **Maximum number of Webhooks**, e.g. 50, or it can't even list them.) Shared signing secret (≤ 64 chars; Autotask recommends 10+). `autotask_create_webhook` uses it when `secretKey` is omitted, so the secret never appears in chat, and it is never echoed back. The **n8n service needs the same value** to verify `X-Hook-Signature` |
 | `AUTOTASK_WEBHOOK_EXCLUDE_RESOURCE_IDS` | Extra resource IDs (comma-separated) whose changes must not fire new webhooks. The MCP's own API user is excluded automatically (`excludeSelf`, default on) |
 
 Read cache and lookups (defaults are fine; tune only if needed):

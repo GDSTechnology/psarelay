@@ -141,6 +141,16 @@ node dist/entry.js        # stdio; MCP_TRANSPORT=http node dist/index.js for HTT
 Create the API user in Autotask (Admin → Resources, license type *API User*, an API-tracking integration code)
 with the security level your tools need. The API zone is detected from the username.
 
+> **Permissions PSArelay needs.** People's changes are sent as them (Autotask impersonation), so the API user's
+> security level must tick **Web Services API → Resource Impersonation → View, Add, Edit** (and Delete where offered)
+> on every row: Tickets, Ticket Notes, Service Calls, Time Entries, Attachments, To-Dos, Accounts, Contact, Notes,
+> Configuration Items & Subscriptions, Projects, Project Notes, Task Notes. That grants nobody extra rights: each
+> person is still limited by their own level. The built-in *API User (system)* level can't be edited and allows none of it: copy it, tick these,
+> and give the copy to the API user. Each person's own level must allow the action and being impersonated. The
+> console's Setup page checks this (*Acting as people*). The full list, module by module, is on the website:
+> **Getting started → Autotask permissions**. On the same level tick **Other → Webhooks → Can create Webhooks** and
+> set **Maximum number of Webhooks** (e.g. 50): without it the API user can't list or create webhooks.
+
 ## Production deployment
 
 Releases are cut by semantic-release on every merge to `main` and published to

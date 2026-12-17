@@ -12,13 +12,18 @@ user**: Autotask applies their own permissions to every change, and the console 
   `https://mcp.example.com`). Hosted PSArelay has this already.
 - **Link people to their Autotask user**: console → **Users** → *Autotask user* → **Link** (their Autotask email).
   Someone who is not linked can't sign in from an AI client.
-- **Check their Autotask security level**: PSArelay sends every change as the signed-in person (Autotask
-  impersonation), so Autotask checks *their* security level, not PSArelay's API user. In Autotask → **Admin →
-  Account Settings & Users → Security Levels**, the person's level must allow what they'll do (add tickets, add time
-  entries, …) and, under **Web Services API**, allow them to be impersonated. PSArelay adds no rules of its own: each
-  person can do through their AI client exactly what their security level allows. A level that doesn't allow it gets
-  "The logged in Resource does not have the adequate permissions…"; PSArelay answers that with the person's name and
-  this fix.
+- **Let PSArelay's API user act as people**: PSArelay sends every change as the signed-in person (Autotask
+  impersonation). In Autotask → **Admin → Account Settings & Users → Security Levels**, the security level of
+  PSArelay's API user must tick **View, Add and Edit** (and Delete where offered) under **Web Services API →
+  Resource Impersonation** on every row people's changes touch (Tickets, Ticket Notes, Service Calls, Time Entries,
+  Attachments, To-Dos, Accounts, Contact, Notes, Configuration Items & Subscriptions, Projects, Project Notes, Task
+  Notes). That grants nobody extra rights: each person is still limited by their own level. The built-in **API User (system)** level allows none of it and can't
+  be edited: copy it, tick those boxes, and give the copy to the API user.
+- **Check their Autotask security level**: Autotask also checks the person's own level. It must allow what they'll do
+  (add tickets, add time entries, …) and, under **Web Services API**, allow them to be impersonated. PSArelay adds no
+  rules of its own: each person can do through their AI client exactly what their security level allows. Either gap
+  gets "The logged in Resource does not have the adequate permissions…" (Autotask doesn't say which); PSArelay
+  answers that with the person's name and both checks.
 - **Choose which AI clients may connect**: console → **Settings → Security → AI clients allowed to connect**.
   Nothing is forced on you: untick ChatGPT, Claude, Copilot, Grok or any other client and it can't sign in (its
   existing connections end within an hour). People only see the clients you allow on their Connect page.

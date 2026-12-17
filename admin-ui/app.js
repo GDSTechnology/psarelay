@@ -716,6 +716,11 @@ async function setup(body) {
           h('p', { class: 'muted', style: 'font-size:13px' }, `Autotask API usage ${c.usage?.usedPct ?? '?'}% of ${fmt(c.usage?.limit)} / hour.`, r.stopped ? h('span', { class: 'error' }, ` Stopped early: ${r.stopped}`) : null))
           : h('div', { class: 'banner bad' }, `Not connected: ${c.detail}`),
         h('p', { class: 'muted', style: 'font-size:12px' }, `Checked ${ago(r.at)}.`)),
+      r.impersonation ? h('section', { class: 'panel' }, h('h2', null, 'Acting as people'),
+        h('p', { class: 'muted', style: 'font-size:13px' }, 'Every change a signed-in person makes from an AI client is sent to Autotask as them. The API user’s security level must allow that under Web Services API → Resource Impersonation, or Autotask refuses every such change.'),
+        h('p', null, h('span', { class: `badge ${({ ok: 'ok', blocked: 'bad', unchecked: 'warn' })[r.impersonation.status] || ''}` }, ({ ok: 'Allowed (read)', blocked: 'Blocked', unchecked: 'Not checked' })[r.impersonation.status] || r.impersonation.status), ' ', r.impersonation.detail),
+        r.impersonation.probes.length ? h('div', { class: 'row', style: 'flex-wrap:wrap;gap:6px' }, r.impersonation.probes.map((p) => h('span', { class: `badge ${p.outcome === 'ok' ? 'ok' : p.outcome === 'denied' ? 'bad' : 'warn'}`, title: p.detail || '' }, p.label))) : null,
+        h('div', { class: `banner ${r.impersonation.status === 'blocked' ? 'bad' : 'warn'}`, style: 'margin-top:10px;font-size:13px' }, h('strong', null, 'Permissions PSArelay needs: '), r.impersonation.fix)) : null,
       h('section', { class: 'panel' }, h('h2', null, 'Modules'),
         h('p', { class: 'muted', style: 'font-size:13px' }, 'Read access is probed live. Write access can’t be probed without writing — the security level of the API user must also allow the writes listed.'),
         h('div', { class: 'table-wrap' }, h('table', null,

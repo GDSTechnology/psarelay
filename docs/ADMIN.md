@@ -388,7 +388,9 @@ A token made this way stops working at once when its owner is disabled, deleted,
 
 **A person token always writes as that person**, even when the instance's impersonation mode is `off`: otherwise
 it would carry the API user's full rights. The API user's security level must allow impersonation for the
-entities people change; where it doesn't, Autotask refuses the write (fail closed). Reads still run with the API
+entities people change (Web Services API → Resource Impersonation: View, Add, Edit); where it doesn't, Autotask
+refuses the write (fail closed) with "does not have the adequate permissions". The built-in **API User (system)**
+level allows no impersonation and can't be edited: give the API user a copy with those boxes ticked. Reads still run with the API
 user's read access — per-person read scoping is the next step.
 
 **Who a call runs as, without a token.** The email a client declares (`requestingUserEmail`) is recorded but never

@@ -19,6 +19,7 @@ export default defineConfig({
 					items: [
 						{ label: 'Introduction', slug: 'getting-started/introduction' },
 						{ label: 'Installation', slug: 'getting-started/installation' },
+						{ label: 'Autotask permissions', slug: 'getting-started/autotask-permissions' },
 						{ label: 'Configuration', slug: 'getting-started/configuration' },
 						{ label: 'Self-hosted or hosted', slug: 'getting-started/hosting' },
 					],

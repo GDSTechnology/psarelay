@@ -1398,7 +1398,9 @@ export function adminHandler(deps: AdminDeps) {
     }
     if (path === '/api/setup/run' && method === 'POST') {
       const u = requireUser(ctx, 'admin');
-      const report = await runSetupCheck(opts.service);
+      // Acting as people is probed as the admin running the check, when they're linked to an Autotask user.
+      const full = await deps.store.getUser(u.id).catch(() => null);
+      const report = await runSetupCheck(opts.service, { actAs: full?.autotaskResourceId != null ? { id: full.autotaskResourceId, name: full.autotaskResourceName ?? null } : null });
       void log(ctx, 'setup.check', { by: u.username, connected: report.connection.ok, blocked: report.modules.filter((m) => m.status === 'blocked').map((m) => m.id) });
       return send(res, 200, { report });
     }

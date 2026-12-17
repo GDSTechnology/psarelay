@@ -1,6 +1,7 @@
 // Setup check: live read probes per entity (never the mirror), per-module status, connection details.
 
-import { MODULES, classifyProbeError, connectionGuide, moduleResults, probeEntities } from '../src/setup/check';
+import { IMPERSONATION_PROBES, MODULES, classifyProbeError, connectionGuide, impersonationResult, moduleResults, probeEntities } from '../src/setup/check';
+import { getImpersonationResourceId } from '../src/utils/request-context';
 import { mcpUrl, runSetupCheck, setupSummary } from '../src/setup/run';
 
 describe('probe errors', () => {
@@ -54,6 +55,30 @@ describe('the full check', () => {
     expect(calls.every((c) => c.opts.noCache === true && c.opts.maxRecords === 1)).toBe(true);
     expect(r.modules.find((m) => m.id === 'vendor')!.status).toBe('blocked');
     expect(setupSummary(r)).toMatch(/Connected as PSArelay API.*BLOCKED \(no read access\): Vendor billing reconciliation/);
+  });
+  test('acting as people: reads as the linked person; a refusal blocks it and names the API user fix', async () => {
+    const seen: Array<{ entity: string; imp: number | undefined }> = [];
+    const http = {
+      query: async (entity: string) => {
+        const imp = getImpersonationResourceId(); seen.push({ entity, imp });
+        if (imp != null) throw Object.assign(new Error('HTTP 500: The logged in Resource does not have the adequate permissions to query this entity type.'), { status: 500 });
+        return [{ id: 1 }];
+      },
+      get: async () => ({ firstName: 'PSArelay', lastName: 'API' }),
+    };
+    const s = { httpClient: async () => http, getApiUsage: async () => ({ server: {}, autotask: { used: 1, limit: 10000, windowMinutes: 60, usedPct: 0 } }), resolveApiUserResourceId: async () => 4242, getRecordWebUrl: () => null } as never;
+    const r = await runSetupCheck(s, { modules: ['core'], actAs: { id: 77, name: 'Test Person' } });
+    expect(seen.filter((x) => x.imp === 77).map((x) => x.entity)).toEqual(IMPERSONATION_PROBES.map((p) => p.entity));
+    expect(seen.filter((x) => x.imp == null).length).toBeGreaterThan(0); // the module probes still run as the API user
+    expect(r.modules[0]!.status).toBe('ready');
+    expect(r.impersonation).toMatchObject({ status: 'blocked', actAs: { id: 77 } });
+    expect(r.impersonation.detail).toMatch(/Test Person \(#77\)/);
+    expect(r.impersonation.fix).toMatch(/Resource Impersonation.*View, Add and Edit.*API User \(system\)/);
+    expect(setupSummary(r)).toMatch(/ACTING AS PEOPLE BLOCKED/);
+  });
+  test('acting as people: not checked without a linked person; allowed when the reads work', () => {
+    expect(impersonationResult(null, [])).toMatchObject({ status: 'unchecked', detail: expect.stringMatching(/link your console user/) });
+    expect(impersonationResult({ id: 5, name: null }, IMPERSONATION_PROBES.map((p) => ({ ...p, outcome: 'ok' as const })))).toMatchObject({ status: 'ok', detail: expect.stringMatching(/Add and Edit can't be checked/) });
   });
   test('not connected: says why and probes nothing', async () => {
     const { s, calls } = fakeService({ failLogin: true });

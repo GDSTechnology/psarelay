@@ -5045,20 +5045,23 @@ export class AutotaskToolHandler {
 
 /**
  * Autotask's refusal of a write sent as a person (ImpersonationResourceId): "The logged in Resource does not have the
- * adequate permissions to create this entity type" (seen live 2026-12-17 on Tickets and TimeEntries). The refusal is
- * about THAT person's Autotask security level, not PSArelay's API user. Null for any other error.
+ * adequate permissions to create this entity type" (seen live 2026-12-17 on Tickets and TimeEntries). Autotask gives
+ * the same text for TWO different causes: the API user's own security level may not impersonate on that entity
+ * (Web Services API → Resource Impersonation; the 2026-12-17 cause: a system "API User (system)" level, which has
+ * none), or the person's level doesn't allow the action or being impersonated. Both are named, API user first.
+ * Null for any other error.
  */
 export function personPermissionDenied(error: unknown, resourceId: number, resourceName?: string): Record<string, unknown> | null {
   const raw = error instanceof Error ? error.message : String(error ?? '');
   if (!/does not have (the )?adequate permissions?|not have permission to (create|update|edit|add)/i.test(raw)) return null;
   const who = resourceName ? `${resourceName} (Autotask resource ${resourceId})` : `Autotask resource ${resourceId}`;
   return {
-    error_type: 'autotask_user_permission',
-    error: `Autotask refused this for ${who}: PSArelay sends every change as the signed-in person, and Autotask checks that person's own security level. Nothing was written.`,
+    error_type: 'autotask_impersonation_permission',
+    error: `Autotask refused this change made as ${who}. PSArelay sends every change as the signed-in person (Autotask impersonation), and Autotask refuses it when either PSArelay's API user may not act as a person on this kind of record, or this person's own security level doesn't allow it. Autotask's error doesn't say which. Nothing was written.`,
     acting_resource_id: resourceId,
-    fix: 'An Autotask administrator opens Admin → Account Settings & Users → Security Levels → the security level of this person: it must allow this action on this kind of record (e.g. add tickets, add time entries), and under Web Services API it must allow the person to be impersonated by API users. If both are already set, compare with someone for whom the same action works (e.g. the record\'s company, such as your own company, or the ticket\'s assignment): Autotask\'s error does not say which rule failed. Then try again.',
+    fix: 'An Autotask administrator checks, in Admin → Account Settings & Users → Security Levels: (1) FIRST the security level of PSArelay\'s API user (the API-only user PSArelay signs in with): under Web Services API → Resource Impersonation, View, Add and Edit (and Delete where offered) must be ticked for this kind of record (Tickets, Ticket Notes, Time Entries, …); ticking every row is safe, since each person is still limited by their own level. The built-in "API User (system)" level can\'t be edited and doesn\'t allow this: copy it, tick those boxes, and give the copy to the API user. (2) The security level of this person: it must allow the action itself (e.g. add tickets, add time entries) and, under Web Services API, allow the person to be impersonated. Then try again.',
     autotask_error: raw,
-    instruction: 'Do not retry and do not try another way (browser, another tool, raw requests): tell the user their own Autotask permissions blocked it and pass on the fix. PSArelay\'s API user is not the problem.',
+    instruction: 'Do not retry and do not try another way (browser, another tool, raw requests): tell the user Autotask\'s permissions blocked it and pass on the fix to their Autotask administrator, starting with the API user\'s Resource Impersonation settings.',
   };
 }
 
