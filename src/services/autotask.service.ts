@@ -8644,6 +8644,14 @@ export class AutotaskService {
     const notFound = ids.filter((x) => !seen.has(x));
     if (!list.length) return { charges: [], truncated: false, notFound };
 
+    // Parent status: a Complete ticket / project means the work is done, so nothing should be ordered.
+    const ticketIds = [...new Set(list.filter((c) => c.parentType === 'ticket' && c.parentId != null).map((c) => c.parentId as number))];
+    const projectIds = [...new Set(list.filter((c) => c.parentType === 'project' && c.parentId != null).map((c) => c.parentId as number))];
+    const complete = new Set<string>();
+    for (const part of chunk(ticketIds)) for (const t of await http.query<{ id: number; status: number }>('Tickets', [{ op: 'in', field: 'id', value: part }], { includeFields: ['id', 'status'], maxRecords: 500, ...live })) if (Number(t.status) === 5) complete.add('ticket:' + t.id);
+    for (const part of chunk(projectIds)) for (const p of await http.query<{ id: number; status: number }>('Projects', [{ op: 'in', field: 'id', value: part }], { includeFields: ['id', 'status'], maxRecords: 500, ...live })) if (Number(p.status) === 5) complete.add('project:' + p.id);
+    for (const c of list) c.parentComplete = complete.has(c.parentType + ':' + c.parentId);
+
     const chargeIdList = list.map((c) => c.id);
     const poFields = ['id', 'orderID', 'chargeID', 'ticketID', 'projectID', 'contractID', 'salesOrderID', 'productID', 'quantity', 'inventoryLocationID'];
     const poItems: FulfillmentPoItem[] = [];

@@ -179,6 +179,28 @@ describe('computeChargeFulfillment', () => {
     expect(isNonStockCharge({ id: 1, parentType: 'ticket', parentId: 1, name: 'SW-24', productID: 400, description: 'includes no setup fee' }, products['400'])).toBe(false);
   });
 
+  test('found on a real purchasing sheet: QuoteWerks placeholder, short stock, Complete ticket', () => {
+    const rows = computeChargeFulfillment({
+      charges: [
+        { id: 81, parentType: 'ticket', parentId: 9, name: 'QWGeneralProduct', productID: 800, status: 3, unitQuantity: 1 },
+        { id: 82, parentType: 'ticket', parentId: 9, name: 'Cat6-Bulk-Per Foot', productID: 801, status: 3, unitQuantity: 800 },
+        { id: 83, parentType: 'ticket', parentId: 9, name: 'SW-24', productID: 400, status: 3, unitQuantity: 1, isBilled: true, parentComplete: true },
+      ],
+      poItems: [], stockedItems: [], locations,
+      invProducts: [
+        { id: 8000, productID: 800, inventoryLocationID: 3, availableUnits: 200 },
+        { id: 8001, productID: 801, inventoryLocationID: 3, availableUnits: 575 },
+      ],
+      products: { ...products, '800': { id: 800, name: 'QWGeneralProduct', sku: 'QWGeneralProduct' }, '801': { id: 801, name: 'Cat6-Bulk-Per Foot', sku: 'CAT6' } },
+    });
+    expect(rows[0]!.state).toBe('non_stock');
+    expect(rows[1]!.state).toBe('fulfill_from_stock');
+    expect(rows[1]!.manualStep).toMatch(/only 575 of 800 are in stock.*order or receive the other 225/);
+    expect(rows[2]!.state).toBe('needs_purchase');
+    expect(rows[2]!.manualStep).toMatch(/ticket is Complete, so don't order this/);
+    expect(rows[2]!.warnings.join(' ')).toMatch(/ticket is Complete: the work is done/);
+  });
+
   test('summary counts every state', () => {
     const s = summarizeFulfillment(run());
     expect(s).toMatchObject({ total: 5, ready_to_deliver: 1, needs_purchase: 1, non_stock: 1, delivered: 1, on_order: 1 });

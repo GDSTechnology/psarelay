@@ -38,6 +38,8 @@ export interface FulfillmentCharge {
   isBilled?: boolean | null;
   unitQuantity?: number | null;
   purchaseOrderNumber?: string | null;
+  /** The parent ticket's / project's status is Complete: the work is done. */
+  parentComplete?: boolean | null;
   internalPurchaseOrderNumber?: string | null;
 }
 
@@ -115,7 +117,7 @@ const n = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 /** Labour, travel and fees: billed work, not a physical item. */
 const SERVICE_LIKE = /\b(labou?r|travel|trip charge|mileage|fees?|permit|porting|service call|programming|consult(ing)?)\b/i;
 /** Generic catch-all products: their stock counts can't be trusted. */
-const GENERIC = /\b(misc|miscellaneous|generic|non-?stock|shipping|freight|install(ation)? kit)\b/i;
+const GENERIC = /\b(misc|miscellaneous|generic|non-?stock|shipping|freight|install(ation)? kit|qwgeneralproduct)\b/i;
 
 /** Labour / travel / fee charges: work, not goods. Judged on the product's and charge's names only. */
 export function isServiceCharge(charge: FulfillmentCharge, product?: FulfillmentProduct): boolean {
@@ -361,6 +363,7 @@ export function computeChargeFulfillment(input: FulfillmentInput): ChargeFulfill
     }
     if (open && unattributed > 0) warnings.push(`${unattributed} picked/reserved unit(s) of this product name no charge or PO item; Autotask doesn't say whose they are. Check in Autotask before using them.`);
     if (open && c.isBilled) warnings.push('The charge is already billed: fulfilling it changes stock and status, not the invoice.');
+    if (open && c.parentComplete && state !== 'non_stock') warnings.push(`The ${c.parentType} is Complete: the work is done, so these goods were most likely used from stock or bought outside Autotask. Don't order them; record how they were supplied.`);
     if (nonStock) warnings.push('Generic / miscellaneous product: its stock counts are not trustworthy and it is usually not an inventory requirement.');
     if (c.status === 6 && state !== 'ready_to_deliver' && state !== 'delivered') warnings.push(`The charge says "${CHARGE_STATUS[6]}" but no stock is allocated to it.`);
     if (c.status === 7 && state !== 'delivered') warnings.push(`The charge says "${CHARGE_STATUS[7]}" but no delivered stock names it (delivered before inventory tracking, or delivered without inventory).`);
@@ -388,14 +391,19 @@ export function computeChargeFulfillment(input: FulfillmentInput): ChargeFulfill
         break;
       case 'fulfill_from_stock': {
         const best = stock.filter((s) => s.available > 0).sort((x, y) => y.available - x.available)[0];
-        manualStep = `${where}: Pick ${remaining} from inventory${best ? ` (${best.available} available at ${best.location ?? `location ${best.locationId}`})` : ''}, then Deliver/Ship.`;
+        const short = Math.max(0, remaining - freeStock);
+        manualStep = short > 0
+          ? `${where}: only ${freeStock} of ${remaining} are in stock${best ? ` (${best.available} at ${best.location ?? `location ${best.locationId}`})` : ''}. Pick those, then order or receive the other ${short} before Deliver/Ship.`
+          : `${where}: Pick ${remaining} from inventory${best ? ` (${best.available} available at ${best.location ?? `location ${best.locationId}`})` : ''}, then Deliver/Ship.`;
         break;
       }
       case 'on_order':
         manualStep = `Receive purchase order ${poItems.map((p) => p.purchaseOrderId).filter((x) => x != null).join(', ')} when the goods arrive; receiving picks the stock for this charge, then Deliver/Ship it.`;
         break;
       case 'needs_purchase':
-        manualStep = `Nothing is in stock or on order for this charge. If it was bought outside Autotask (for example drop-shipped to a technician), receive it into inventory first (a purchase order for the charge, or add stock at the location holding it), then Pick and Deliver/Ship. Otherwise it still needs ordering.`;
+        manualStep = c.parentComplete
+          ? `The ${c.parentType} is Complete, so don't order this. If the goods were used, record where they came from: a purchase order for the charge received at the location that supplied them (receiving picks them), then Deliver/Ship. If they weren't used, take the line off with the person who owns the billing.`
+          : `Nothing is in stock or on order for this charge. If it was bought outside Autotask (for example drop-shipped to a technician), receive it into inventory first (a purchase order for the charge, or add stock at the location holding it), then Pick and Deliver/Ship. Otherwise it still needs ordering.`;
         break;
       case 'non_stock': {
         const service = isServiceCharge(c, product);
