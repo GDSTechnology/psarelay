@@ -53,18 +53,18 @@
     "@eslint/js": "^10.0.1",
     "@modelcontextprotocol/client": "^2.0.0-beta.5",
     "@modelcontextprotocol/ext-apps": "^1.7.3",
-    "@semantic-release/changelog": "^6.0.3",
+    "@semantic-release/changelog": "^8.0.0",
     "@semantic-release/git": "^10.0.1",
-    "@semantic-release/github": "^12.0.8",
+    "@semantic-release/github": "^13.0.0",
     "@types/jest": "^30.0.0",
     "@types/node": "^26.0.1",
     "@types/pg": "^8.23.1",
     "dotenv": "^17.4.2",
     "eslint": "^10.4.1",
     "globals": "^17.6.0",
-    "jest": "^30.4.2",
-    "semantic-release": "^25.0.0",
-    "ts-jest": "^29.4.11",
+    "jest": "^30.5.2",
+    "semantic-release": "^26.0.3",
+    "ts-jest": "^29.4.15",
     "tsx": "^4.22.4",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.61.0",
@@ -80,6 +80,25 @@
     "diff": "^7.0.0",
     "lodash": "^4.18.1",
     "tar": "^7.0.0",
-    "unzipper": "^0.12.5"
+    "unzipper": "^0.12.5",
+    "@jest/reporters": {
+      "glob": "^15.0.8"
+    },
+    "jest-config": {
+      "glob": "^15.0.8"
+    },
+    "jest-runtime": {
+      "glob": "^15.0.8"
+    },
+    "test-exclude": {
+      "glob": "^15.0.8",
+      "minimatch": "^11.0.18"
+    },
+    "external-editor": {
+      "tmp": "^0.2.7"
+    },
+    "@anthropic-ai/mcpb": {
+      "zod": "$zod"
+    }
   }
 }
