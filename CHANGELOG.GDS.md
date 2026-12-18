@@ -13,7 +13,18 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
-## Unreleased — 2026-12-17 — Purchasing backlog: which charges really need buying, and whose picked stock is whose
+## Unreleased — 2026-12-18 — Node.js 26.15.1 pinned (December security releases)
+
+- **Why:** CVE-2026-143945 (V8 `JSON.parse` memory corruption, CVSS 9.8, every 26.x before 26.15.1) and the
+  9 December release (17 CVEs, HTTP/2 and TLS among them; fixed in 22.24.0 / 24.24.0 / 26.15.0). PSArelay parses
+  JSON from Autotask, webhooks and MCP clients on every request.
+- **Image:** every Dockerfile stage now builds `FROM node:26.15.1-alpine`, not the floating `node:26-alpine`, so a
+  cached or mirrored older 26.x can't come back on rebuild. Dependabot's docker updates bump the pin.
+- **CI / engines:** tests run on Node 22, 24 and 26 (Node 20 is end of life and unpatched); the release and docs
+  jobs use 26. `engines.node` is `>=22.24.0`, the oldest patched line.
+- Prod already ran 26.15.1 (v6.41.0, built after 26-alpine moved to it on 2026-12-17).
+
+## v6.41.0 — 2026-12-17 — Purchasing backlog: which charges really need buying, and whose picked stock is whose
 
 - **Why:** a purchasing export of open product charges mixes real buys with lines whose stock is already
   picked and only waiting for delivery. A request asked PSArelay to reserve, pick and deliver stock against

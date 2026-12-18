@@ -3,7 +3,7 @@
 [![CI](https://github.com/GDSTechnology/psarelay/actions/workflows/ci.yml/badge.svg)](https://github.com/GDSTechnology/psarelay/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/GDSTechnology/psarelay)](https://github.com/GDSTechnology/psarelay/releases/latest)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org/)
+[![Node.js](https://img.shields.io/badge/node-%3E%3D22.24-brightgreen.svg)](https://nodejs.org/)
 
 **Your Autotask, relayed to AI and automation — safely.**
 
@@ -246,7 +246,7 @@ npm run dev         # watch mode
 ```
 
 - **Local Postgres** for the mirror and console: `dev-postgres/local-db.ps1 up` then `… migrate` (Docker).
-- **Branches → PRs → `main`.** CI runs tests on Node 20 and 22, lint, the destructive-tool warning check and a
+- **Branches → PRs → `main`.** CI runs tests on Node 22, 24 and 26, lint, the destructive-tool warning check and a
   token-free Docker build. Conventional commits drive the version (`feat:` minor, `fix:` patch).
 - **Adding a tool:** definition in `src/handlers/tool.definitions.ts` (with its category — a parity test
   enforces it), handler, tests that assert the **filter sent upstream**, not just the rows returned.

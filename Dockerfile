@@ -1,12 +1,12 @@
 # Multi-stage build for efficient container size
-FROM node:26-alpine AS builder
+FROM node:26.15.1-alpine AS builder
 
 # Build arguments
 ARG VERSION="unknown"
 ARG COMMIT_SHA="unknown"
 ARG BUILD_DATE="unknown"
 
-# node:22-alpine ships with npm 10.x — no need to install globally
+# Pinned to 26.15.1+: CVE-2026-143945 (V8 JSON.parse RCE, all 26.x before 26.15.1) and the 9 Dec security release.
 # Set working directory
 WORKDIR /app
 
@@ -44,13 +44,13 @@ RUN npm run build
 # It used to copy the builder's full node_modules (~370 MB with dev deps) and
 # then `npm prune` it — but a later layer can't shrink an earlier one, so the
 # dev deps stayed in the image (745 MB). --omit=dev skips the dev deps entirely.
-FROM node:26-alpine AS deps
+FROM node:26.15.1-alpine AS deps
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 
 # Production stage
-FROM node:26-alpine AS production
+FROM node:26.15.1-alpine AS production
 
 # Pull latest Alpine package fixes (e.g. OpenSSL) even when the base layer is cached
 RUN apk -U upgrade --no-cache
