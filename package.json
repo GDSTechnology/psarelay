@@ -4,7 +4,6 @@
   "description": "PSArelay — Model Context Protocol server and automation platform for Kaseya Autotask PSA",
   "main": "dist/entry.js",
   "bin": {
-    "psarelay": "./dist/entry.js",
     "psarelay": "./dist/entry.js"
   },
   "publishConfig": {
@@ -41,13 +40,13 @@
   "author": "Aaron Sachs",
   "license": "AGPL-3.0-only",
   "dependencies": {
-    "@modelcontextprotocol/node": "^2.0.0-beta.5",
-    "@modelcontextprotocol/server": "^2.0.0-beta.5",
+    "@modelcontextprotocol/node": "^2.1.3",
+    "@modelcontextprotocol/server": "^2.6.0",
     "csv-parse": "^7.0.3",
     "exceljs": "^4.4.0",
     "pg": "^8.23.0",
     "winston": "^3.11.0",
-    "zod": "^4.4.3"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@anthropic-ai/mcpb": "^2.1.2",
@@ -80,6 +79,7 @@
     "brace-expansion": "^2.0.3",
     "diff": "^7.0.0",
     "lodash": "^4.18.1",
-    "tar": "^7.0.0"
+    "tar": "^7.0.0",
+    "unzipper": "^0.12.5"
   }
 }
