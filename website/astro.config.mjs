@@ -6,6 +6,10 @@ import starlight from '@astrojs/starlight';
 export default defineConfig({
 	site: 'https://docs.psarelay.app',
 	// Served at the root of docs.psarelay.app (custom domain; public/CNAME).
+	// Vite 8 targets esnext and rewrites @media (min-width/max-width) into range
+	// syntax like (width>=50rem), which Safari before 16.4 ignores. Keep Vite 6's
+	// default CSS target so the classic form is emitted.
+	vite: { build: { cssTarget: ['chrome87', 'edge88', 'firefox78', 'safari14'] } },
 	integrations: [
 		starlight({
 			title: 'PSArelay',
