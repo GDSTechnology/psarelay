@@ -9,6 +9,7 @@ import type { Queryable } from '../admin/store.js';
 import { decryptSecret, encryptSecret, secretKeyStatus } from '../security/secrets.js';
 import { outageStatus } from '../services/upstream-guard.js';
 import { notify } from '../services/notifier.js';
+import { runJob } from '../services/call-log.js';
 import {
   AUTOTASK_PLATFORM, buildClaim, caseWait, monthLabel, NO_CASE_WAIT_DAYS, EARLIER_MONTHS_MAX, matchIncident, periodsFromApiChecks, type ApiCheckOutageRow, DEFAULT_MONITOR, DEFAULT_SLA_SETTINGS, monthStart, nextMonth, periodsFromIncidents, periodsFromOutages, previousMonth,
   validEmail, watchedPlatforms, type ClaimDraft, type ClaimPeriod, type IncidentRow, type OutageRow, type SlaSettings, type Submission,
@@ -828,7 +829,7 @@ export function startSlaRuntime(o: {
       // Saving the settings restarts a check that stopped (e.g. after the Autotask login was rejected).
       const seen = JSON.stringify(s.apiChecks);
       if (seen !== checksSeen) { for (const [id, st] of checkStates) checkStates.set(id, { ...st, stopped: null, nextAt: 0 }); checksSeen = seen; }
-      await runDueChecks(db, tenant, s.apiChecks, checkStates, o.probeAutotask ?? null);
+      await runJob('API health check', () => runDueChecks(db, tenant, s.apiChecks, checkStates, o.probeAutotask ?? null));
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       if (!/api_check_outage|admin_setting/.test(msg)) o.logger.warn(`SLA credits: API check: ${msg}`);

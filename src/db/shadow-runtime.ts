@@ -28,7 +28,7 @@ import { EDIT_CHECK_MS, runEditWatch } from '../audit/edit-watch.js';
 import { defaultTimeZone } from '../utils/timezone.js';
 import { AuditLedger } from './audit-ledger.js';
 import { ShadowSync, RunReport } from './shadow-sync.js';
-import { SHADOW_ENTITIES, shadowEntity } from './shadow-entities.js';
+import { SHADOW_ENTITIES, shadowEntity, slowPollMinutes } from './shadow-entities.js';
 import type { ShadowFilter } from './shadow-sql.js';
 import { setWriteListener, setReadInterceptor } from '../services/autotask-http.js';
 import type { AutotaskService } from '../services/autotask.service.js';
@@ -165,13 +165,13 @@ export function initShadow(service: AutotaskService, logger: Logger, env: NodeJS
     return report;
   };
 
-  const tick = async (): Promise<RunReport | null> => {
+  const tick = async (all = false): Promise<RunReport | null> => {
     if (running) return null;
     running = true;
     try {
       return await underLock(async () => {
         const now = new Date();
-        const report = await runJob('shadow sync', () => sync.runOnce(now));
+        const report = await runJob('shadow sync', () => sync.runOnce(now, { all }));
         // Delete watch, every 15 min: the calendar (service calls, To-Dos) checked for deletions, and Autotask's delete logs.
         if (!report.skipped && now.getTime() - lastDeleteCheck >= DELETE_CHECK_MS) {
           lastDeleteCheck = now.getTime();
@@ -238,7 +238,7 @@ export function initShadow(service: AutotaskService, logger: Logger, env: NodeJS
     serveReads: String(env.MCP_PG_SHADOW_SERVE_READS).toLowerCase() === 'true',
     maxAgeSeconds: intEnv(env.MCP_PG_SHADOW_MAX_AGE_SECONDS, 900),
     syncEnabled: true,
-    runNow: tick,
+    runNow: () => tick(true),
     verify: (o = {}) => underLock(() => runVerify(o)),
     lastVerify: () => lastVerify,
     lastRun: () => last,
@@ -297,7 +297,8 @@ export function maxAgeFor(rt: Pick<ShadowRuntime, 'maxAgeSeconds'> & { sync?: Pi
   const def = shadowEntity(name);
   const full = !!def && !def.watermarkField && (!def.watermarkCandidates || rt.sync?.isFullRefresh?.(name) === true);
   const every = def ? (def.refreshEveryMinutes ?? (full ? def.fullEveryMinutes : undefined)) : undefined;
-  return every ? Math.max(rt.maxAgeSeconds, every * 60 + 300) : rt.maxAgeSeconds;
+  const longest = Math.max(every ?? 0, slowPollMinutes(def));
+  return longest ? Math.max(rt.maxAgeSeconds, longest * 60 + 300) : rt.maxAgeSeconds;
 }
 
 /** After an MCP write to an entity, its searches read live this long (until the next sync re-reads the row). */
@@ -340,6 +341,23 @@ async function freshness(rt: ShadowRuntime, name: string): Promise<{ f: Freshnes
 }
 
 /**
+ * How many records a filter names by a unique key (id, or a ticket's number), or null when it isn't such a lookup.
+ * Each key matches at most one record, so when the mirror returns that many the answer is complete, however old the
+ * records are. Before this every lookup by ticket number went live: the mirror holds six months of tickets, and a
+ * number says nothing about the date.
+ */
+export function uniqueLookup(entity: string, filters: ShadowFilter[]): number | null {
+  for (const f of filters) {
+    if ((f as { udf?: boolean }).udf) continue;
+    const key = f.field === 'id' || (entity === 'Tickets' && f.field === 'ticketNumber');
+    if (!key) continue;
+    if (f.op === 'eq' && f.value != null && f.value !== '') return 1;
+    if (f.op === 'in' && Array.isArray(f.value) && f.value.length) return new Set(f.value.map(String)).size;
+  }
+  return null;
+}
+
+/**
  * A search answered from the mirror whether or not the MCP's own reads use it (`serveReads`): the integration
  * API (src/integrations) is a mirror client by design. Same rules otherwise — mirrored, backfilled, fresh, inside
  * the history window, every filter field known, nothing just written by the MCP.
@@ -350,15 +368,22 @@ export async function mirrorQuery<T>(entity: string, filters: ShadowFilter[], li
   const def = shadowEntity(entity);
   if (!def) return { ok: false, reason: 'not_mirrored' };
   try {
-    // The MCP just wrote this entity: a created/edited row isn't mirrored yet — read live for a moment.
-    if (rt.sync?.writtenWithin(def.name, WRITE_BYPASS_MS)) return { ok: false, reason: 'recently_written' };
+    // Reasons a LIST can't be trusted: the MCP just wrote this entity (a created / edited row isn't mirrored yet), or
+    // the filter reaches past the mirrored history. A lookup of named records still can: see uniqueLookup.
+    const wanted = uniqueLookup(def.name, filters);
+    let doubt: MirrorMiss | null = rt.sync?.writtenWithin(def.name, WRITE_BYPASS_MS) ? 'recently_written' : null;
+    if (doubt && !wanted) return { ok: false, reason: doubt };
     const fr = await freshness(rt, def.name);
     if (typeof fr === 'string') return { ok: false, reason: fr };
     // A windowed mirror only holds recent history: serve only queries whose
     // filters stay inside it (e.g. open tickets, dateWorked ≥ window start).
-    if (fr.f.windowFrom && def.windowCovers && !def.windowCovers(filters, fr.f.windowFrom)) return { ok: false, reason: 'outside_window' };
+    if (fr.f.windowFrom && def.windowCovers && !def.windowCovers(filters, fr.f.windowFrom)) doubt ??= 'outside_window';
+    if (doubt && !wanted) return { ok: false, reason: doubt };
     if (!(await fieldsKnown(rt, def.name, filters))) return { ok: false, reason: 'unknown_field' };
     const r = await rt.store.query(def.name, filters, { limit, order: 'id_asc' });
+    // Every named record found and none waiting for a re-read: nothing outside the mirror could add to the answer.
+    // One missing (older than the mirrored history, or brand new) → live.
+    if (doubt && (r.rows.length !== wanted || r.rows.some((x) => rt.sync?.isDirty(def.name, Number(x.id))))) return { ok: false, reason: doubt };
     noteShadowRead(def.name);
     return { ok: true, rows: r.rows as T[], ageSeconds: fr.age };
   } catch {

@@ -91,6 +91,19 @@ require `confirm: true`. Without it you get `confirmation_required` and **nothin
 runs**. Automated flows that are pre-authorized simply include `confirm: true`;
 interactive assistants show the message to the human first.
 
+`autotask_execute_tool` is a call of the tool it names: put `confirm`, `dryRun` and an `idempotencyKey` where that
+tool expects them (inside `arguments`; `_context` may stay outside). Confirmation, permissions, raw-request rules and
+acting as the signed-in person apply exactly as in a direct call, and the reply is that tool's reply.
+
+## Fewer tokens and calls
+
+- **Ticket card.** `autotask_get_ticket_details` attaches `_card` (the visual card for chat) by reading the ticket's
+  notes and time entries. Automations don't get it: `source` n8n / cron, a caller named n8n or cron in the console, or
+  an undeclared Node.js / n8n client that isn't signed in as a person. If a chat client connects through a Node.js
+  bridge and should keep the card, give it a caller name (e.g. `node=Claude`).
+- **Short tool list and lean replies.** `?tools=short` on the MCP address, or console → Settings → Tools. Automations
+  should stay on the full list; their replies are unchanged.
+
 ## Idempotency (safe retries)
 
 Mutations are de-duplicated when they carry a key. Provide an `idempotencyKey` in

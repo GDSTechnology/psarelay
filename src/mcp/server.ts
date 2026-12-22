@@ -41,6 +41,7 @@ import { AutotaskResourceHandler } from '../handlers/resource.handler.js';
 import { AutotaskToolHandler } from '../handlers/tool.handler.js';
 import { registerPromptHandlers } from './prompts.js';
 import { extractRequestOrigin } from '../utils/origin.js';
+import { toolListParam } from '../utils/connection-mode.js';
 import { getRequestAuth, runWithRequestContext } from '../utils/request-context.js';
 import { usageSnapshot } from '../services/http-cache.js';
 import { authBlockStatus } from '../services/autotask-http.js';
@@ -447,7 +448,9 @@ export class PsarelayServer {
         // available to callTool/audit for calling-container attribution without
         // threading `req` through the stack — and without leaking between
         // concurrent requests.
-        const origin = extractRequestOrigin(req);
+        const toolList = toolListParam(url);
+        const seen = extractRequestOrigin(req);
+        const origin = toolList ? { ...seen, toolList } : seen;
 
         // Delegate to the dual-era handler. Legacy (2025) traffic is served
         // per-request statelessly; modern (2026-07-28) traffic natively.
@@ -568,12 +571,13 @@ This server provides access to Kaseya Autotask PSA data and operations through t
 - **autotask://tickets** - List all tickets
 
 ## Progressive Discovery (Lazy Loading):
-When LAZY_LOADING=true, only 3 meta-tools are exposed initially:
+Some connections start with a short list (the everyday tools), and with LAZY_LOADING=true only the meta-tools are listed. Every other tool is still available:
+- **autotask_find_tools** - Say what you need in a few words; answers the matching tools with their full schemas
 - **autotask_list_categories** - List all available tool categories with descriptions and tool counts
 - **autotask_list_category_tools** - Get full tool schemas for a specific category
-- **autotask_execute_tool** - Execute any tool by name with arguments (used in lazy loading mode)
+- **autotask_execute_tool** - Execute any tool by name with arguments
 
-Use autotask_list_categories to discover available tool categories, then autotask_list_category_tools to get full schemas for a category, then autotask_execute_tool to call the desired tool.
+When no listed tool fits, call autotask_find_tools before saying something can't be done, then autotask_execute_tool to run what it found. A tool run that way asks for the same confirmations as a direct call.
 
 ## Available Tools:
 Several hundred tools in categories (tickets, time, projects and tasks, companies and contacts, service calls,

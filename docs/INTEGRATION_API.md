@@ -143,6 +143,14 @@ What happens next depends on the key:
 Give live access only to systems that need up-to-the-minute data. Most can wait for the next sync. Incremental
 entities sync every 5 minutes (`MCP_PG_SHADOW_INTERVAL_SECONDS`).
 
+The server log names each filter shape the mirror couldn't answer, once an hour per key (fields and operators, never
+values): look for `Integration API: the mirror can't answer`. The console's **Calls** page counts each key's Autotask
+calls as `integration: <key name>`.
+
+New rows in the billing, charge, expense, opportunity and configuration-item tables reach the mirror within 30 minutes
+(`X-PSArelay-Age` says how old the copy is). A system that polls those for "new since last time" should look back at
+least an hour.
+
 ## Writes
 
 A key writes only the entities ticked under **May write** (none by default, so a read-only key stays read-only).

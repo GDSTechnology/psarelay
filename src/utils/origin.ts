@@ -23,6 +23,8 @@ export interface RequestOrigin {
   forwardedFor?: string;
   /** Client User-Agent, if sent — often identifies the consumer (n8n, curl, …). */
   userAgent?: string;
+  /** The tool list this address asks for (/mcp?tools=short), see utils/connection-mode.ts. */
+  toolList?: 'full' | 'short';
 }
 
 function firstHeader(v: string | string[] | undefined): string | undefined {

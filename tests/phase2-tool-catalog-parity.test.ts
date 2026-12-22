@@ -18,6 +18,7 @@ const UNCATEGORIZED_BY_DESIGN = new Set([
   'autotask_list_categories',
   'autotask_list_category_tools',
   'autotask_execute_tool',
+  'autotask_find_tools',
   'autotask_router',
   'autotask_raw_request',
 ]);

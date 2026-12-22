@@ -1,0 +1,69 @@
+// How a connection is served: the full tool list or the short one with lean replies, and whether anyone is there to
+// look at a ticket card.
+//
+// The full list (340+ tools) costs an AI client that loads it whole about 100,000 tokens before the first question.
+// The short list is the everyday tools plus autotask_find_tools / autotask_execute_tool, which reach all the others.
+// It is chosen per connection and never assumed: automations call tools by name and must keep the full list.
+//   1. The address: /mcp?tools=short (or ?tools=full).
+//   2. Console → Settings → Tools → "Clients that get the short tool list": a caller name, access-token name, or part of the client name (user agent).
+
+import { settingValue } from '../admin/settings.js';
+import { callerName } from '../services/call-log.js';
+import { getRequestAuth, getRequestOrigin } from './request-context.js';
+import type { CallerContext } from '../types/context.js';
+import type { RequestOrigin } from './origin.js';
+
+export type ToolListMode = 'full' | 'short';
+
+/** ?tools=short / ?tools=full on the MCP address; anything else is ignored. */
+export function toolListParam(url: URL): ToolListMode | undefined {
+  const v = (url.searchParams.get('tools') ?? '').trim().toLowerCase();
+  return v === 'short' || v === 'full' ? v : undefined;
+}
+
+export function toolListMode(origin: RequestOrigin | undefined = getRequestOrigin(), tokenName: string | undefined = getRequestAuth()?.tokenName): ToolListMode {
+  if (origin?.toolList) return origin.toolList;
+  let rules: string[];
+  try { rules = settingValue<string[]>('tools.shortListClients'); } catch { return 'full'; }
+  if (!rules.length) return 'full';
+  const ua = (origin?.userAgent ?? '').toLowerCase();
+  const names = [callerName(origin?.forwardedFor ?? origin?.remoteAddr, origin?.userAgent), tokenName].filter(Boolean).map((n) => n!.toLowerCase());
+  return rules.some((r) => { const p = r.toLowerCase(); return names.includes(p) || (ua !== '' && ua.includes(p)); }) ? 'short' : 'full';
+}
+
+/**
+ * An automation, so nobody sees the visual ticket card (building it reads the ticket's notes and time entries).
+ * Declared n8n / cron, or named so by a "Caller names" rule; otherwise an undeclared client whose user agent is
+ * n8n's or a bare Node.js script's and that is not signed in as a person. A caller-name rule with any other name keeps the card.
+ */
+export function isAutomation(ctx: Pick<CallerContext, 'source' | 'origin' | 'autotaskResourceId' | 'requestingUserEmail' | 'teamsObjectId'>): boolean {
+  if (ctx.source !== 'unknown') return ctx.source === 'n8n' || ctx.source === 'cron';
+  const named = callerName(ctx.origin?.forwardedFor ?? ctx.origin?.remoteAddr, ctx.origin?.userAgent);
+  if (named) return /^(n8n|cron)\b/i.test(named);
+  if (ctx.autotaskResourceId != null || ctx.requestingUserEmail || ctx.teamsObjectId) return false;
+  return /^(node|n8n)(\/|$)/i.test(ctx.origin?.userAgent ?? '');
+}
+
+/**
+ * A record without its empty fields (null, undefined, ''): a ticket is ~30% smaller, a configuration item ~60%.
+ * false, 0 and empty lists stay (they are answers), and list positions are kept.
+ */
+export function withoutEmpty(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(withoutEmpty);
+  if (!v || typeof v !== 'object') return v;
+  const out: Record<string, unknown> = {};
+  for (const [k, x] of Object.entries(v)) if (x !== null && x !== undefined && x !== '') out[k] = k === '_card' ? x : withoutEmpty(x); // the card's renderer gets it whole
+  return out;
+}
+
+/** Said once per reply, so a missing field reads as "empty", not as "unknown". */
+export const LEAN_NOTE = 'Fields with no value are left out.';
+
+/** A read tool's JSON reply without its empty fields. Text that isn't a JSON object is returned as is. */
+export function leanReply(text: string): string {
+  let body: unknown;
+  try { body = JSON.parse(text); } catch { return text; }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return text;
+  const lean = JSON.stringify({ ...(withoutEmpty(body) as Record<string, unknown>), note: (body as { note?: unknown }).note ?? LEAN_NOTE });
+  return lean.length < text.length ? lean : text;
+}

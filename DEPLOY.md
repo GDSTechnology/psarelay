@@ -113,6 +113,8 @@ Read cache and lookups (defaults are fine; tune only if needed):
 | `MCP_PG_SHADOW_REFRESH_DAYS` | Billing mirror (Invoices, BillingItems, charges): how many recent days are re-read hourly to catch paid / voided / invoiced edits (default `30`; the whole window is re-read daily) |
 | `AUTOTASK_WORK_TYPE_ALIASES` | Default for the console setting **Work type aliases**: `rush=Onsite Support - Priority; hot remote=102` (or JSON). Editable live in the console. |
 | `AUTOTASK_WORK_TYPE_REGIONS` | Default for the console setting **Regional work types**: `CT=CT,Connecticut; TX=TX` (or JSON) — a tag word in the work type names = the client company States it covers. Editable live in the console. |
+| `MCP_SHORT_TOOL_LIST_CLIENTS` | AI clients that get the short tool list and lean replies, comma-separated (caller name, token name or user-agent text). Default: none. Editable in the console |
+| `MCP_PG_SHADOW_SLOW_POLL_MINUTES` | How often the mirror checks slow-changing tables (default `30`; `0` = every sync run) |
 | `MCP_CALLER_LABELS` | Admin console names for clients that don't declare a `source`, e.g. `172.19.0.3=n8n,Python-urllib=cron` (IP or user-agent text = name). Editable in the console under Settings → Caller names |
 | `AUTOTASK_AUTH_PAUSE_SECONDS` | After Autotask rejects the API credentials (HTTP 401), pause all calls for this long (default `300`, doubling per repeat up to 60 min) so failed logins don't lock the API user; `0` disables. Clear early with **Retry now** in the admin console |
 | `AUTOTASK_AUTH_MAX_PROBES` | Test calls after a rejected login before Autotask calls are **held** until an admin presses Retry now (default `2`). The pause is saved in Postgres (migration 0006) so restarts respect it; changing the secret clears it |

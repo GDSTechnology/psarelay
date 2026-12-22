@@ -16,8 +16,11 @@ charges, expense items, opportunities, configuration items and calendar appointm
 | Sync mode | Used for | How |
 |---|---|---|
 | **Incremental** | entities with a reliable modified stamp | every run, rows changed since the watermark (with overlap) |
-| **Window refresh** | entities without one (notes, billing) | new rows every run; recent days hourly, the whole window daily |
+| **Window refresh** | entities without one (notes, billing) | new rows every run (notes) or every 30 minutes (billing, charges, expenses); recent days hourly, the whole window daily |
 | **Full refresh** | small reference tables | periodically |
+
+Opportunities and configuration items also change slowly, so they are checked every 30 minutes
+(`MCP_PG_SHADOW_SLOW_POLL_MINUTES`). Checks that must be exact, such as before a billing change, still read Autotask.
 
 Rows the MCP itself writes are re-read on the next run, and a new note or time entry also queues its ticket and
 task — Autotask moves their "last activity" fields without moving the modified stamp. A nightly id-only sweep
@@ -27,7 +30,8 @@ marks rows Autotask no longer returns as deleted.
 
 While the mirror is fresh, searches and by-id reads are answered from Postgres — about **80% of reads** in
 production, with **no Autotask call**. User-defined fields are a structured column, so UDF filters and group-bys
-work too. A row the MCP just wrote is read live until the mirror has it.
+work too. A ticket looked up by its number is answered from the copy whenever the copy holds it, however old it is. A
+row the MCP just wrote is read live until the mirror has it.
 
 `autotask_shadow_query` and `autotask_shadow_aggregate` give clients direct read-only access (counts, sums,
 group-by) at no API cost. Other systems read the same copy over REST through the

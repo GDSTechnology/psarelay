@@ -13,7 +13,27 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
-## Unreleased — 2026-12-18 — Node.js 26.15.1 pinned (December security releases)
+## Unreleased — 2026-12-22 — Fewer Autotask calls, smaller AI context
+
+- **Why:** most of PSArelay's Autotask calls and most of an AI client's token use were overhead. Measured over eight
+  days: the mirror's own checks made ~7,750 calls a day, lookups by ticket number always went live, tickets read by
+  automations also loaded a picture nobody sees, and the full tool list costs ~107,000 tokens.
+- **Ticket lookups from the mirror:** a lookup by `ticketNumber` or `id` is answered from the mirror when every record
+  asked for is there and none is waiting for a re-read. Missing → Autotask, as before.
+- **No card for automations:** the visual ticket card (notes + time entries read per ticket) is skipped for undeclared
+  Node.js / n8n clients that aren't signed in as a person, not only for declared ones. A caller name in the console
+  decides when set.
+- **Slow-changing tables every 30 minutes** (`MCP_PG_SHADOW_SLOW_POLL_MINUTES`): Invoices, BillingItems, charges,
+  ExpenseItems, Opportunities, ConfigurationItems. The trusted age follows, so reads don't go live in between.
+- **Short tool list + lean replies**, per connection (`?tools=short`, or Settings → Tools): ~35 everyday tools and the new
+  `autotask_find_tools`, and read replies without empty fields. Off by default.
+- **Fixed: `autotask_execute_tool` skipped the inner tool's guards.** It ran the handler directly, so a destructive
+  tool needed no `confirm`, raw requests skipped their rules, and a signed-in person's write went out as the API user.
+  It is now handled as a call of that tool.
+- **Calls are named:** integration API keys (`integration: <key>`) and the per-minute API health check no longer show as
+  "other background", and the log names the filter shapes the mirror can't answer.
+
+## v6.41.1 — 2026-12-18 — Node.js 26.15.1 pinned (December security releases)
 
 - **Why:** CVE-2026-143945 (V8 `JSON.parse` memory corruption, CVSS 9.8, every 26.x before 26.15.1) and the
   9 December release (17 CVEs, HTTP/2 and TLS among them; fixed in 22.24.0 / 24.24.0 / 26.15.0). PSArelay parses
