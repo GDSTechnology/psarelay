@@ -31,15 +31,20 @@ export function toolListMode(origin: RequestOrigin | undefined = getRequestOrigi
   return rules.some((r) => { const p = r.toLowerCase(); return names.includes(p) || (ua !== '' && ua.includes(p)); }) ? 'short' : 'full';
 }
 
+/** Caller names that mean a person is reading: a chat client reached through a Node.js bridge keeps the card. */
+const CHAT_NAME = /chat|gpt|claude|copilot|gemini|grok|cursor|codex|desktop|assistant/i;
+
 /**
  * An automation, so nobody sees the visual ticket card (building it reads the ticket's notes and time entries).
  * Declared n8n / cron, or named so by a "Caller names" rule; otherwise an undeclared client whose user agent is
- * n8n's or a bare Node.js script's and that is not signed in as a person. A caller-name rule with any other name keeps the card.
+ * n8n's or a bare Node.js script's and that is not signed in as a person. A caller name that reads as a chat client
+ * (CHAT_NAME) keeps the card; any other name only names the app and changes nothing here.
  */
 export function isAutomation(ctx: Pick<CallerContext, 'source' | 'origin' | 'autotaskResourceId' | 'requestingUserEmail' | 'teamsObjectId'>): boolean {
   if (ctx.source !== 'unknown') return ctx.source === 'n8n' || ctx.source === 'cron';
   const named = callerName(ctx.origin?.forwardedFor ?? ctx.origin?.remoteAddr, ctx.origin?.userAgent);
-  if (named) return /^(n8n|cron)\b/i.test(named);
+  if (named && /^(n8n|cron)\b/i.test(named)) return true;
+  if (named && CHAT_NAME.test(named)) return false;
   if (ctx.autotaskResourceId != null || ctx.requestingUserEmail || ctx.teamsObjectId) return false;
   return /^(node|n8n)(\/|$)/i.test(ctx.origin?.userAgent ?? '');
 }

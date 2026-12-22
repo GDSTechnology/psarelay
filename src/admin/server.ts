@@ -33,6 +33,7 @@ import { usageSnapshot } from '../services/http-cache.js';
 import { TOOL_DEFINITIONS } from '../handlers/tool.definitions.js';
 import type { AutotaskService } from '../services/autotask.service.js';
 import { AdminStore, AdminUser, AdminRole } from './store.js';
+import { USAGE_KEEP_DAYS, usageCsvRows, appUsageReport, resourceNames, type AppUsageReport } from '../db/usage-store.js';
 import { dummyPasswordHash, generatePassword, passwordProblem, validUsername, verifyPassword } from './passwords.js';
 import { SETTINGS, settingDef, settingValue, isOverridden, loadOverrides, setOverride, clearOverride, coerceSetting } from './settings.js';
 import { toolAllowed, toolCategoryNames, isWriteTool } from './tool-gate.js';
@@ -531,11 +532,29 @@ export function adminHandler(deps: AdminDeps) {
       if (q.get('tool')) query.tool = q.get('tool')!.slice(0, 100);
       if (q.get('source')) query.source = q.get('source')!.slice(0, 40);
       if (q.get('errors') === '1') query.errorsOnly = true;
-      if (path === '/api/calls/summary') return send(res, 200, callerSummary(Math.min(num('minutes') ?? 60, 24 * 60)));
+      // A signed-in person is logged by resource id; show their name when the mirror has it.
+      const people = path === '/api/calls/summary' || path === '/api/calls/tools' ? deps.pool ? await resourceNames(deps.pool) : new Map<number, string>() : new Map<number, string>();
+      const named = <T extends { user: string | null }>(r: T): T => { const id = /^resource #(\d+)$/.exec(r.user ?? '')?.[1]; const n = id ? people.get(Number(id)) : undefined; return n ? { ...r, user: n } : r; };
+      if (path === '/api/calls/summary') { const s = callerSummary(Math.min(num('minutes') ?? 60, 24 * 60)); return send(res, 200, { ...s, callers: s.callers.map(named) }); }
       if (path === '/api/calls/entities') return send(res, 200, readSourceReport(num('hours') ?? 24));
       if (path === '/api/calls/gaps') return send(res, 200, toolGapReport(num('hours') ?? 24));
-      if (path === '/api/calls/tools') return send(res, 200, { calls: recentToolCalls(query) });
+      if (path === '/api/calls/tools') return send(res, 200, { calls: recentToolCalls(query).map(named) });
       if (path === '/api/calls/api') return send(res, 200, { calls: recentApiCalls(query) });
+    }
+
+    // ── Usage (admins: it names people): which applications and people use PSArelay, from hourly counts (0034) ──
+    if ((path === '/api/usage' || path === '/api/usage/export') && method === 'GET') {
+      requireUser(ctx, 'admin');
+      if (!deps.pool) throw new HttpError(503, 'Usage history needs the Postgres layer.', 'no_pg');
+      const days = Math.min(USAGE_KEEP_DAYS, Math.max(1, Math.floor(Number(new URL(req.url ?? '/', 'http://x').searchParams.get('days')) || 7)));
+      let rep: AppUsageReport;
+      try { rep = await appUsageReport(deps.pool, days); } catch (e) {
+        if (/mcp_usage_hour/.test(String(e))) throw new HttpError(503, 'Run the database migrations (0034) first.', 'migration');
+        throw e;
+      }
+      if (path === '/api/usage') return send(res, 200, rep);
+      void log(ctx, 'usage.export', { days });
+      return sendFile(res, `psarelay-usage-last-${days}-days.csv`, 'text/csv; charset=utf-8', toCsv(usageCsvRows(rep), ['app', 'type', 'appKnownBy', 'person', 'personKnownBy', 'possiblePeople', 'calls', 'lastUsedByApp']));
     }
 
     if (path === '/api/shadow/verify' && method === 'GET') {

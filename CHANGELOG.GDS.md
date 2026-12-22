@@ -13,7 +13,21 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
-## Unreleased — 2026-12-22 — Fewer Autotask calls, smaller AI context
+## Unreleased — 2026-12-22 — Usage: which applications and people use PSArelay
+
+- **Why:** the console showed most callers as "unknown · node", for the last hour only. The name a client gives when it
+  connects was thrown away, a signed-in person never reached the console, and integration keys were not in the list.
+- **Console → Usage** (administrators): applications and people over 24 hours to 90 days, with calls, changes made in
+  Autotask, failures and Autotask calls. Every name says how it is known. Calls that named nobody show *possible* people
+  (signed in from the same address, or who created the token or key). **Name it** names an unnamed app, past calls
+  included. CSV export.
+- **Migration 0034** (`mcp_usage_hour`): hourly counts per application, person, address and tool, kept 90 days. No
+  arguments, no answers.
+- **Calls page:** shows the same application names, and the person who signed in.
+- **Changed:** a caller name no longer brings the ticket card back for a Node.js automation unless the name reads as a
+  chat client (e.g. `node=Claude`); otherwise naming an app would have raised its Autotask calls.
+
+## v6.42.0 — 2026-12-22 — Fewer Autotask calls, smaller AI context
 
 - **Why:** most of PSArelay's Autotask calls and most of an AI client's token use were overhead. Measured over eight
   days: the mirror's own checks made ~7,750 calls a day, lookups by ticket number always went live, tickets read by

@@ -100,7 +100,10 @@ acting as the signed-in person apply exactly as in a direct call, and the reply 
 - **Ticket card.** `autotask_get_ticket_details` attaches `_card` (the visual card for chat) by reading the ticket's
   notes and time entries. Automations don't get it: `source` n8n / cron, a caller named n8n or cron in the console, or
   an undeclared Node.js / n8n client that isn't signed in as a person. If a chat client connects through a Node.js
-  bridge and should keep the card, give it a caller name (e.g. `node=Claude`).
+  bridge and should keep the card, give it a caller name that reads as a chat client (e.g. `node=Claude`); any other
+  name only names the app.
+- **Say who you are.** Send `source` in `_meta`, or at least a real `clientInfo.name` in `initialize`, so the console's
+  Usage page names your app instead of "Unnamed Node.js app". An access token per app is better still.
 - **Short tool list and lean replies.** `?tools=short` on the MCP address, or console → Settings → Tools. Automations
   should stay on the full list; their replies are unchanged.
 

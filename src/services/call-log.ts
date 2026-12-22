@@ -10,6 +10,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { settingValue } from '../admin/settings.js';
+import { recordUsage, type CallIdentity } from './usage.js';
 
 export interface ToolCallRecord {
   id: number;
@@ -23,6 +24,9 @@ export interface ToolCallRecord {
   /** True when source came from a "Caller names" rule rather than the client itself. */
   named?: boolean;
   user: string | null;
+  /** The application's name as best known, and how (services/usage.ts). */
+  app: string | null;
+  appHow: string | null;
   ip: string | null;
   userAgent: string | null;
   error: string | null;
@@ -30,6 +34,8 @@ export interface ToolCallRecord {
   apiCalls: number;
   cacheHits: number;
   shadowReads: number;
+  /** Writes Autotask accepted. */
+  changes: number;
   /** For autotask_raw_request: what it did, e.g. "POST /Tickets/query". */
   raw?: string;
 }
@@ -56,7 +62,7 @@ const tools: ToolCallRecord[] = [];
 const api: ApiCallRecord[] = [];
 let nextTool = 1, nextApi = 1;
 
-type Scope = { tool?: ToolCallRecord; job?: string };
+type Scope = { tool?: ToolCallRecord; job?: string; who?: CallIdentity };
 const scope = new AsyncLocalStorage<Scope>();
 
 /** Who is calling, for the per-caller concurrency cap: the tool call's source + user; null for background work. */
@@ -79,11 +85,12 @@ export function cleanPath(path: string): string {
 
 /** Run one tool call with its log record in scope. */
 export async function runToolCall<T extends { isError?: boolean }>(tool: string, fn: () => Promise<T>): Promise<T> {
-  const rec: ToolCallRecord = { id: nextTool++, at: new Date().toISOString(), tool, outcome: 'running', durationMs: null, source: null, user: null, ip: null, userAgent: null, error: null, apiCalls: 0, cacheHits: 0, shadowReads: 0 };
+  const rec: ToolCallRecord = { id: nextTool++, at: new Date().toISOString(), tool, outcome: 'running', durationMs: null, source: null, user: null, app: null, appHow: null, ip: null, userAgent: null, error: null, apiCalls: 0, cacheHits: 0, shadowReads: 0, changes: 0 };
+  const own: Scope = { tool: rec };
   push(tools, rec, MAX_TOOLS);
   const started = Date.now();
   try {
-    const r = await scope.run({ tool: rec }, fn);
+    const r = await scope.run(own, fn);
     if (rec.outcome === 'running') rec.outcome = r?.isError ? 'error' : 'ok';
     return r;
   } catch (err) {
@@ -93,6 +100,7 @@ export async function runToolCall<T extends { isError?: boolean }>(tool: string,
   } finally {
     rec.durationMs ??= Date.now() - started;
     if (rec.raw) noteGap(rec);
+    if (own.who) recordUsage(own.who, tool, { errors: rec.outcome === 'error' || rec.outcome === 'permission-denied' ? 1 : 0, changes: rec.changes, live: rec.apiCalls, local: rec.cacheHits + rec.shadowReads });
   }
 }
 
@@ -265,9 +273,11 @@ export function callerName(ip?: string, userAgent?: string): string | null {
 }
 
 /** Fill the current tool call's caller + outcome (from the audit record). */
-export function noteToolAudit(info: { outcome: string; durationMs: number; source?: string; user?: string | undefined; ip?: string | undefined; userAgent?: string | undefined; error?: string | undefined }): void {
-  const rec = scope.getStore()?.tool;
-  if (!rec) return;
+export function noteToolAudit(info: { outcome: string; durationMs: number; source?: string; user?: string | undefined; ip?: string | undefined; userAgent?: string | undefined; error?: string | undefined; who?: CallIdentity }): void {
+  const own = scope.getStore();
+  const rec = own?.tool;
+  if (!own || !rec) return;
+  if (info.who) { own.who = info.who; rec.app = info.who.app; rec.appHow = info.who.appHow; }
   rec.outcome = info.outcome;
   rec.durationMs = info.durationMs;
   const declared = info.source && info.source !== 'unknown' ? info.source : null;
@@ -383,11 +393,13 @@ export function startApiCall(method: string, path: string): (status: number, err
   const rec: ApiCallRecord = { id: nextApi++, at: new Date().toISOString(), method: method.toUpperCase(), path: cleanPath(path), status: null, durationMs: null, toolCallId: s?.tool?.id ?? null, tool: s?.tool?.tool ?? null, job: s?.job ?? null, error: null };
   push(api, rec, MAX_API);
   if (s?.tool) s.tool.apiCalls++;
-  noteRead(entityOfPath(path), isReadCall(method, path) ? 'upstream' : 'write');
+  const read = isReadCall(method, path);
+  noteRead(entityOfPath(path), read ? 'upstream' : 'write');
   const started = Date.now();
   return (status, error) => {
     rec.status = status; rec.durationMs = Date.now() - started; rec.error = clip(error, 200);
     if (status > 0 && status < 500) lastAnswerAt = Date.now();
+    if (!read && s?.tool && status >= 200 && status < 300) s.tool.changes++;
   };
 }
 
@@ -432,7 +444,7 @@ export function recentApiCalls(q: CallQuery = {}): ApiCallRecord[] {
 }
 
 export interface CallerSummary {
-  caller: string; source: string; ip: string | null; userAgent: string | null; calls: number;
+  caller: string; source: string; app: string | null; appHow: string | null; user: string | null; ip: string | null; userAgent: string | null; calls: number;
   /** Real failures. A search that found nothing is counted in notFound, not here. */
   errors: number; notFound: number;
   apiCalls: number; lastAt: string; lastTool: string;
@@ -445,8 +457,8 @@ export function callerSummary(minutes = 60): { callers: CallerSummary[]; backgro
   for (const r of tools) {
     if (Date.parse(r.at) < since) continue;
     const source = r.source ?? 'unknown';
-    const key = `${source}|${r.ip ?? ''}|${r.userAgent ?? ''}`;
-    const c = m.get(key) ?? { caller: key, source, ip: r.ip, userAgent: r.userAgent, calls: 0, errors: 0, notFound: 0, apiCalls: 0, lastAt: r.at, lastTool: r.tool };
+    const key = `${source}|${r.ip ?? ''}|${r.userAgent ?? ''}|${r.app ?? ''}|${r.user ?? ''}`;
+    const c = m.get(key) ?? { caller: key, source, app: r.app, appHow: r.appHow, user: r.user, ip: r.ip, userAgent: r.userAgent, calls: 0, errors: 0, notFound: 0, apiCalls: 0, lastAt: r.at, lastTool: r.tool };
     c.calls++; c.apiCalls += r.apiCalls;
     if (r.outcome === 'not-found') c.notFound++; else if (isErr(r.outcome)) c.errors++;
     if (r.at >= c.lastAt) { c.lastAt = r.at; c.lastTool = r.tool; }
