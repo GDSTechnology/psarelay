@@ -32,6 +32,7 @@ import { isExternalRequest } from '../security/http.js';
 import { shadowEntity } from '../db/shadow-entities.js';
 import type { MirrorGetResult, MirrorQueryResult } from '../db/shadow-runtime.js';
 import type { ShadowFilter } from '../db/shadow-sql.js';
+import { runJob } from '../services/call-log.js';
 import type { Freshness } from '../db/shadow-store.js';
 import { WRITE_CHILD, writableEntity, type ApiKeyAuth, type ApiKeyStore } from './api-keys.js';
 import type { Logger } from '../utils/logger.js';
@@ -153,37 +154,43 @@ export async function handleReadApi(req: IncomingMessage, res: ServerResponse, u
       throw new ApiError(429, `This key's hourly cap (${key.hourlyLimit} requests) is used up.`, { retryAfterSeconds: wait }, { 'Retry-After': String(wait) });
     }
 
-    const path = url.pathname.replace(/\/+$/, '');
-    const method = req.method ?? 'GET';
-    if (path === API_BASE && method === 'GET') return await info(res, key, deps);
-    if (path.toLowerCase() === `${API_BASE}/alerts`) return await alert(req, res, key, method, deps);
-    if (method === 'PUT') throw new ApiError(405, 'PUT is not accepted: in Autotask it replaces the whole record and blanks every field left out. Use PATCH with the id and only the fields to change.', {}, { Allow: 'GET, POST, PATCH, DELETE' });
-    const fi = /^\/api\/v1\/([A-Za-z]+)\/entityInformation\/fields$/i.exec(path);
-    if (fi) {
-      if (method !== 'GET') throw new ApiError(405, 'Field information is read with GET.', {}, { Allow: 'GET' });
-      const def = shadowEntity(fi[1]!);
-      const name = def?.name ?? writableEntity(fi[1]!) ?? null;
-      if (!name || !(key.entities.includes(name) || key.writeEntities.includes(name))) throw new ApiError(403, `This key may not read "${fi[1]}". It may read: ${key.entities.join(', ')}.`);
-      return await fieldsInfo(res, key, name, deps);
-    }
-    const q = /^\/api\/v1\/([A-Za-z]+)\/query$/.exec(path);
-    const g = /^\/api\/v1\/([A-Za-z]+)\/(\d{1,15})$/.exec(path);
-    if (q && method !== 'POST') throw new ApiError(405, 'Queries are POST, with an Autotask filter body.', {}, { Allow: 'POST' });
-    if (!q && !(g && method === 'GET')) {
-      const w = writeRoute(path, method);
-      if (w) return await write(req, res, key, w, deps);
-      if (g) throw new ApiError(405, `A record is read with GET, and deleted with DELETE. To change it, PATCH ${API_BASE}/{Entity} with { id, …fields }.`, {}, { Allow: 'GET, DELETE' });
-      throw new ApiError(404, `Not found. Endpoints: GET ${API_BASE}, POST ${API_BASE}/{Entity}/query, GET ${API_BASE}/{Entity}/{id}, POST / PATCH ${API_BASE}/{Entity}, DELETE ${API_BASE}/{Entity}/{id}, and Autotask's child URLs (${API_BASE}/Tickets/{id}/Notes …).`);
-    }
-    const def = shadowEntity((q ?? g)![1]!);
-    if (!def || !key.entities.includes(def.name)) throw new ApiError(403, `This key may not read "${(q ?? g)![1]}". It may read: ${key.entities.join(', ')}.`);
-    return q ? await query(req, res, key, def.name, deps) : await getOne(res, key, def.name, Number(g![2]), deps, /^(1|true|yes)$/i.test(url.searchParams.get('picklistLabels') ?? ''));
+    // Named in the call log and the per-caller counts (it used to show up as "other background").
+    const who = key;
+    return await runJob(`integration: ${who.name}`, () => route(req, res, url, who, deps));
   } catch (err) {
     if (key) deps.keys?.record(key.id, 'refused');
     if (err instanceof ApiError) return send(res, err.status, { error: err.message, ...err.extra }, err.headers);
     deps.logger?.error('Integration API request failed', err);
     return send(res, 500, { error: 'Internal error.' });
   }
+}
+
+async function route(req: IncomingMessage, res: ServerResponse, url: URL, key: ApiKeyAuth, deps: ReadApiDeps): Promise<void> {
+  const path = url.pathname.replace(/\/+$/, '');
+  const method = req.method ?? 'GET';
+  if (path === API_BASE && method === 'GET') return await info(res, key, deps);
+  if (path.toLowerCase() === `${API_BASE}/alerts`) return await alert(req, res, key, method, deps);
+  if (method === 'PUT') throw new ApiError(405, 'PUT is not accepted: in Autotask it replaces the whole record and blanks every field left out. Use PATCH with the id and only the fields to change.', {}, { Allow: 'GET, POST, PATCH, DELETE' });
+  const fi = /^\/api\/v1\/([A-Za-z]+)\/entityInformation\/fields$/i.exec(path);
+  if (fi) {
+    if (method !== 'GET') throw new ApiError(405, 'Field information is read with GET.', {}, { Allow: 'GET' });
+    const def = shadowEntity(fi[1]!);
+    const name = def?.name ?? writableEntity(fi[1]!) ?? null;
+    if (!name || !(key.entities.includes(name) || key.writeEntities.includes(name))) throw new ApiError(403, `This key may not read "${fi[1]}". It may read: ${key.entities.join(', ')}.`);
+    return await fieldsInfo(res, key, name, deps);
+  }
+  const q = /^\/api\/v1\/([A-Za-z]+)\/query$/.exec(path);
+  const g = /^\/api\/v1\/([A-Za-z]+)\/(\d{1,15})$/.exec(path);
+  if (q && method !== 'POST') throw new ApiError(405, 'Queries are POST, with an Autotask filter body.', {}, { Allow: 'POST' });
+  if (!q && !(g && method === 'GET')) {
+    const w = writeRoute(path, method);
+    if (w) return await write(req, res, key, w, deps);
+    if (g) throw new ApiError(405, `A record is read with GET, and deleted with DELETE. To change it, PATCH ${API_BASE}/{Entity} with { id, …fields }.`, {}, { Allow: 'GET, DELETE' });
+    throw new ApiError(404, `Not found. Endpoints: GET ${API_BASE}, POST ${API_BASE}/{Entity}/query, GET ${API_BASE}/{Entity}/{id}, POST / PATCH ${API_BASE}/{Entity}, DELETE ${API_BASE}/{Entity}/{id}, and Autotask's child URLs (${API_BASE}/Tickets/{id}/Notes …).`);
+  }
+  const def = shadowEntity((q ?? g)![1]!);
+  if (!def || !key.entities.includes(def.name)) throw new ApiError(403, `This key may not read "${(q ?? g)![1]}". It may read: ${key.entities.join(', ')}.`);
+  return q ? await query(req, res, key, def.name, deps) : await getOne(res, key, def.name, Number(g![2]), deps, /^(1|true|yes)$/i.test(url.searchParams.get('picklistLabels') ?? ''));
 }
 
 async function info(res: ServerResponse, key: ApiKeyAuth, deps: ReadApiDeps): Promise<void> {
@@ -209,6 +216,20 @@ async function alert(req: IncomingMessage, res: ServerResponse, key: ApiKeyAuth,
   deps.keys!.record(key.id, 'mirror'); // answered by PSArelay itself: counts toward the key's requests, not live calls or writes
   deps.logger?.info(`Integration API alert: key "${key.name}" ${r.event}`);
   send(res, 202, { data: { status: r.status, event: r.event, type: r.type }, message: r.message });
+}
+
+/** Say in the log which filter the mirror couldn't answer (fields and operators, never values), once an hour per shape. */
+const missesLogged = new Map<string, number>();
+export function filterShape(filter: ShadowFilter[]): string {
+  return filter.map((f) => (f.items ? `${f.op}(${filterShape(f.items)})` : `${f.field} ${f.op}`)).join(', ');
+}
+function noteMiss(key: ApiKeyAuth, entity: string, reason: string, filter: ShadowFilter[], deps: ReadApiDeps): void {
+  const line = `key "${key.name}" ${entity} (${reason}): ${filterShape(filter).slice(0, 300) || 'no filter'}`;
+  const now = Date.now();
+  if (now - (missesLogged.get(line) ?? 0) < 3_600_000) return;
+  if (missesLogged.size >= 1000) missesLogged.clear();
+  missesLogged.set(line, now);
+  deps.logger?.info(`Integration API: the mirror can't answer ${line}`);
 }
 
 /** Whether a mirror miss may go to Autotask; throws the 503 the caller gets when it may not. */
@@ -247,6 +268,7 @@ async function query(req: IncomingMessage, res: ServerResponse, key: ApiKeyAuth,
     return send(res, 200, { items, pageDetails: { count: items.length, requestCount: limit, prevPageUrl: null, nextPageUrl: null }, hasMore },
       { 'X-PSArelay-Source': 'mirror', 'X-PSArelay-Age': String(m.ageSeconds), ...lh });
   }
+  noteMiss(key, entity, m.reason, filter, deps);
   mayGoLive(key, m.reason, deps);
   const http = await deps.live();
   deps.keys!.record(key.id, 'live'); // counted before the call: a failed Autotask call still spent the budget

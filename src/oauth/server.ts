@@ -84,7 +84,11 @@ export function clientAuthenticated(client: Pick<OAuthClient, 'tokenAuthMethod' 
   const a = Buffer.from(sha256(secret)), b = Buffer.from(client.secretHash);
   return a.length === b.length && timingSafeEqual(a, b);
 }
-const sameResource = (a: string, b: string) => a.replace(/\/+$/, '').toLowerCase() === b.replace(/\/+$/, '').toLowerCase();
+/** The same MCP address. "?tools=short" only picks the tool list, so it doesn't make it another resource. */
+const sameResource = (a: string, b: string) => {
+  const norm = (s: string) => s.replace(/\?tools=(short|full)$/i, '').replace(/\/+$/, '').toLowerCase();
+  return norm(a) === norm(b);
+};
 
 const SECURITY = {
   'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https: http://127.0.0.1:* http://localhost:*; frame-ancestors 'none'; base-uri 'none'",

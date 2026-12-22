@@ -6046,8 +6046,20 @@ export const TOOL_DEFINITIONS: McpTool[] = [
     }
   },
   {
+    name: 'autotask_find_tools',
+    description: 'Find tools by what they do. Use when no listed tool fits the task: many more exist than some connections list. Answers the best matches with their full input schemas; run one with autotask_execute_tool.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'What you need, in a few words (e.g., "move a ticket to another company", "unbilled time", "contract milestones") or a tool name' },
+        limit: { type: 'number', description: 'How many tools to return (default 5, max 15)', minimum: 1, maximum: 15 }
+      },
+      required: ['query']
+    }
+  },
+  {
     name: 'autotask_execute_tool',
-    description: 'Execute any Autotask tool by name. Use after discovering tools via autotask_list_category_tools.',
+    description: 'Execute any Autotask tool by name, with the same checks and confirmations as calling it directly. Use after finding the tool with autotask_find_tools or autotask_list_category_tools.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -7205,6 +7217,25 @@ for (const t of TOOL_DEFINITIONS) {
   if (a?.readOnlyHint !== undefined || a?.destructiveHint || WRITES_DESPITE_READ_NAME.has(t.name)) continue;
   if (READ_PREFIXES.some((x) => t.name.startsWith(x)) || READ_BY_NAME.has(t.name)) t.annotations = { ...(t.annotations ?? {}), readOnlyHint: true };
 }
+
+/** Discovery tools: always enough to reach every other tool. LAZY_LOADING lists only these. */
+export const META_TOOLS = ['autotask_find_tools', 'autotask_execute_tool', 'autotask_list_categories', 'autotask_list_category_tools', 'autotask_router'];
+
+/**
+ * The short tool list (utils/connection-mode.ts): what a technician or dispatcher asks for on an ordinary day.
+ * Everything else is found with autotask_find_tools. Kept small on purpose: a test holds it to a token budget.
+ */
+export const EVERYDAY_TOOLS = [
+  'autotask_find_tools', 'autotask_execute_tool', 'autotask_whoami', 'autotask_report_gap',
+  'autotask_get_my_day', 'autotask_search_tickets', 'autotask_get_ticket_by_number', 'autotask_get_ticket_details', 'autotask_search_ticket_notes',
+  'autotask_create_ticket', 'autotask_update_ticket', 'autotask_add_ticket_update', 'autotask_start_work_on_ticket',
+  'autotask_log_my_time', 'autotask_search_time_entries',
+  'autotask_search_companies', 'autotask_get_company', 'autotask_search_contacts', 'autotask_get_contact', 'autotask_create_contact',
+  'autotask_search_resources', 'autotask_get_resource_availability', 'autotask_search_appointments', 'autotask_create_appointment', 'autotask_search_service_calls',
+  'autotask_search_company_todos', 'autotask_create_company_todo', 'autotask_complete_company_todo',
+  'autotask_search_projects', 'autotask_search_tasks', 'autotask_search_contracts', 'autotask_search_configuration_items',
+  'autotask_list_queues', 'autotask_list_ticket_statuses', 'autotask_list_ticket_priorities',
+];
 
 export const TOOL_CATEGORIES: Record<string, { description: string; tools: string[] }> = {
   vendor_billing: {

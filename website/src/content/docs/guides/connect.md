@@ -97,6 +97,26 @@ codex mcp login psarelay
 They can't sign in interactively. Create a token on your **Account** page (or an administrator creates a service
 token on **Access**) and send it as `Authorization: Bearer <token>`.
 
+## Use fewer tokens: the short tool list
+
+PSArelay has more than 340 tools. A client that loads them all spends about **100,000 tokens** before the first
+question. On the short list it starts with about 35 everyday tools (tickets, time, companies, contacts, calendar), roughly
+**one eighth** of that, and finds the rest when it needs them:
+
+- `autotask_find_tools`: say what you need ("move a ticket to another company") and get the matching tools.
+- `autotask_execute_tool`: runs any of them, with the same confirmations and the same permissions as a direct call.
+
+Replies also leave out fields that have no value, which makes a ticket about 30% smaller. Nothing is switched off.
+
+It is off until you choose it, in either place:
+
+- **Console → Settings → Tools → Clients that get the short tool list**: one name per line, as shown on the **Calls**
+  page (for example `openai-mcp`). Best for clients that sign in.
+- **The address**: add `?tools=short`, as in `https://mcp.example.com/mcp?tools=short`.
+
+Refresh the client's tool list afterwards. Leave n8n and scripts on the full list: they call tools by name. Codex and
+Claude Code already load tools only when needed, so they gain less.
+
 ## How the sign-in works
 
 PSArelay is its own OAuth 2.1 authorization server, as the MCP specification describes: clients find it from

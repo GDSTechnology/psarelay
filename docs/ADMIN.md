@@ -253,6 +253,7 @@ first sign-in.
 | Scheduled sync | Pause the shadow's background sync | on |
 | Serve searches from the shadow | Answer searches from Postgres while it is fresh | `MCP_PG_SHADOW_SERVE_READS` |
 | Max mirror age (seconds) | How stale the shadow may be and still answer | `MCP_PG_SHADOW_MAX_AGE_SECONDS` |
+| Clients that get the short tool list | AI clients that start with ~35 everyday tools plus `autotask_find_tools` instead of all 340+ (about 100,000 tokens), and get replies without empty fields. One per line: a caller name, an access token name, or part of the user agent, e.g. `openai-mcp`. Don't list n8n. Empty by default; a connection can also ask with `?tools=short` on the MCP address (`?tools=full` overrides this setting) | `MCP_SHORT_TOOL_LIST_CLIENTS` (comma-separated) |
 | Pause sync at API usage % | Skip sync runs while tenant usage is high (default 85; keep it high — a stale mirror sends reads live) | `MCP_PG_SHADOW_PAUSE_AT_PCT` |
 | Read cache | The short-lived Autotask read cache | `AUTOTASK_CACHE` |
 | New company defaults | Set on every company PSArelay creates unless the request gives its own value, one `field=value` per line with this tenant's Autotask ids: `invoiceTemplateID`, `quoteTemplateID`, `taxRegionID`, `invoiceEmailMessageID`, `quoteEmailMessageID`, `currencyID`, `billToAddressToUse`, `isTaxExempt`. `create_company` reports which defaults it used. | `MCP_COMPANY_DEFAULTS` (comma-separated) |

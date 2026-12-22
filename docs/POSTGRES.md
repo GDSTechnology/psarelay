@@ -172,16 +172,16 @@ spaces), so "replaced the" finds "replaced  the". Time-entry text lives in `summ
 - **No reliable "last modified" field.** These records are edited after they are
   created: invoices get paid or voided, billing items get invoiced. So they run
   in **window-refresh** mode:
-  - **New rows every run.** Autotask ids only grow, so new rows are the ones
-    with an id above the highest mirrored one.
+  - **New rows every 30 minutes** (ticket notes: every run). Autotask ids only
+    grow, so new rows are the ones with an id above the highest mirrored one.
   - **The last `MCP_PG_SHADOW_REFRESH_DAYS` (30) re-read hourly**, to pick up
     those edits.
   - **The whole window re-read once a day.**
   - **Deletions.** A row that a complete re-read no longer returns is marked
     deleted, but only within the range that was re-read.
 
-  Edits to these records can therefore be **up to an hour old**. New rows appear
-  within one sync run.
+  Edits to these records can therefore be **up to an hour old**, and new rows up
+  to 30 minutes.
 - **Field check at start-up.** The sync reads each entity's field list once per
   start-up. If the tenant offers a queryable `lastModifiedDateTime` /
   `lastModifiedDate`, the entity uses normal incremental sync instead. If a
@@ -196,6 +196,14 @@ spaces), so "replaced the" finds "replaced  the". Time-entry text lives in `summ
   tenant, spread over several runs.
 - **Incremental** — every `MCP_PG_SHADOW_INTERVAL_SECONDS` (300): rows modified or
   created since the watermark (minus 2 min overlap). Typically a handful of calls.
+- **Slow-changing tables** — Invoices, BillingItems, the three charge tables,
+  ExpenseItems, Opportunities and ConfigurationItems are looked at every
+  `MCP_PG_SHADOW_SLOW_POLL_MINUTES` (30), not on every run; each look costs at
+  least one call even when nothing changed. The age up to which the copy answers
+  reads grows with it (interval + 5 min), so the longer gap doesn't send reads
+  live. A PSArelay write to the table, a manual sync, or a due hourly re-read
+  looks at once. `0` = every run. Checks that must be exact (before a billing or
+  contract write) read Autotask itself, as before.
 - **Own writes** — rows the MCP writes are re-read at the start of the next run.
 - **Deletions** — a nightly id-only sweep (`MCP_PG_SHADOW_RECONCILE_HOUR_UTC`).
 - **Budget** — at most `MCP_PG_SHADOW_MAX_CALLS_PER_RUN` (100) calls per run; a
@@ -253,6 +261,10 @@ usage-pause threshold.
   the window-refresh billing entities), younger than its refresh interval + 5 min;
   otherwise, or for any filter the shadow can't translate, they go live.
   Verified: same ids, order and `hasMore` as the live API.
+  **Lookups by a unique key** (`id`, or a ticket's `ticketNumber`) don't need a
+  date bound: when every record asked for is in the mirror, and none is waiting
+  for a re-read, the answer is complete however old the records are. If one is
+  missing (older than the window, or brand new), the lookup goes live.
   **Every query and by-id read of the MCP's own tenant asks the shadow first**,
   not only the paged search tools: reports, invoice and billing tools, and the
   lookups inside other tools. They are answered from the shadow when it can,

@@ -53,6 +53,20 @@ export interface ShadowEntity {
    * once a day the whole window. Default 60.
    */
   refreshEveryMinutes?: number;
+  /**
+   * Changes rarely: look for new / changed rows every slowPollMinutes() (30), not on every 5-minute run. Each table
+   * costs at least one Autotask call per look even when nothing changed. Rows PSArelay writes are still re-read on the
+   * next run, and the copy's trusted age follows (maxAgeFor), so the longer gap never turns into live reads.
+   */
+  slowPoll?: boolean;
+}
+
+/** Minutes between looks at a slowPoll table (MCP_PG_SHADOW_SLOW_POLL_MINUTES, default 30; 0 = every sync run). */
+export function slowPollMinutes(e: Pick<ShadowEntity, 'slowPoll'> | undefined, env: NodeJS.ProcessEnv = process.env): number {
+  if (!e?.slowPoll) return 0;
+  const raw = env.MCP_PG_SHADOW_SLOW_POLL_MINUTES;
+  const n = raw == null || raw.trim() === '' ? 30 : Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.min(n, 360) : 30;
 }
 
 const recordParent = (r: Record<string, unknown>): { type: 'ticket' | 'task'; id: number } | null => {
@@ -124,35 +138,35 @@ export const SHADOW_ENTITIES: ShadowEntity[] = [
   // Windowed by their own date; no confirmed last-modified field, so they run
   // in window-refresh mode unless the tenant's field list offers one.
   {
-    name: 'Invoices', watermarkField: null, createField: 'createDateTime', requiredFields: ['invoiceDateTime'],
+    name: 'Invoices', slowPoll: true, watermarkField: null, createField: 'createDateTime', requiredFields: ['invoiceDateTime'],
     watermarkCandidates: ['lastModifiedDateTime', 'lastModifiedDate'], refreshEveryMinutes: 60,
     window: (c) => ({ op: 'gte', field: 'invoiceDateTime', value: c }),
     windowCovers: (fs, c) => lowerBoundAtLeast(fs, ['invoiceDateTime'], c),
   },
   {
-    name: 'BillingItems', watermarkField: null, createField: null, requiredFields: ['itemDate'],
+    name: 'BillingItems', slowPoll: true, watermarkField: null, createField: null, requiredFields: ['itemDate'],
     watermarkCandidates: ['lastModifiedDateTime', 'lastModifiedDate'], refreshEveryMinutes: 60,
     window: (c) => ({ op: 'gte', field: 'itemDate', value: c }),
     windowCovers: (fs, c) => lowerBoundAtLeast(fs, ['itemDate'], c),
   },
   ...(['TicketCharges', 'ProjectCharges', 'ContractCharges'] as const).map((name): ShadowEntity => ({
-    name, watermarkField: null, createField: null, requiredFields: ['datePurchased'],
+    name, slowPoll: true, watermarkField: null, createField: null, requiredFields: ['datePurchased'],
     watermarkCandidates: ['lastModifiedDateTime', 'lastModifiedDate'], refreshEveryMinutes: 60,
     window: (c) => ({ op: 'gte', field: 'datePurchased', value: c }),
     windowCovers: (fs, c) => lowerBoundAtLeast(fs, ['datePurchased'], c),
   })),
   // Expense lines (2026-10-25: billing checks read them live): windowed by the expense date, like the charges.
   {
-    name: 'ExpenseItems', watermarkField: null, createField: null, requiredFields: ['expenseDate'],
+    name: 'ExpenseItems', slowPoll: true, watermarkField: null, createField: null, requiredFields: ['expenseDate'],
     watermarkCandidates: ['lastModifiedDateTime', 'lastModifiedDate'], refreshEveryMinutes: 60,
     window: (c) => ({ op: 'gte', field: 'expenseDate', value: c }),
     windowCovers: (fs, c) => lowerBoundAtLeast(fs, ['expenseDate'], c),
   },
   // Sales pipeline: mirrored whole; incremental when the tenant has a modified stamp, else refreshed hourly.
-  { name: 'Opportunities', watermarkField: null, createField: 'createDate', watermarkCandidates: ['lastModifiedDateTime', 'lastModifiedDate', 'lastActivity'], fullEveryMinutes: 60 },
+  { name: 'Opportunities', slowPoll: true, watermarkField: null, createField: 'createDate', watermarkCandidates: ['lastModifiedDateTime', 'lastModifiedDate', 'lastActivity'], fullEveryMinutes: 60 },
   // Assets (UPS / firewall alerts look them up by serial number): mirrored whole; incremental when possible,
   // otherwise a full refresh every 6 hours (CIs are many and change rarely).
-  { name: 'ConfigurationItems', watermarkField: null, createField: 'createDate', watermarkCandidates: ['lastModifiedTime', 'lastModifiedDateTime', 'lastActivityDate'], fullEveryMinutes: 360 },
+  { name: 'ConfigurationItems', slowPoll: true, watermarkField: null, createField: 'createDate', watermarkCandidates: ['lastModifiedTime', 'lastModifiedDateTime', 'lastActivityDate'], fullEveryMinutes: 360 },
   // Calendar appointments (2026-11-11: booking modules read and write them through /api/v1): windowed by their start,
   // so every future booking is mirrored. updateDateTime is the documented change stamp, resolved from the field list;
   // without it the entity runs in window-refresh mode.

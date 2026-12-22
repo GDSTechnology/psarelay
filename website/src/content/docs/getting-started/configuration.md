@@ -14,6 +14,7 @@ description: Environment variables for credentials, transport, the Postgres laye
 | `MCP_HTTP_PORT` / `MCP_HTTP_HOST` | `8080` / `0.0.0.0` | HTTP transport |
 | `MCP_PG_ENABLED` and `MCP_PG_*` | off | The Postgres layer (connection, schema, roles) |
 | `MCP_PG_SHADOW_ENABLED`, `MCP_PG_SHADOW_SERVE_READS` | off | Mirror sync, and answering reads from it |
+| `MCP_PG_SHADOW_SLOW_POLL_MINUTES` | `30` | How often slow-changing tables (billing, charges, expenses, opportunities, configuration items) are checked; `0` = every sync run |
 | `MCP_PG_SHADOW_PAUSE_AT_PCT` | `85` | Skip a sync run above this tenant usage (kept high: a stale mirror sends reads live) |
 | `MCP_ADMIN_ENABLED` / `MCP_ADMIN_PORT` | off / `8090` | The admin console |
 | `MCP_BULK_SLOW_AT_PCT` / `MCP_BULK_STOP_AT_PCT` | `40` / `65` | Bulk jobs halve their pace / wait at this tenant usage |

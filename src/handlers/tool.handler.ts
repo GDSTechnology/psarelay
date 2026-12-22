@@ -9,6 +9,8 @@ import { PicklistCache, PicklistValue } from '../services/picklist.cache.js';
 import { Logger } from '../utils/logger.js';
 import { formatCompactResponse, detectEntityType, COMPACT_SEARCH_TOOLS, PageMeta } from '../utils/response.formatter.js';
 import { PagedResult } from '../types/autotask.js';
+import { isAutomation, leanReply, toolListMode } from '../utils/connection-mode.js';
+import { searchTools } from '../utils/tool-search.js';
 import { MappingService } from '../utils/mapping.service.js';
 import { mapWithConcurrency } from '../utils/concurrency.js';
 import { normalizeCreateToolResult, CREATE_TOOL_META, NormalizedCreateResult } from '../utils/create-result.js';
@@ -136,7 +138,7 @@ import {
 } from '../utils/request-context.js';
 import { settingValue, tenantCompanyDefaults } from '../admin/settings.js';
 import { withCompanyDefaults } from '../utils/company-defaults.js';
-import { TOOL_DEFINITIONS, TOOL_CATEGORIES } from './tool.definitions.js';
+import { TOOL_DEFINITIONS, TOOL_CATEGORIES, META_TOOLS, EVERYDAY_TOOLS } from './tool.definitions.js';
 import { toolBlockReason, toolListed, toolLockedReason } from '../admin/tool-gate.js';
 import { runToolCall, noteToolAudit, noteRawRequest } from '../services/call-log.js';
 import { buildTicketCard } from './card.builder.js';
@@ -1097,19 +1099,15 @@ export class AutotaskToolHandler {
    */
   async listTools(): Promise<McpTool[]> {
     if (this.lazyLoading) {
-      // In lazy loading mode, only expose the 3 meta-tools
-      const metaTools = TOOL_DEFINITIONS.filter(t =>
-        t.name === 'autotask_list_categories' ||
-        t.name === 'autotask_list_category_tools' ||
-        t.name === 'autotask_execute_tool' ||
-        t.name === 'autotask_router'
-      );
+      // In lazy loading mode, only expose the meta-tools
+      const metaTools = TOOL_DEFINITIONS.filter((t) => META_TOOLS.includes(t.name));
       this.logger.debug(`Lazy loading mode: exposing ${metaTools.length} meta-tools (${TOOL_DEFINITIONS.length} total available)`);
       return metaTools;
     }
     // Tools switched off in the admin console (read-only mode, disabled groups) are hidden. Tools of modules not on
     // the account's plan stay listed, marked, so a client can say what an upgrade adds (calling one explains the lock).
-    const tools = TOOL_DEFINITIONS.filter((t) => toolListed(t.name)).map((t) => {
+    const short = toolListMode() === 'short';
+    const tools = TOOL_DEFINITIONS.filter((t) => toolListed(t.name) && (!short || EVERYDAY_TOOLS.includes(t.name))).map((t) => {
       const locked = toolLockedReason(t.name);
       return locked ? { ...t, description: `${locked} — ${t.description}` } : t;
     });
@@ -4496,16 +4494,21 @@ export class AutotaskToolHandler {
         const nLocked = tools.filter((t) => (t as { locked?: boolean }).locked).length;
         return { result: tools, message: `Found ${tools.length} tools in "${a.category}" category${nLocked ? ` (${nLocked} need an upgrade)` : ''}` };
       }],
-      ['autotask_execute_tool', async (a, ctx) => {
-        const toolName = a.toolName;
-        const toolArgs = a.arguments || {};
-        const handler = this.getDispatchTable().get(toolName);
-        if (!handler) throw new Error(`Unknown tool: ${toolName}`);
-        // Prevent recursive meta-tool calls
-        if (toolName === 'autotask_execute_tool') throw new Error('Cannot recursively execute autotask_execute_tool');
-        const blocked = toolBlockReason(toolName);
-        if (blocked) throw new Error(blocked);
-        return handler(toolArgs, ctx);
+      ['autotask_find_tools', async (a) => {
+        const query = String(a.query ?? '').trim();
+        if (!query) throw new Error('Say what you need in "query", e.g. "move a ticket to another company".');
+        const limit = Math.min(Math.max(Math.floor(Number(a.limit)) || 5, 1), 15);
+        const group = (n: string) => Object.entries(TOOL_CATEGORIES).find(([, c]) => c.tools.includes(n))?.[0] ?? '';
+        const found = searchTools(TOOL_DEFINITIONS.filter((t) => !META_TOOLS.includes(t.name) && toolListed(t.name)), query, limit, group)
+          .map((t) => { const locked = toolLockedReason(t.name); return { ...t, group: group(t.name), ...(locked ? { locked: true, description: `${locked} — ${t.description}` } : {}) }; });
+        return { result: found, message: found.length
+          ? `${found.length} tool(s) for "${query}", best match first. Run one with autotask_execute_tool { toolName, arguments }.`
+          : `No tool matches "${query}". Try other words, or autotask_list_categories to browse the groups.` };
+      }],
+      // Reached only when callTool could not unwrap it (see unwrapExecuteTool): say what is wrong with the request.
+      ['autotask_execute_tool', async (a) => {
+        if (a.toolName === 'autotask_execute_tool') throw new Error('Cannot recursively execute autotask_execute_tool');
+        throw new Error('autotask_execute_tool needs "toolName" (a tool name) and "arguments" (an object).');
       }],
 
       // Intent-based router
@@ -4727,7 +4730,27 @@ export class AutotaskToolHandler {
   }
 
   async callTool(name: string, args: Record<string, any>, meta?: Record<string, any>): Promise<McpToolResult> {
-    return runToolCall(name, () => this.dispatchToolCall(name, args, meta));
+    const inner = this.unwrapExecuteTool(name, args);
+    if (inner) { name = inner.name; args = inner.args; }
+    const result = await runToolCall(name, () => this.dispatchToolCall(name, args, meta));
+    // Connections on the short tool list also get lean replies; what a write reports is never cut.
+    if (!result.isError && !isMutatingTool(name) && !mayWrite(name, args ?? {}) && !META_TOOLS.includes(name) && toolListMode() === 'short') {
+      return { ...result, content: result.content.map((c) => (c.type === 'text' && c.text ? { ...c, text: leanReply(c.text) } : c)) };
+    }
+    return result;
+  }
+
+  /**
+   * autotask_execute_tool { toolName, arguments } IS a call of that tool: same confirmation, permission, raw-request,
+   * act-as-the-person, idempotency and audit handling. It used to run the inner handler directly, so a delete needed
+   * no confirm and a signed-in person's write went out as the API user. Null = not such a call, or not a usable one.
+   */
+  private unwrapExecuteTool(name: string, args: Record<string, any>): { name: string; args: Record<string, any> } | null {
+    if (name !== 'autotask_execute_tool' || typeof args?.toolName !== 'string' || !args.toolName || args.toolName === name) return null;
+    let inner: unknown = args.arguments ?? {};
+    if (typeof inner === 'string') { try { inner = inner.trim() ? JSON.parse(inner) : {}; } catch { return null; } } // some clients send the object as text
+    if (!inner || typeof inner !== 'object' || Array.isArray(inner)) return null;
+    return { name: args.toolName, args: { ...(inner as Record<string, any>), ...(args._context !== undefined ? { _context: args._context } : {}) } };
   }
 
   private async dispatchToolCall(name: string, args: Record<string, any>, meta?: Record<string, any>): Promise<McpToolResult> {
@@ -4993,16 +5016,17 @@ export class AutotaskToolHandler {
           responseText = JSON.stringify({ message, data: enhanced });
         }
       } else if (Array.isArray(result)) {
-        const enhanced = await this.enhanceItems(result);
+        // Tool listings carry no record ids: don't wake the name lookup for them.
+        const enhanced = META_TOOLS.includes(name) ? result : await this.enhanceItems(result);
         responseText = JSON.stringify({ message, data: enhanced });
       } else if (result && typeof result === 'object' && !Array.isArray(result)) {
         const enhanced = await this.enhanceItems([result]);
         const data = enhanced[0] || result;
         // MCP Apps: attach the normalized card payload the ui:// ticket card
         // renders from. Best-effort — a null card just means no UI surface.
-        // Skipped for declared unattended callers (n8n / cron): they never
-        // render it, and building it costs extra Autotask calls per ticket.
-        if (name === 'autotask_get_ticket_details' && ctx.source !== 'n8n' && ctx.source !== 'cron') {
+        // Skipped for automations (n8n, cron, scripts): they never render it,
+        // and building it costs extra Autotask calls per ticket.
+        if (name === 'autotask_get_ticket_details' && !isAutomation(ctx)) {
           const card = await buildTicketCard(data, this.picklistCache, this.autotaskService, this.logger);
           if (card) data._card = card;
         }

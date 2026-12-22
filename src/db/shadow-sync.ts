@@ -19,7 +19,7 @@
 // entirely when the tenant's hourly API usage is already high.
 
 import { Logger } from '../utils/logger.js';
-import { SHADOW_ENTITIES, ShadowEntity, WATERMARK_OVERLAP_MS, modifiedAt, shadowEntity } from './shadow-entities.js';
+import { SHADOW_ENTITIES, ShadowEntity, WATERMARK_OVERLAP_MS, modifiedAt, shadowEntity, slowPollMinutes } from './shadow-entities.js';
 import { ShadowStore } from './shadow-store.js';
 import type { ShadowFilter } from './shadow-sql.js';
 
@@ -51,6 +51,7 @@ type Row = Record<string, unknown> & { id: number };
 
 export class ShadowSync {
   private calls = 0;
+  private pollAll = false;
   private readonly dirty = new Map<string, Set<number>>();
   private readonly lastWrite = new Map<string, number>();
   /** Per-process resolution of tenant-dependent fields (see ShadowEntity.watermarkCandidates). */
@@ -145,9 +146,13 @@ export class ShadowSync {
     return h.query<Row>(e.name, filter, { maxRecords: PAGE, noCache: true, ...(includeFields ? { includeFields } : {}) });
   }
 
-  /** One scheduled run: dirty rows, then each entity in turn, until the budget is spent. */
-  async runOnce(now: Date = new Date()): Promise<RunReport> {
+  /**
+   * One scheduled run: dirty rows, then each entity in turn, until the budget is spent. `all` (a manual sync) also
+   * looks at the slowPoll tables that aren't due yet.
+   */
+  async runOnce(now: Date = new Date(), o: { all?: boolean } = {}): Promise<RunReport> {
     this.calls = 0;
+    this.pollAll = o.all === true;
     if (this.opts.usagePct) {
       // A 429 cooldown (or a login pause) answers the usage check locally: nothing would get through, so skip the run
       // instead of failing every entity in turn.
@@ -181,6 +186,16 @@ export class ShadowSync {
     return { calls: this.calls, entities };
   }
 
+  /** A slowPoll table looked at recently, with nothing written to it by PSArelay since: leave it this run. */
+  private notDueYet(e: ShadowEntity, lastLook: Date | string | null | undefined, now: Date): boolean {
+    const minutes = slowPollMinutes(e);
+    if (!minutes || this.pollAll || !lastLook) return false;
+    const last = new Date(lastLook).getTime();
+    if ((this.lastWrite.get(e.name) ?? 0) >= last) return false;
+    // A minute's slack: runs drift by a few seconds, and "every 30 minutes" must not become 35.
+    return now.getTime() - last < minutes * 60_000 - 60_000;
+  }
+
   private async syncEntity(e: ShadowEntity, now: Date): Promise<EntityReport> {
     const st = await this.store.getState(e.name);
     if (!e.watermarkField && e.window) {
@@ -189,6 +204,7 @@ export class ShadowSync {
     }
     if (!e.watermarkField) return this.fullRefresh(e, st, now);
     if (!st?.backfill_done) return this.backfill(e, st?.backfill_cursor ?? 0, st?.watermark ?? null, st?.window_from ?? null, now);
+    if (this.notDueYet(e, st.last_incremental_at, now)) return { entity: e.name, mode: 'skip', calls: 0, rows: 0 };
     return this.incremental(e, st.watermark, now);
   }
 
@@ -239,9 +255,14 @@ export class ShadowSync {
    * whole window once a day. Rows a complete re-read no longer returns are
    * marked deleted (only within the re-read range).
    */
-  private async windowRefresh(e: ShadowEntity, st: { window_from: Date | null; last_full_at: Date | null; last_reconcile_at: Date | null; last_backfill_at: Date | null }, now: Date): Promise<EntityReport> {
+  private async windowRefresh(e: ShadowEntity, st: { window_from: Date | null; last_full_at: Date | null; last_reconcile_at: Date | null; last_backfill_at: Date | null; last_incremental_at?: Date | null }, now: Date): Promise<EntityReport> {
     const before = this.calls;
     let rows = 0;
+    // A just-finished backfill counts as both refreshes.
+    const lastFull = st.last_reconcile_at ?? st.last_backfill_at, lastHot = st.last_full_at ?? st.last_backfill_at;
+    const fullDue = !lastFull || now.getTime() - new Date(lastFull).getTime() > 20 * 3600_000;
+    const hotDue = !lastHot || now.getTime() - new Date(lastHot).getTime() >= (e.refreshEveryMinutes ?? 60) * 60_000;
+    if (!fullDue && !hotDue && this.notDueYet(e, st.last_incremental_at, now)) return { entity: e.name, mode: 'skip', calls: 0, rows: 0 };
     // 1. New rows.
     let cursor = await this.store.maxId(e.name), newDone = false;
     while (this.budgetLeft() > 0) {
@@ -254,10 +275,6 @@ export class ShadowSync {
     // 2. Edits: the recent days hourly, the whole window daily.
     const day = (d: Date) => d.toISOString().slice(0, 10);
     const windowDay = st.window_from ? day(new Date(st.window_from)) : null;
-    // A just-finished backfill counts as both refreshes.
-    const lastFull = st.last_reconcile_at ?? st.last_backfill_at, lastHot = st.last_full_at ?? st.last_backfill_at;
-    const fullDue = !lastFull || now.getTime() - new Date(lastFull).getTime() > 20 * 3600_000;
-    const hotDue = !lastHot || now.getTime() - new Date(lastHot).getTime() >= (e.refreshEveryMinutes ?? 60) * 60_000;
     let deleted = 0, refreshed = false;
     if (newDone && (fullDue || hotDue) && e.window) {
       const hot = new Date(now); hot.setUTCDate(hot.getUTCDate() - (this.opts.refreshDays ?? 30));
