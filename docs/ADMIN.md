@@ -260,7 +260,7 @@ first sign-in.
 | Work type aliases | Extra spoken names for work types (voice / chat time entry), one `spoken name=work type name or id` per line, e.g. `rush=Onsite Support - Priority`. Word order and filler ("work") are ignored; names already match in any order without one. Env default `AUTOTASK_WORK_TYPE_ALIASES`. |
 | Regional work types | Copies of work types per state (e.g. a state tax rule), one `TAG=State/State` per line, e.g. `CT=CT/Connecticut`. TAG is a word anywhere in the work type names; the States are the client company State values. A client in that state gets only those work types, other clients never see them. Env default `AUTOTASK_WORK_TYPE_REGIONS`. |
 | Default task work type | Work type (billing code id, from `autotask_list_work_types`) for a project task that gets a resource when the request names none and the project's other tasks have none to copy. Autotask refuses a task with a resource and no work type ("billingCodeID is a required field when a Resource is assigned to a Task"). 0 = none: `autotask_create_task` then asks for one and project builds leave the task unassigned. Env default `AUTOTASK_TASK_WORK_TYPE_ID`. |
-| Caller names | Names for clients that don't declare a `source`, one `pattern=name` rule per line. The pattern matches the IP address exactly, or appears in the user agent. Example: `172.19.0.3=n8n`, `Python-urllib=cron`, `Go-http-client=ChatGPT`. Applies to calls logged from then on. | `MCP_CALLER_LABELS` (comma-separated) |
+| Caller names | Names for clients that don't declare a `source`, one `pattern=name` rule per line. The pattern matches the IP address exactly, or appears in the user agent. Example: `172.19.0.3=n8n`, `Python-urllib=cron`, `Go-http-client=ChatGPT`. The Usage page applies it to earlier calls too; the Calls page to calls from then on. | `MCP_CALLER_LABELS` (comma-separated) |
 
 Changes apply at once and are kept in Postgres, so they survive restarts.
 **Reset to default** returns a setting to the env file's value. A server without
@@ -757,6 +757,38 @@ as an n8n Webhook node, PagerDuty or Opsgenie.
 ### Mirror check
 
 The Dashboard's **Mirror check** panel shows whether the Postgres shadow matches Autotask. Every night, random rows of every mirrored entity are re-read from Autotask and compared field by field, and the row counts are compared too. The panel shows *Matches Autotask* or *Needs attention*, with the entities, counts and example ids involved. Rows that were simply edited since the last sync are not counted as problems. Real differences are fixed from Autotask automatically. Administrators can press **Check now**; a run costs about 2 Autotask calls per entity.
+
+### Usage (admins)
+
+The **Usage** page shows which applications use PSArelay, and who is behind them, over the last 24 hours, 7, 30 or 90
+days. **Calls** (below) is for diagnosing the last hour; this is the history.
+
+**Applications.** AI clients, automations and integration API keys in one list, with their calls, the changes they made
+in Autotask, failures, Autotask API calls and the share answered locally. Under each name is how PSArelay knows it, best
+evidence first:
+
+1. the app says so on every call (`source`);
+2. you named its client name (Settings → Caller names, e.g. `Go-http-client=ChatGPT`);
+3. its access token: a service token's name, or Microsoft 365 single sign-on;
+4. the name it gave when it connected (MCP `clientInfo`), or a user agent PSArelay recognises;
+5. the app a person signed in from (Connect);
+6. you named its address. That never hides an app identified in one of the ways above;
+7. nothing: *Unnamed Node.js app at 192.0.2.10*. **Name it** names that address, past calls included. Several unnamed
+   apps at one address can't be told apart, so give each its own access token.
+
+**People.** Each name says how sure it is: **Signed in** (or a token issued to them), **Named by a trusted app** (a
+delegate token), or **Not verified** (the app gave the name and PSArelay could not check it). The same person is one row,
+whether they signed in or were named by email.
+
+**Possibly …** is a lead, never a fact, and is shown only for calls that named nobody: someone signed in from the same
+address, or who created the app's token or key. Addresses shared by many people are left out (cloud AI services, Docker's
+own networks, an address with more than three people). For names instead of leads, have people sign in from their AI
+client (Connect), and turn on **Require an access token**.
+
+What was asked and answered is never recorded: only the tool name and counts, per hour (`mcp_usage_hour`, migration
+0034, kept 90 days), with the address and client name. Only administrators see the page, because it names people.
+Recording starts with the release that adds it; integration keys have counts from before. **Export CSV** gives one row
+per application and person.
 
 ### Calls (diagnostics)
 

@@ -40,9 +40,11 @@ import { EnvironmentConfig, getServerVersion } from '../utils/config.js';
 import { AutotaskResourceHandler } from '../handlers/resource.handler.js';
 import { AutotaskToolHandler } from '../handlers/tool.handler.js';
 import { registerPromptHandlers } from './prompts.js';
+import { rememberClient } from '../services/usage.js';
+import { flushUsage, startUsagePersistence } from '../db/usage-store.js';
 import { extractRequestOrigin } from '../utils/origin.js';
 import { toolListParam } from '../utils/connection-mode.js';
-import { getRequestAuth, runWithRequestContext } from '../utils/request-context.js';
+import { getRequestAuth, getRequestOrigin, noteRequestServer, runWithRequestContext, type RequestContext } from '../utils/request-context.js';
 import { usageSnapshot } from '../services/http-cache.js';
 import { authBlockStatus } from '../services/autotask-http.js';
 import { backpressure } from '../services/backpressure.js';
@@ -134,6 +136,7 @@ export class PsarelayServer {
 
     this.setupHandlers(server, this.toolHandler, this.resourceHandler);
     this.toolHandler.setServer(server);
+    noteRequestServer(server);
 
     return server;
   }
@@ -199,6 +202,8 @@ export class PsarelayServer {
     server.setRequestHandler('tools/call', async (request) => {
       try {
         this.logger.debug(`Handling tool call: ${request.params.name}`);
+        // 2026-era clients name themselves on every request; older ones only in `initialize` (noted at the HTTP entry).
+        this.noteClient({ server, origin: getRequestOrigin(), auth: getRequestAuth() });
         const result = await toolHandler.callTool(
           request.params.name,
           request.params.arguments || {},
@@ -273,6 +278,8 @@ export class PsarelayServer {
         // Console traffic counts (Reads by entity, Tool gaps): kept 7 days across restarts.
         const statsPool = isPgEnabled() ? getPool(this.logger) : null;
         if (statsPool) void startCallStatsPersistence(statsPool, this.logger);
+        // Who uses PSArelay (console → Usage): per hour, application, person and tool, kept 90 days.
+        if (statsPool) void startUsagePersistence(statsPool, this.logger);
       }
     } else {
       await this.startStdioTransport();
@@ -338,6 +345,11 @@ export class PsarelayServer {
     const base = oauthBase();
     if (auth.audience && (!base || auth.audience.toLowerCase() !== base.resource.toLowerCase())) { refuseMcp(res, 401, 'Unauthorized: this token was issued for a different server.'); return 'refused'; }
     return auth;
+  }
+
+  /** Remember the name this client gave (MCP clientInfo), for the Usage page. */
+  private noteClient(c: { server?: RequestContext['server'] | undefined; origin?: RequestContext['origin'] | undefined; auth?: TokenAuth | undefined }): void {
+    rememberClient(c.server?.getClientVersion(), { address: c.origin?.forwardedFor ?? c.origin?.remoteAddr, userAgent: c.origin?.userAgent, tokenId: c.auth?.tokenId });
   }
 
   /**
@@ -461,8 +473,9 @@ export class PsarelayServer {
         // The access token is checked first (zero trust); the body stream stays paused until the handler reads it.
         this.authenticateMcp(req, res).then((auth) => {
           if (auth === 'refused') return;
-          runWithRequestContext({ ...(origin ? { origin } : {}), ...(auth ? { auth } : {}) }, () => {
-            nodeMcpHandler(req as unknown as Parameters<typeof nodeMcpHandler>[0], res).catch((err) => {
+          const context: RequestContext = { ...(origin ? { origin } : {}), ...(auth ? { auth } : {}) };
+          runWithRequestContext(context, () => {
+            nodeMcpHandler(req as unknown as Parameters<typeof nodeMcpHandler>[0], res).then(() => this.noteClient(context)).catch((err) => {
               this.logger.error('MCP transport error:', err);
               if (!res.headersSent) {
                 res.writeHead(500, { 'Content-Type': 'application/json' });
@@ -534,7 +547,7 @@ export class PsarelayServer {
   async stop(): Promise<void> {
     this.logger.info('Stopping PSArelay...');
     // Keep the last minutes of the console's traffic counts across the restart.
-    await Promise.race([flushCallStats().catch(() => undefined), new Promise((r) => setTimeout(r, 3000))]);
+    await Promise.race([Promise.all([flushCallStats().catch(() => undefined), flushUsage().catch(() => undefined)]), new Promise((r) => setTimeout(r, 3000))]);
     getShadowRuntime()?.stop();
     await this.adminConsole?.stop();
     if (this.httpServer) {

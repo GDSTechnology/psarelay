@@ -78,6 +78,7 @@ async function api(method, path, body) {
 const ROUTES = [
   { hash: '#/', label: 'Dashboard', view: dashboard },
   { hash: '#/calls', label: 'Calls', view: calls },
+  { hash: '#/usage', label: 'Usage', view: usagePage, admin: true },
   { hash: '#/actors', label: 'Actors', view: actors },
   { hash: '#/requests', label: 'Requests', view: requests },
   { hash: '#/bulk', label: 'Bulk jobs', view: bulk },
@@ -384,9 +385,106 @@ const ms = (n) => (n == null ? '—' : n >= 1000 ? `${(n / 1000).toFixed(1)} s` 
 const timeOf = (iso) => new Date(iso).toLocaleTimeString();
 function callerCell(r) {
   return h('div', null,
-    h('span', { class: `badge ${r.named ? 'accent' : ''}`, title: r.named ? 'Named by a "Caller names" rule (Settings)' : null }, r.source || 'unknown'),
+    h('span', { class: `badge ${r.named ? 'accent' : ''}`, title: r.named ? 'Named by a "Caller names" rule (Settings)' : r.app ? APP_HOW[r.appHow] : null }, r.app || r.source || 'unknown'),
     r.user ? h('span', { class: 'muted' }, ` ${r.user}`) : null,
     r.ip || r.userAgent ? h('div', { class: 'muted mono' }, [r.ip, r.userAgent].filter(Boolean).join(' · ')) : null);
+}
+
+// How PSArelay knows an application's or a person's name.
+const APP_HOW = {
+  declared: 'The app says so on every call', rule: 'Named by you (Settings → Caller names)', token: 'Known by its access token',
+  client: 'The name the app gave when it connected', guess: 'The app sent no name', key: 'Known by its integration key',
+};
+const PERSON_HOW = {
+  verified: ['Signed in', 'ok', 'Signed in, or used an access token issued to them'],
+  vouched: ['Named by a trusted app', '', 'An app whose access token is trusted to name people'],
+  said: ['Not verified', 'warn', 'The app gave this name; PSArelay could not check it'],
+};
+
+// ── usage: which applications and people use PSArelay ─────────────────────
+async function usagePage(body) {
+  const state = { days: 7, open: new Set() };
+  const how = (k) => h('span', { class: `badge ${PERSON_HOW[k][1]}`, title: PERSON_HOW[k][2] }, PERSON_HOW[k][0]);
+  const tool = (t) => t.replace(/^autotask_/, '');
+  const errs = (n) => (n ? h('span', { class: 'badge bad' }, fmt(n)) : '0');
+  const pct = (t) => { const n = t.live + t.local; return n ? `${Math.round((t.local / n) * 100)}%` : '—'; };
+
+  /** Name an app that sent no name: a "Caller names" rule for its address (or its client name). */
+  async function nameApp(a) {
+    const pattern = a.addresses[0] || a.clients[0];
+    const name = (prompt(`What is the app at ${pattern}${a.clients[0] ? ` (${a.clients[0]})` : ''}? The name applies to its past and future calls.`) || '').trim();
+    if (!name) return;
+    if (/[=\n]/.test(name)) { toast('The name can’t contain "=".'); return; }
+    try {
+      const list = (await api('GET', '/api/settings')).settings.find((x) => x.key === 'callers.labels');
+      await api('PUT', '/api/settings/callers.labels', { value: [...((list && list.value) || []), `${pattern}=${name}`] });
+      toast('Saved.');
+      await draw();
+    } catch (e) { toast(e.message); }
+  }
+
+  const whoCell = (a) => {
+    const out = a.people.slice(0, 4).map((p) => h('div', null, p.name, ' ', how(p.how), a.people.length > 1 || a.unnamedCalls ? h('span', { class: 'muted' }, ` ${fmt(p.calls)}`) : null));
+    if (a.people.length > 4) out.push(h('div', { class: 'muted' }, `and ${a.people.length - 4} more`));
+    if (a.unnamedCalls) out.push(h('div', { class: 'muted' }, a.people.length ? `Nobody named on ${fmt(a.unnamedCalls)} call(s)` : 'Nobody named'));
+    for (const p of a.possible) out.push(h('div', { class: 'muted', title: 'A lead, not a fact' }, `Possibly ${p.name}: ${p.why}`));
+    return out;
+  };
+
+  const details = (a) => h('div', null,
+    a.topTools.length ? h('div', null, h('strong', null, 'Most used: '), a.topTools.map((t) => `${tool(t.tool)} (${fmt(t.calls)})`).join(', ')) : null,
+    a.people.length > 4 ? h('div', null, h('strong', null, 'People: '), a.people.map((p) => `${p.name} (${fmt(p.calls)})`).join(', ')) : null,
+    a.addresses.length ? h('div', null, h('strong', null, 'From: '), h('span', { class: 'mono' }, a.addresses.join(', '))) : null,
+    a.clients.length ? h('div', null, h('strong', null, 'Client: '), h('span', { class: 'mono' }, a.clients.join(', '))) : null,
+    a.kind === 'integration' ? h('div', null, 'Uses the integration API. Its limits and recent changes are on the ', h('a', { href: '#/integrations' }, 'Integrations'), ' page.') : null);
+
+  async function draw() {
+    const r = await api('GET', `/api/usage?days=${state.days}`);
+    const days = h('select', { 'aria-label': 'Period', style: 'width:auto', onchange: (e) => { state.days = Number(e.target.value); void draw().catch((x) => toast(x.message)); } },
+      [1, 7, 30, 90].map((d) => h('option', { value: d, selected: d === state.days ? true : null }, d === 1 ? 'Last 24 hours' : `Last ${d} days`)));
+    const short = r.recordingSince && Date.now() - Date.parse(r.recordingSince) < state.days * 864e5;
+
+    const appRows = r.apps.flatMap((a) => {
+      const id = `${a.kind}|${a.app}`;
+      const detail = h('tr', { hidden: !state.open.has(id) }, h('td', { colspan: '8' }, details(a)));
+      const btn = h('button', { class: 'small', type: 'button', 'aria-expanded': String(state.open.has(id)), onclick: () => {
+        detail.hidden = !detail.hidden; if (detail.hidden) state.open.delete(id); else state.open.add(id);
+        btn.textContent = detail.hidden ? 'Details' : 'Hide'; btn.setAttribute('aria-expanded', String(!detail.hidden));
+      } }, state.open.has(id) ? 'Hide' : 'Details');
+      return [h('tr', null,
+        h('td', null, h('strong', null, a.app), h('div', { class: 'muted', style: 'font-size:12px' }, APP_HOW[a.how])),
+        h('td', null, whoCell(a)),
+        h('td', { class: 'num' }, fmt(a.calls)), h('td', { class: 'num' }, fmt(a.changes)), h('td', { class: 'num' }, errs(a.errors)),
+        h('td', { class: 'num' }, fmt(a.live), a.live + a.local ? h('div', { class: 'muted' }, `${pct(a)} local`) : null),
+        h('td', null, ago(a.lastAt)),
+        h('td', null, h('div', { class: 'row', style: 'gap:6px;flex-wrap:nowrap' }, btn, a.how === 'guess' && (a.addresses[0] || a.clients[0]) ? h('button', { class: 'small primary', type: 'button', style: 'white-space:nowrap', onclick: () => nameApp(a) }, 'Name it') : null))), detail];
+    });
+
+    fill(body,
+      h('h1', null, 'Usage'),
+      h('p', { class: 'muted' }, 'Which applications use PSArelay, and who is behind them. What was asked and answered is never recorded.'),
+      h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:14px;gap:8px' }, days, h('a', { class: 'button-link', href: `/api/usage/export?days=${state.days}`, download: '' }, 'Export CSV')),
+      short ? h('div', { class: 'banner' }, `AI clients and automations have been recorded since ${when(r.recordingSince)}, so this period is not complete yet.`) : null,
+      h('div', { class: 'grid' },
+        h('section', { class: 'panel' }, h('h2', null, 'Applications'), h('div', { class: 'stat' }, fmt(r.apps.length))),
+        h('section', { class: 'panel' }, h('h2', null, 'People'), h('div', { class: 'stat' }, fmt(r.people.length))),
+        h('section', { class: 'panel' }, h('h2', null, 'Calls'), h('div', { class: 'stat' }, fmt(r.totals.calls), h('small', null, r.totals.calls ? ` ${Math.round((r.unnamedCalls / r.totals.calls) * 100)}% with nobody named` : ''))),
+        h('section', { class: 'panel' }, h('h2', null, 'Autotask calls'), h('div', { class: 'stat' }, fmt(r.totals.live), r.totals.live + r.totals.local ? h('small', null, ` ${pct(r.totals)} answered locally`) : null))),
+      h('section', { class: 'panel' }, h('h2', null, 'Applications'),
+        r.apps.length ? h('div', { class: 'table-wrap' }, h('table', null,
+          h('thead', null, h('tr', null, h('th', null, 'Application'), h('th', null, 'Who'), h('th', { class: 'num' }, 'Calls'), h('th', { class: 'num', title: 'Changes made in Autotask' }, 'Changes'), h('th', { class: 'num', title: 'Failed or refused' }, 'Failed'), h('th', { class: 'num' }, 'Autotask calls'), h('th', null, 'Last used'), h('th', null, ''))),
+          h('tbody', null, appRows))) : h('p', { class: 'muted' }, 'Nothing used PSArelay in this period.')),
+      h('section', { class: 'panel' }, h('h2', null, 'People'),
+        r.people.length ? h('div', { class: 'table-wrap' }, h('table', null,
+          h('thead', null, h('tr', null, h('th', null, 'Person'), h('th', null, 'Through'), h('th', { class: 'num' }, 'Calls'), h('th', { class: 'num' }, 'Changes'), h('th', null, 'Most used'), h('th', null, 'Last used'))),
+          h('tbody', null, r.people.map((p) => h('tr', null,
+            h('td', null, h('strong', null, p.name), ' ', how(p.how), p.email && p.email !== p.name ? h('div', { class: 'muted', style: 'font-size:12px' }, p.email) : null),
+            h('td', null, p.apps.map((x) => h('div', null, x.app, p.apps.length > 1 ? h('span', { class: 'muted' }, ` ${fmt(x.calls)}`) : null))),
+            h('td', { class: 'num' }, fmt(p.calls), p.unverifiedCalls && p.how !== 'said' ? h('div', { class: 'muted', title: PERSON_HOW.said[2] }, `${fmt(p.unverifiedCalls)} not verified`) : null), h('td', { class: 'num' }, fmt(p.changes)),
+            h('td', { class: 'muted' }, p.topTools.slice(0, 3).map((t) => h('div', null, tool(t.tool)))),
+            h('td', null, ago(p.lastAt))))))) : h('p', { class: 'muted' }, 'No call named a person in this period. People are named when they sign in from their AI client, or use an access token issued to them (Access page).')));
+  }
+  try { await draw(); } catch (e) { fill(body, h('h1', null, 'Usage'), h('p', { class: 'error' }, e.message)); }
 }
 
 async function calls(body) {

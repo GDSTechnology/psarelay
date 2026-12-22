@@ -121,6 +121,11 @@ describe('who gets the ticket card', () => {
     expect(isAutomation(ctx({ origin: { userAgent: 'Go-http-client/1.1' } }))).toBe(true);
     expect(isAutomation(ctx({ origin: { userAgent: 'node' } }))).toBe(false);
   });
+  test('naming an app on the Usage page does not bring its card reads back', () => {
+    setOverrides({ 'callers.labels': ['node=Dispatch board'] });
+    expect(isAutomation(ctx({ origin: { userAgent: 'node' } }))).toBe(true);
+    expect(isAutomation(ctx({ origin: { userAgent: 'node' }, autotaskResourceId: 7 }))).toBe(false);
+  });
 });
 
 describe('short tool list', () => {

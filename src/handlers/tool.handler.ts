@@ -141,6 +141,7 @@ import { withCompanyDefaults } from '../utils/company-defaults.js';
 import { TOOL_DEFINITIONS, TOOL_CATEGORIES, META_TOOLS, EVERYDAY_TOOLS } from './tool.definitions.js';
 import { toolBlockReason, toolListed, toolLockedReason } from '../admin/tool-gate.js';
 import { runToolCall, noteToolAudit, noteRawRequest } from '../services/call-log.js';
+import { identifyCall } from '../services/usage.js';
 import { buildTicketCard } from './card.builder.js';
 import { AttachmentError, ingestAttachments, summarize, type FileResult, type ParentOps } from '../services/attachment-ingest.js';
 import { matchWorkType, matchWorkTypeForClient, parseWorkTypeAliases, parseWorkTypeRegions, regionOf } from '../utils/work-type-match.js';
@@ -4724,7 +4725,8 @@ export class AutotaskToolHandler {
     // Admin console "Calls" log (in memory; caller + outcome, never arguments).
     noteToolAudit({
       outcome: entry.outcome, durationMs: entry.durationMs, source: ctx.source,
-      user: ctx.requestingUserEmail,
+      user: ctx.autotaskResourceName ?? ctx.requestingUserEmail ?? (ctx.autotaskResourceId != null ? `resource #${ctx.autotaskResourceId}` : undefined),
+      who: identifyCall(ctx, getRequestAuth()),
       ip: ctx.origin?.forwardedFor ?? ctx.origin?.remoteAddr, userAgent: ctx.origin?.userAgent, error: entry.error,
     });
   }

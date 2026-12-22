@@ -28,6 +28,8 @@ export interface RequestContext {
   origin?: RequestOrigin;
   /** The verified access token this request carried, if any (server-checked, never from client). */
   auth?: TokenAuth;
+  /** The per-request MCP server, so the entry can read the name the client gave when it connected. */
+  server?: { getClientVersion(): { name?: string; title?: string | undefined } | undefined };
 }
 
 const storage = new AsyncLocalStorage<RequestContext>();
@@ -45,6 +47,12 @@ export function getImpersonationResourceId(): number | undefined {
 /** The verified access token of the current request, if it carried one. */
 export function getRequestAuth(): TokenAuth | undefined {
   return storage.getStore()?.auth;
+}
+
+/** Hand the per-request MCP server to the HTTP entry (see RequestContext.server). */
+export function noteRequestServer(server: NonNullable<RequestContext['server']>): void {
+  const s = storage.getStore();
+  if (s) s.server = server;
 }
 
 /** The transport-derived origin for the current async context, if captured. */
