@@ -49,6 +49,14 @@ export interface ApiKeyPolicy {
   writeEntities: string[]; allowDelete: boolean; writeHourlyLimit: number; allowAlerts: boolean;
 }
 export interface UsageRow { mirror: number; live: number; refused: number; writes: number }
+/**
+ * Why a request was refused. WAIT_REASONS are "come back later" answers (the caller did nothing wrong); SENT_REASONS
+ * reached Autotask first, so the request is already counted as live / a write.
+ */
+export type Refusal = 'live_cap' | 'hourly_cap' | 'write_cap' | 'pressure' | 'autotask_busy' | 'autotask_error' | 'mirror_only' | 'not_allowed' | 'bad_request' | 'unavailable' | 'internal';
+export const WAIT_REASONS: ReadonlySet<string> = new Set<Refusal>(['live_cap', 'hourly_cap', 'write_cap', 'pressure', 'autotask_busy']);
+export const SENT_REASONS: ReadonlySet<string> = new Set<Refusal>(['autotask_busy', 'autotask_error']);
+const REFUSAL_KEEP_DAYS = 90;
 const ZERO = (): UsageRow => ({ mirror: 0, live: 0, refused: 0, writes: 0 });
 
 /** One logged write (api_key_write). */
@@ -125,6 +133,8 @@ export class ApiKeyStore {
   /** This hour's counts per key (rate limits), and what is not yet written to api_key_usage. */
   private hour = new Map<number, { hour: number; total: number; live: number; writes: number }>();
   private pending = new Map<string, UsageRow>();
+  private refusals = new Map<string, number>();
+  private lastPrune = 0;
   private timer: NodeJS.Timeout | null = null;
   constructor(private readonly pool: Pool) {}
 
@@ -178,7 +188,7 @@ export class ApiKeyStore {
     return c && c.hour === hourStart() ? { total: c.total, live: c.live, writes: c.writes } : { total: 0, live: 0, writes: 0 };
   }
   /** Count one request: `mirror` / `live` served, `writes` sent to Autotask, or `refused`. */
-  record(id: number, outcome: keyof UsageRow): void {
+  record(id: number, outcome: keyof UsageRow, why?: { reason: Refusal; entity: string }): void {
     const hs = hourStart();
     let c = this.hour.get(id);
     if (!c || c.hour !== hs) { c = { hour: hs, total: 0, live: 0, writes: 0 }; this.hour.set(id, c); }
@@ -188,6 +198,7 @@ export class ApiKeyStore {
     const k = `${id}:${hs}`;
     const p = this.pending.get(k) ?? ZERO();
     p[outcome]++;
+    if (why) { const r = `${id}|${hs}|${why.reason}|${why.entity}`; this.refusals.set(r, (this.refusals.get(r) ?? 0) + 1); }
     this.pending.set(k, p);
     if (!this.timer) { this.timer = setTimeout(() => { this.timer = null; void this.flush(); }, FLUSH_MS); this.timer.unref?.(); }
   }
@@ -195,6 +206,7 @@ export class ApiKeyStore {
   async flush(): Promise<void> {
     const batch = [...this.pending.entries()];
     this.pending.clear();
+    await this.flushRefusals();
     for (const [k, u] of batch) {
       const [id, hs] = k.split(':').map(Number) as [number, number];
       try {
@@ -207,6 +219,22 @@ export class ApiKeyStore {
         const p = this.pending.get(k) ?? ZERO();
         this.pending.set(k, { mirror: p.mirror + u.mirror, live: p.live + u.live, refused: p.refused + u.refused, writes: p.writes + u.writes });
       }
+    }
+  }
+  private async flushRefusals(): Promise<void> {
+    const batch = [...this.refusals.entries()];
+    this.refusals.clear();
+    for (const [k, n] of batch) {
+      const [id, hs, reason, entity] = k.split('|');
+      // Detail only: without the table (migration 0035 not run yet) the totals above still stand.
+      await this.pool.query(
+        `INSERT INTO api_key_refusal (key_id, hour, reason, entity, count) VALUES ($1, to_timestamp($2 / 1000.0), $3, $4, $5)
+         ON CONFLICT (key_id, hour, reason, entity) DO UPDATE SET count = api_key_refusal.count + EXCLUDED.count`,
+        [Number(id), Number(hs), reason, entity, n]).catch(() => undefined);
+    }
+    if (batch.length && Date.now() - this.lastPrune > 6 * 3_600_000) {
+      this.lastPrune = Date.now();
+      await this.pool.query('DELETE FROM api_key_refusal WHERE hour < now() - make_interval(days => $1::int)', [REFUSAL_KEEP_DAYS]).catch(() => undefined);
     }
   }
   /** Last 24 hours per key (written counts plus what is still pending). */

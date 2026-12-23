@@ -51,6 +51,27 @@ beforeEach(() => {
   Object.values(logger).forEach((m: any) => m.mockReset?.());
 });
 
+describe('thread limit (3 requests at once per endpoint)', () => {
+  const threads = () => Promise.resolve({ ok: false, status: 429, headers: { get: () => null }, text: async () => JSON.stringify({ errors: ['The Autotask API thread threshold of 3 threads has been exceeded.'] }) } as any);
+
+  it('a read waits a moment and tries again, with no cooldown for the tenant', async () => {
+    const fetchMock = jest.spyOn(global, 'fetch' as any).mockImplementationOnce(threads).mockImplementation(success);
+    try {
+      process.env.AUTOTASK_READ_RETRIES = '2';
+      await expect(makeClient().get('Companies', 1)).resolves.toEqual({ id: 1 });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally { process.env.AUTOTASK_READ_RETRIES = '0'; fetchMock.mockRestore(); }
+  });
+
+  it('a write is never sent twice', async () => {
+    const fetchMock = jest.spyOn(global, 'fetch' as any).mockImplementation(threads);
+    try {
+      await expect(makeClient().write('PATCH', '/Companies', { id: 1 })).rejects.toThrow(AutotaskRateLimitError);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally { fetchMock.mockRestore(); }
+  });
+});
+
 describe('per-tenant 429 cooldown gate', () => {
   it('fails fast locally (no upstream call) once the tenant has hit a 429', async () => {
     const client = makeClient();

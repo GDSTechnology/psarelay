@@ -280,6 +280,18 @@ describe('ShadowSync', () => {
     expect(r).toMatchObject({ rows: 2, deleted: 1, done: true });
     expect([...store.deleted.get('Contacts')!]).toEqual([2]);
   });
+
+  test('reconcile: the normal sync can run between pages; its calls and new rows do not disturb the walk', async () => {
+    const at = fakeAutotask({ Contacts: [{ id: 1 }, { id: 3 }] });
+    const store = memStore();
+    await store.upsert({ name: 'Contacts' }, [{ id: 1 }, { id: 2 }, { id: 3 }]);
+    const sync = new ShadowSync(at.http, store as any, logger, { maxCallsPerRun: 5, pauseAtPct: 50 });
+    let ran = 0;
+    const r = await sync.reconcile('Contacts', 10, new Date(), async () => { ran++; await store.upsert({ name: 'Contacts' }, [{ id: 99 }]); await sync.runOnce(); });
+    expect(ran).toBe(1);
+    expect(r).toMatchObject({ calls: 1, rows: 2, deleted: 1, done: true });
+    expect([...store.deleted.get('Contacts')!]).toEqual([2]); // 99 arrived during the walk: not judged by it
+  });
 });
 
 describe('shadowRead (search read path)', () => {

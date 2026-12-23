@@ -121,9 +121,17 @@ describe('the report', () => {
   });
   test('service tokens and integration keys: who set them up is a lead', () => {
     const r = usageReportFrom([row({ app: 'Booking app', app_how: 'token' })], [{ name: 'CRM', created_by: 'jo', mirror: 90, live: 5, refused: 3, writes: 2, last_at: '2026-12-22T11:00:00Z' }], [{ name: 'Booking app', created_by: 'sam' }], people, opts);
-    expect(r.apps[0]).toMatchObject({ app: 'CRM', kind: 'integration', how: 'key', calls: 100, errors: 3, changes: 2, live: 7, local: 90, possible: [{ name: 'jo', why: 'created its key' }] });
+    expect(r.apps[0]).toMatchObject({ app: 'CRM', kind: 'integration', how: 'key', calls: 100, errors: 0, changes: 2, live: 7, local: 90, refused: { waits: 0, unexplained: 3, reasons: [] }, possible: [{ name: 'jo', why: 'created its key' }] });
     expect(r.apps[1]!.possible).toEqual([{ name: 'sam', why: 'created its access token' }]);
     expect(r).toMatchObject({ unnamedCalls: 101, totals: { calls: 101 } });
+  });
+  test('refusals: told to wait is not a failure; one Autotask turned down is not counted twice', () => {
+    const key = { name: 'CRM', created_by: 'jo', mirror: 90, live: 5, refused: 9, writes: 0, last_at: null };
+    const refusals = [{ name: 'CRM', reason: 'live_cap', entity: 'Tickets', count: 4 }, { name: 'CRM', reason: 'live_cap', entity: 'Invoices', count: 1 }, { name: 'CRM', reason: 'autotask_error', entity: 'Contacts', count: 2 }, { name: 'Other', reason: 'internal', entity: '', count: 50 }];
+    const a = usageReportFrom([], [key], [], people, { ...opts, refusals }).apps[0]!;
+    expect(a).toMatchObject({ calls: 102, errors: 2 });
+    expect(a.refused).toEqual({ waits: 5, unexplained: 2, reasons: [
+      { reason: 'live_cap', wait: true, count: 5, entities: ['Tickets', 'Invoices'] }, { reason: 'autotask_error', wait: false, count: 2, entities: ['Contacts'] }] });
   });
   test('a caller name saved later applies to earlier calls, but never over an app that was identified', () => {
     setOverride('callers.labels', ['192.0.2.10=Dispatch board', 'python=Report job']);

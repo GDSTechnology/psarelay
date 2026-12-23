@@ -241,6 +241,40 @@ describe('/api/v1', () => {
   });
 });
 
+describe('refusals and live field lists', () => {
+  const miss = { query: async () => ({ ok: false as const, reason: 'stale' as const }) };
+  test('each refusal is counted with its reason and entity', async () => {
+    const s = setup({ key: { allowLive: true, liveHourlyLimit: 1 }, mirror: miss });
+    current = s.deps;
+    const seen: unknown[] = [];
+    const record = s.keys.record.bind(s.keys);
+    s.keys.record = (id, outcome, why) => { if (why) seen.push([outcome, why.reason, why.entity]); record(id, outcome, why); };
+    await call('/api/v1/Companies/query', { body: {} }); // uses the one live call
+    await call('/api/v1/Companies/query', { body: {} });
+    await call('/api/v1/Tickets/query', { body: {} });
+    await call('/api/v1/Companies/query', { body: { filter: 'x' } });
+    await call('/api/v1/some-made-up-text', { body: {} });
+    expect(seen).toEqual([['refused', 'live_cap', 'Companies'], ['refused', 'not_allowed', 'Tickets'], ['refused', 'bad_request', 'Companies'], ['refused', 'bad_request', '']]);
+  });
+  test('an Autotask error is told apart from Autotask being busy', async () => {
+    for (const [message, reason] of [['Autotask POST /Companies/query failed: 500', 'autotask_error'], ['API threshold exceeded (HTTP 429)', 'autotask_busy']] as const) {
+      const s = setup({ key: { allowLive: true }, mirror: miss });
+      current = { ...s.deps, live: async () => ({ ...(await s.deps.live()), rawRequest: async () => { throw new Error(message); } }) };
+      let why = '';
+      s.keys.record = (_id, _o, w) => { if (w) why = w.reason; };
+      await call('/api/v1/Companies/query', { body: {} });
+      expect(why).toBe(reason);
+    }
+  });
+  test('userDefinedFields in IncludeFields: Autotask gets no field list, the answer still has only what was asked', async () => {
+    const s = setup({ key: { allowLive: true }, mirror: miss });
+    current = s.deps;
+    const r = await call('/api/v1/Companies/query', { body: { MaxRecords: 50, IncludeFields: ['companyName', 'userDefinedFields'] } });
+    expect((s.upstream[0]!.body as Record<string, unknown>).IncludeFields).toBeUndefined();
+    expect((await json(r)).items).toEqual([{ id: 1, companyName: 'Live Co' }]);
+  });
+});
+
 describe('mirror reads', () => {
   const rt = (serveReads: boolean, ageSeconds = 10) => ({
     serveReads, maxAgeSeconds: 900, sync: { writtenWithin: () => false, isDirty: () => false },

@@ -395,6 +395,12 @@ const APP_HOW = {
   declared: 'The app says so on every call', rule: 'Named by you (Settings → Caller names)', token: 'Known by its access token',
   client: 'The name the app gave when it connected', guess: 'The app sent no name', key: 'Known by its integration key',
 };
+const REFUSED_WHY = {
+  live_cap: 'its hourly limit of live Autotask calls was used up', hourly_cap: 'its hourly limit was used up', write_cap: 'its hourly limit of changes was used up',
+  pressure: 'Autotask was under load', autotask_busy: 'Autotask asked PSArelay to slow down', autotask_error: 'Autotask answered with an error',
+  mirror_only: 'the key may not read Autotask live, and the mirror had no answer', not_allowed: 'the key is not allowed to do this', bad_request: 'the request was not valid',
+  unavailable: 'PSArelay could not serve it at that moment', internal: 'PSArelay had an internal error',
+};
 const PERSON_HOW = {
   verified: ['Signed in', 'ok', 'Signed in, or used an access token issued to them'],
   vouched: ['Named by a trusted app', '', 'An app whose access token is trusted to name people'],
@@ -407,6 +413,9 @@ async function usagePage(body) {
   const how = (k) => h('span', { class: `badge ${PERSON_HOW[k][1]}`, title: PERSON_HOW[k][2] }, PERSON_HOW[k][0]);
   const tool = (t) => t.replace(/^autotask_/, '');
   const errs = (n) => (n ? h('span', { class: 'badge bad' }, fmt(n)) : '0');
+  const failed = (a) => { const r = a.refused; return [errs(a.errors),
+    r && r.waits ? h('div', { class: 'muted', style: 'white-space:nowrap', title: 'Asked to come back later (a limit, or Autotask was busy)' }, `${fmt(r.waits)} told to wait`) : null,
+    r && r.unexplained ? h('div', { class: 'muted', style: 'white-space:nowrap', title: 'Refused before PSArelay recorded why' }, `${fmt(r.unexplained)} older`) : null]; };
   const pct = (t) => { const n = t.live + t.local; return n ? `${Math.round((t.local / n) * 100)}%` : '—'; };
 
   /** Name an app that sent no name: a "Caller names" rule for its address (or its client name). */
@@ -436,6 +445,8 @@ async function usagePage(body) {
     a.people.length > 4 ? h('div', null, h('strong', null, 'People: '), a.people.map((p) => `${p.name} (${fmt(p.calls)})`).join(', ')) : null,
     a.addresses.length ? h('div', null, h('strong', null, 'From: '), h('span', { class: 'mono' }, a.addresses.join(', '))) : null,
     a.clients.length ? h('div', null, h('strong', null, 'Client: '), h('span', { class: 'mono' }, a.clients.join(', '))) : null,
+    a.refused ? a.refused.reasons.map((r) => h('div', null, h('strong', null, r.wait ? 'Told to wait: ' : 'Failed: '), `${fmt(r.count)}, ${REFUSED_WHY[r.reason] || r.reason}`, r.entities.length ? ` (${r.entities.join(', ')})` : '')) : null,
+    a.refused && a.refused.unexplained ? h('div', null, `${fmt(a.refused.unexplained)} more were refused before PSArelay recorded why.`) : null,
     a.kind === 'integration' ? h('div', null, 'Uses the integration API. Its limits and recent changes are on the ', h('a', { href: '#/integrations' }, 'Integrations'), ' page.') : null);
 
   async function draw() {
@@ -454,7 +465,7 @@ async function usagePage(body) {
       return [h('tr', null,
         h('td', null, h('strong', null, a.app), h('div', { class: 'muted', style: 'font-size:12px' }, APP_HOW[a.how])),
         h('td', null, whoCell(a)),
-        h('td', { class: 'num' }, fmt(a.calls)), h('td', { class: 'num' }, fmt(a.changes)), h('td', { class: 'num' }, errs(a.errors)),
+        h('td', { class: 'num' }, fmt(a.calls)), h('td', { class: 'num' }, fmt(a.changes)), h('td', { class: 'num' }, failed(a)),
         h('td', { class: 'num' }, fmt(a.live), a.live + a.local ? h('div', { class: 'muted' }, `${pct(a)} local`) : null),
         h('td', null, ago(a.lastAt)),
         h('td', null, h('div', { class: 'row', style: 'gap:6px;flex-wrap:nowrap' }, btn, a.how === 'guess' && (a.addresses[0] || a.clients[0]) ? h('button', { class: 'small primary', type: 'button', style: 'white-space:nowrap', onclick: () => nameApp(a) }, 'Name it') : null))), detail];
@@ -472,7 +483,7 @@ async function usagePage(body) {
         h('section', { class: 'panel' }, h('h2', null, 'Autotask calls'), h('div', { class: 'stat' }, fmt(r.totals.live), r.totals.live + r.totals.local ? h('small', null, ` ${pct(r.totals)} answered locally`) : null))),
       h('section', { class: 'panel' }, h('h2', null, 'Applications'),
         r.apps.length ? h('div', { class: 'table-wrap' }, h('table', null,
-          h('thead', null, h('tr', null, h('th', null, 'Application'), h('th', null, 'Who'), h('th', { class: 'num' }, 'Calls'), h('th', { class: 'num', title: 'Changes made in Autotask' }, 'Changes'), h('th', { class: 'num', title: 'Failed or refused' }, 'Failed'), h('th', { class: 'num' }, 'Autotask calls'), h('th', null, 'Last used'), h('th', null, ''))),
+          h('thead', null, h('tr', null, h('th', null, 'Application'), h('th', null, 'Who'), h('th', { class: 'num' }, 'Calls'), h('th', { class: 'num', title: 'Changes made in Autotask' }, 'Changes'), h('th', { class: 'num', title: 'Failed or not allowed. Requests told to wait are shown apart.' }, 'Failed'), h('th', { class: 'num' }, 'Autotask calls'), h('th', null, 'Last used'), h('th', null, ''))),
           h('tbody', null, appRows))) : h('p', { class: 'muted' }, 'Nothing used PSArelay in this period.')),
       h('section', { class: 'panel' }, h('h2', null, 'People'),
         r.people.length ? h('div', { class: 'table-wrap' }, h('table', null,

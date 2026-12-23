@@ -5,6 +5,7 @@
 import type { Pool } from 'pg';
 import type { Logger } from '../utils/logger.js';
 import { returnUsage, ruleFor, setUsageRecording, takeUsage, type AppHow, type PersonHow, type UsageRow } from '../services/usage.js';
+import { SENT_REASONS, WAIT_REASONS } from '../integrations/api-keys.js';
 import { notAPerson } from '../security/m365.js';
 
 type Queryable = Pick<Pool, 'query'>;
@@ -65,6 +66,10 @@ export async function flushUsage(): Promise<void> { if (activeFlush) await activ
 export interface UsageDbRow { app: string; app_how: AppHow; person: string; person_how: PersonHow | ''; address: string; client: string; tool: string; calls: number; errors: number; changes: number; live: number; local: number; last_at: string | Date }
 export interface KeyUsageRow { name: string; created_by: string; mirror: number; live: number; refused: number; writes: number; last_at: string | Date | null }
 export interface TokenRow { name: string; created_by: string }
+export interface KeyRefusalRow { name: string; reason: string; entity: string; count: number }
+/** Refused requests of an integration key: "wait" answers, and those from before reasons were recorded (0035). */
+export interface Refusals { waits: number; unexplained: number; reasons: Array<{ reason: string; wait: boolean; count: number; entities: string[] }> }
+
 interface Totals { calls: number; errors: number; changes: number; live: number; local: number; lastAt: string }
 export interface UsagePerson extends Totals { key: string; name: string; email: string | null; how: PersonHow;
   /** Calls where an app only said it was this person. */
@@ -77,6 +82,8 @@ export interface UsageApp extends Totals {
   /** Who might be behind the unnamed calls, and why. Never a fact. */
   possible: Array<{ name: string; why: string }>;
   addresses: string[]; clients: string[]; topTools: Array<{ tool: string; calls: number }>;
+  /** Integration keys only: requests PSArelay did not answer, and why. */
+  refused?: Refusals;
 }
 export interface AppUsageReport { days: number; recordingSince: string | null; totals: Totals; apps: UsageApp[]; people: UsagePerson[]; unnamedCalls: number }
 
@@ -94,7 +101,8 @@ const HOSTED = /chatgpt|claude$|copilot|grok|gemini/i;
 const SHARED_ADDRESS = /^(::ffff:)?(127\.|172\.(1[6-9]|2\d|3[01])\.)|^::1$/;
 const MAX_POSSIBLE = 3;
 
-export function usageReportFrom(rows: UsageDbRow[], keys: KeyUsageRow[], tokens: TokenRow[], resources: Array<Record<string, any>>, o: { days: number; recordingSince: string | null; nameApp?: typeof ruleFor }): AppUsageReport {
+export function usageReportFrom(rows: UsageDbRow[], keys: KeyUsageRow[], tokens: TokenRow[], resources: Array<Record<string, any>>, o: { days: number; recordingSince: string | null; nameApp?: typeof ruleFor; refusals?: KeyRefusalRow[] }): AppUsageReport {
+  const refusals = o.refusals ?? [];
   const nameApp = o.nameApp ?? ruleFor;
   const byId = new Map(resources.map((r) => [Number(r.id), r]));
   const byMail = new Map<string, number>();
@@ -154,10 +162,20 @@ export function usageReportFrom(rows: UsageDbRow[], keys: KeyUsageRow[], tokens:
     };
   });
   for (const k of keys) {
-    const t: Totals = { calls: num(k.mirror) + num(k.live) + num(k.refused) + num(k.writes), errors: num(k.refused), changes: num(k.writes), live: num(k.live) + num(k.writes), local: num(k.mirror), lastAt: isoOf(k.last_at) };
+    const why = refusals.filter((r) => r.name === k.name);
+    const sum = (f: (r: KeyRefusalRow) => boolean) => why.filter(f).reduce((n, r) => n + num(r.count), 0);
+    const waits = sum((r) => WAIT_REASONS.has(r.reason)), known = sum(() => true);
+    const byReason = new Map<string, KeyRefusalRow[]>();
+    for (const r of why) byReason.set(r.reason, [...(byReason.get(r.reason) ?? []), r]);
+    const refused: Refusals = {
+      waits, unexplained: Math.max(0, num(k.refused) - known),
+      reasons: [...byReason].map(([reason, l]) => ({ reason, wait: WAIT_REASONS.has(reason), count: l.reduce((n, r) => n + num(r.count), 0), entities: l.filter((r) => r.entity).sort((x, y) => num(y.count) - num(x.count)).slice(0, 12).map((r) => r.entity) })).sort((x, y) => y.count - x.count),
+    };
+    // A request Autotask itself turned down is already counted as live / a write.
+    const t: Totals = { calls: num(k.mirror) + num(k.live) + num(k.refused) + num(k.writes) - sum((r) => SENT_REASONS.has(r.reason)), errors: known - waits, changes: num(k.writes), live: num(k.live) + num(k.writes), local: num(k.mirror), lastAt: isoOf(k.last_at) };
     if (!t.calls) continue;
     addTo(totals, t);
-    outApps.push({ app: k.name, kind: 'integration', how: 'key', ...t, people: [], unnamedCalls: t.calls, possible: [{ name: k.created_by, why: 'created its key' }], addresses: [], clients: [], topTools: [] });
+    outApps.push({ app: k.name, kind: 'integration', how: 'key', ...t, people: [], unnamedCalls: t.calls, possible: [{ name: k.created_by, why: 'created its key' }], addresses: [], clients: [], topTools: [], refused });
   }
   outApps.sort((x, y) => y.calls - x.calls);
   return {
@@ -179,7 +197,7 @@ export async function resourceNames(db: Queryable): Promise<Map<number, string>>
 export async function appUsageReport(db: Queryable, days: number): Promise<AppUsageReport> {
   await flushUsage().catch(() => undefined);
   const q = <T extends Record<string, any>>(sql: string, p: unknown[] = []) => db.query<T>(sql, p).then((r) => r.rows);
-  const [rows, since, keys, tokens, resources] = await Promise.all([
+  const [rows, since, keys, tokens, resources, refusals] = await Promise.all([
     q<UsageDbRow>(`SELECT app, app_how, person, person_how, address, client, tool, sum(calls)::int AS calls, sum(errors)::int AS errors, sum(changes)::int AS changes,
                           sum(live)::int AS live, sum(local)::int AS local, max(last_at) AS last_at
                      FROM mcp_usage_hour WHERE hour > now() - make_interval(days => $1::int) GROUP BY 1, 2, 3, 4, 5, 6, 7`, [days]),
@@ -190,8 +208,10 @@ export async function appUsageReport(db: Queryable, days: number): Promise<AppUs
                       FROM api_key_usage u JOIN api_key k ON k.id = u.key_id WHERE u.hour > now() - make_interval(days => $1::int) GROUP BY k.id, k.name, k.created_by, k.last_used_at`, [days]).catch(() => []),
     q<TokenRow>('SELECT DISTINCT name, created_by FROM mcp_token WHERE oauth_client_id IS NULL').catch(() => []),
     q<{ data: Record<string, any> }>(`SELECT data FROM shadow_record WHERE entity = 'Resources' AND deleted_at IS NULL`).catch(() => []),
+    q<KeyRefusalRow>(`SELECT k.name, r.reason, r.entity, sum(r.count)::int AS count FROM api_key_refusal r JOIN api_key k ON k.id = r.key_id
+                       WHERE r.hour > now() - make_interval(days => $1::int) GROUP BY 1, 2, 3`, [days]).catch(() => []),
   ]);
-  return usageReportFrom(rows, keys, tokens, resources.map((r) => r.data), { days, recordingSince: since[0]?.at ? new Date(since[0].at).toISOString() : null });
+  return usageReportFrom(rows, keys, tokens, resources.map((r) => r.data), { days, recordingSince: since[0]?.at ? new Date(since[0].at).toISOString() : null, refusals });
 }
 
 /** One CSV row per application and person (calls that named nobody have an empty person). */

@@ -1759,6 +1759,8 @@ export async function startAdminConsole(opts: AdminConsoleOptions): Promise<Admi
       getNotifier().setChannels(parseStoredChannels(saved[NOTIFY_SETTING_KEY]));
       delete saved[NOTIFY_SETTING_KEY];
       delete saved[SLA_SETTING_KEY]; // SLA credit settings + the mail app's sealed secret: read by SlaStore
+      // The delete and edit watches keep their own state in the same table; it is not a setting.
+      for (const k of Object.keys(saved)) if (k.startsWith('audit.') && !settingDef(k)) delete saved[k];
       const dropped = loadOverrides(saved);
       if (dropped.length) opts.logger.warn(`admin: ignored invalid saved setting(s): ${dropped.join(', ')}`);
       applySettings();

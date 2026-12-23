@@ -334,8 +334,12 @@ export class ShadowSync {
     return { entity: e.name, mode: 'full', calls: this.calls - before, rows, done: complete, deleted };
   }
 
-  /** Catch deletions in a big table: id-only walk, rows Autotask no longer returns are marked deleted. */
-  async reconcile(entityName: string, maxCalls: number, now: Date = new Date()): Promise<EntityReport> {
+  /**
+   * Catch deletions in a big table: id-only walk, rows Autotask no longer returns are marked deleted. A walk can take
+   * longer than the mirror's trusted age, so `between` runs before each page: the caller keeps the normal sync going
+   * there (it may call runOnce; this walk's own budget is kept apart).
+   */
+  async reconcile(entityName: string, maxCalls: number, now: Date = new Date(), between?: () => Promise<void>): Promise<EntityReport> {
     const e = shadowEntity(entityName);
     if (!e) throw new Error(`Not a shadow entity: ${entityName}`);
     const saved = this.opts.maxCallsPerRun;
@@ -343,15 +347,22 @@ export class ShadowSync {
     this.calls = 0;
     try {
       const seen = new Set<number>();
+      // Only rows held before the walk can be judged by it: a sync in between may add rows it has already passed.
+      const held = await this.store.liveIds(e.name);
       let cursor = 0, complete = false;
       while (this.budgetLeft() > 0) {
+        if (between) {
+          const mine = this.calls;
+          (this.opts as { maxCallsPerRun: number }).maxCallsPerRun = saved;
+          try { await between(); } finally { this.calls = mine; (this.opts as { maxCallsPerRun: number }).maxCallsPerRun = maxCalls; }
+        }
         const page = await this.page(e, [{ op: 'gt', field: 'id', value: cursor }], ['id']);
         for (const r of page) seen.add(Number(r.id));
         if (page.length) cursor = Math.max(...page.map((r) => Number(r.id)));
         if (page.length < PAGE) { complete = true; break; }
       }
       let deleted = 0;
-      if (complete) deleted = await this.store.markDeleted(e.name, (await this.store.liveIds(e.name)).filter((id) => !seen.has(id)));
+      if (complete) deleted = await this.store.markDeleted(e.name, held.filter((id) => !seen.has(id)));
       await this.store.saveState(e.name, { ...(complete ? { last_reconcile_at: now } : {}), apiCalls: this.calls });
       return { entity: e.name, mode: 'full', calls: this.calls, rows: seen.size, done: complete, deleted };
     } finally {

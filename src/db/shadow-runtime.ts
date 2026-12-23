@@ -120,6 +120,7 @@ export function initShadow(service: AutotaskService, logger: Logger, env: NodeJS
   const reconcileHour = intEnv(env.MCP_PG_SHADOW_RECONCILE_HOUR_UTC, 7);
   const verifyHour = intEnv(env.MCP_PG_SHADOW_VERIFY_HOUR_UTC, 8);
   const verifySample = Math.min(Math.max(intEnv(env.MCP_PG_SHADOW_VERIFY_SAMPLE, 10), 1), 50);
+  const intervalMs = Math.max(30, intEnv(env.MCP_PG_SHADOW_INTERVAL_SECONDS, 300)) * 1000;
   let lastVerify: VerifyReport | null = null;
   let last: { at: string; report: RunReport } | null = null;
   let running = false;
@@ -201,11 +202,19 @@ export function initShadow(service: AutotaskService, logger: Logger, env: NodeJS
           else if (!run.skipped) logger.info(`edit watch: ${run.calls} call(s), ${run.ticketsRead} ticket histories read${run.waiting ? `, ${run.waiting} waiting for the next run` : ''}${run.alerted ? `, ${run.alerted} alert(s)` : ''}`);
         }
         // Nightly deletion sweep for the big tables, once per day in the configured hour.
+        // It takes longer than the mirror's trusted age (~45 min for ~900 calls), so the normal sync keeps running in
+        // between: without that every read went to Autotask for half an hour each night.
         if (!report.skipped && now.getUTCHours() === reconcileHour) {
+          let lastSync = Date.now();
+          const keepFresh = async () => {
+            if (Date.now() - lastSync < intervalMs) return;
+            lastSync = Date.now();
+            await sync.runOnce(new Date()).catch((err) => logger.warn('shadow sync during the nightly sweep failed (continuing)', err));
+          };
           for (const e of SHADOW_ENTITIES.filter((x) => x.watermarkField)) {
             const st = await store.getState(e.name);
             if (st?.backfill_done && (!st.last_reconcile_at || now.getTime() - new Date(st.last_reconcile_at).getTime() > 20 * 3600_000)) {
-              report.entities.push(await runJob('shadow sync', () => sync.reconcile(e.name, 600, now)));
+              report.entities.push(await runJob('shadow sync', () => sync.reconcile(e.name, 600, now, keepFresh)));
             }
           }
         }
@@ -228,7 +237,6 @@ export function initShadow(service: AutotaskService, logger: Logger, env: NodeJS
     if (w) sync.markDirty(w.entity, w.id);
   });
 
-  const intervalMs = Math.max(30, intEnv(env.MCP_PG_SHADOW_INTERVAL_SECONDS, 300)) * 1000;
   const first = setTimeout(() => { if (runtime?.syncEnabled !== false) void tick(); }, 15_000);
   const timer = setInterval(() => { if (runtime?.syncEnabled !== false) void tick(); }, intervalMs);
   first.unref?.(); timer.unref?.();

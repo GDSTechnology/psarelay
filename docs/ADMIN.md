@@ -776,6 +776,11 @@ evidence first:
 7. nothing: *Unnamed Node.js app at 192.0.2.10*. **Name it** names that address, past calls included. Several unnamed
    apps at one address can't be told apart, so give each its own access token.
 
+**Failed** counts requests that went wrong or were not allowed. For integration keys, requests told to come back later
+(an hourly limit, or Autotask was busy) are shown apart as *told to wait*: many of those mean the app asks for more than
+its limit allows. **Details** lists each reason and the datasets it concerns. *Older* means refused before PSArelay
+recorded reasons (`api_key_refusal`, migration 0035).
+
 **People.** Each name says how sure it is: **Signed in** (or a token issued to them), **Named by a trusted app** (a
 delegate token), or **Not verified** (the app gave the name and PSArelay could not check it). The same person is one row,
 whether they signed in or were named by email.

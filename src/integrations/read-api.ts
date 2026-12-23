@@ -34,7 +34,7 @@ import type { MirrorGetResult, MirrorQueryResult } from '../db/shadow-runtime.js
 import type { ShadowFilter } from '../db/shadow-sql.js';
 import { runJob } from '../services/call-log.js';
 import type { Freshness } from '../db/shadow-store.js';
-import { WRITE_CHILD, writableEntity, type ApiKeyAuth, type ApiKeyStore } from './api-keys.js';
+import { WAIT_REASONS, WRITE_CHILD, writableEntity, type ApiKeyAuth, type ApiKeyStore, type Refusal } from './api-keys.js';
 import type { Logger } from '../utils/logger.js';
 import { postIntegrationAlert } from '../services/integration-alerts.js';
 
@@ -141,6 +141,31 @@ function send(res: ServerResponse, status: number, body: unknown, headers: Recor
 }
 const secondsToNextHour = () => 3600 - Math.floor((Date.now() % 3_600_000) / 1000);
 
+/** Why a request was refused, for the usage counts. */
+export function refusalReason(err: unknown): Refusal {
+  if (!(err instanceof ApiError)) return 'internal';
+  const live = err.extra.live;
+  if (live === 'live_cap' || live === 'pressure') return live;
+  if (live === 'live_off') return 'mirror_only';
+  if (err.headers['X-PSArelay-Source'] === 'live') return err.status === 503 ? 'autotask_busy' : 'autotask_error';
+  if (err.status === 429) return err.extra.cap === 'writes' ? 'write_cap' : 'hourly_cap';
+  if (err.status === 401 || err.status === 403) return 'not_allowed';
+  return err.status >= 500 ? 'unavailable' : 'bad_request';
+}
+/** The entity a path names, when it is one PSArelay knows (never free text: it becomes a counter's key). */
+function entityOf(pathname: string): string {
+  const name = /^\/api\/v1\/([A-Za-z]{1,60})(?:\/|$)/.exec(pathname)?.[1];
+  return name ? shadowEntity(name)?.name ?? writableEntity(name) ?? '' : '';
+}
+/** A refusal the caller or Autotask caused, in the log once an hour per key, reason and entity (caps are only counted). */
+function noteRefusal(key: ApiKeyAuth, reason: Refusal, entity: string, err: unknown, deps: ReadApiDeps): void {
+  if (WAIT_REASONS.has(reason) || reason === 'internal') return;
+  const line = `refused|${key.id}|${reason}|${entity}`, now = Date.now();
+  if (now - (missesLogged.get(line) ?? 0) < 3_600_000) return;
+  missesLogged.set(line, now);
+  deps.logger?.warn(`Integration API: key "${key.name}" ${entity} refused (${reason}): ${(err as Error).message.slice(0, 300)}`);
+}
+
 export async function handleReadApi(req: IncomingMessage, res: ServerResponse, url: URL, deps: ReadApiDeps): Promise<void> {
   let key: ApiKeyAuth | null = null;
   try {
@@ -158,7 +183,11 @@ export async function handleReadApi(req: IncomingMessage, res: ServerResponse, u
     const who = key;
     return await runJob(`integration: ${who.name}`, () => route(req, res, url, who, deps));
   } catch (err) {
-    if (key) deps.keys?.record(key.id, 'refused');
+    if (key) {
+      const reason = refusalReason(err), entity = entityOf(url.pathname);
+      deps.keys?.record(key.id, 'refused', { reason, entity });
+      noteRefusal(key, reason, entity, err, deps);
+    }
     if (err instanceof ApiError) return send(res, err.status, { error: err.message, ...err.extra }, err.headers);
     deps.logger?.error('Integration API request failed', err);
     return send(res, 500, { error: 'Internal error.' });
@@ -272,8 +301,11 @@ async function query(req: IncomingMessage, res: ServerResponse, key: ApiKeyAuth,
   mayGoLive(key, m.reason, deps);
   const http = await deps.live();
   deps.keys!.record(key.id, 'live'); // counted before the call: a failed Autotask call still spent the budget
+  // "userDefinedFields" is part of every record but not a field Autotask lists, so a field list naming it is sent to the
+  // mirror only: Autotask gets no list then, and the fields asked for are picked out of its answer below.
+  const sendFields = fields && !fields.some((f) => f.toLowerCase() === 'userdefinedfields') ? fields : undefined;
   const r = await liveCall(() => http.rawRequest<{ items?: Array<Record<string, unknown>>; pageDetails?: { nextPageUrl?: string | null } }>('POST', `/${entity}/query`,
-    { filter: filter.length ? filter : [{ op: 'gte', field: 'id', value: 0 }], MaxRecords: limit, ...(fields ? { IncludeFields: fields } : {}) }));
+    { filter: filter.length ? filter : [{ op: 'gte', field: 'id', value: 0 }], MaxRecords: limit, ...(sendFields ? { IncludeFields: sendFields } : {}) }));
   const items = project(r?.items ?? [], fields);
   const lh = labels ? await withLabels(entity, items, deps) : {};
   send(res, 200, { items, pageDetails: { count: items.length, requestCount: limit, prevPageUrl: null, nextPageUrl: null }, hasMore: !!r?.pageDetails?.nextPageUrl },
@@ -414,7 +446,7 @@ async function write(req: IncomingMessage, res: ServerResponse, key: ApiKeyAuth,
 
   if (deps.keys!.current(key.id).writes >= key.writeHourlyLimit) {
     const wait = secondsToNextHour();
-    throw new ApiError(429, `This key's hourly write cap (${key.writeHourlyLimit}) is used up.`, { retryAfterSeconds: wait }, { 'Retry-After': String(wait) });
+    throw new ApiError(429, `This key's hourly write cap (${key.writeHourlyLimit}) is used up.`, { retryAfterSeconds: wait, cap: 'writes' }, { 'Retry-After': String(wait) });
   }
   const p = deps.pressure();
   if (p.level === 'stop') {
