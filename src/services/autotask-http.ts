@@ -567,7 +567,7 @@ export class AutotaskHttpClient {
     path: string,
     body?: any,
     isZoneRetry = false,
-    opts: { allowEmptyBody?: boolean } = {}
+    opts: { allowEmptyBody?: boolean; threadRetry?: boolean } = {}
   ): Promise<{ value: T; bytes: number }> {
     // Spec §24 (upstream-guard.ts): tenant + per-caller caps, then the endpoint gate; a READ that
     // fails transiently (network, timeout, 502/503/504) is retried with jittered
@@ -581,7 +581,7 @@ export class AutotaskHttpClient {
       try {
         const release = await acquireEndpointSlot(`${tenant} ${ep}`);
         try {
-          const out = await this.sendUngated<T>(method, path, body, isZoneRetry, opts);
+          const out = await this.sendUngated<T>(method, path, body, isZoneRetry, { ...opts, threadRetry: attempt < tries });
           recordSuccess(tenant, ep);
           return out;
         } finally {
@@ -591,6 +591,13 @@ export class AutotaskHttpClient {
         err = e;
       } finally {
         releaseUpstream();
+      }
+      // Too many requests at once on this endpoint (other programs may share the API user): a slot frees within moments.
+      if ((err as { threadLimited?: boolean })?.threadLimited && attempt < tries) {
+        const wait = 1000 * (attempt + 1) + Math.floor(Math.random() * 500);
+        this.logger.warn(`Autotask ${method} ${path.split('?')[0]}: thread limit reached; retry ${attempt + 1}/${tries} in ${wait} ms`);
+        await new Promise((r) => setTimeout(r, wait));
+        continue;
       }
       const transient = isTransient(err);
       if (transient) { const st = (err as { status?: unknown })?.status; recordTransientFailure(tenant, ep, err instanceof Error ? err.message : String(err), Date.now(), typeof st === 'number' ? st : undefined); }
@@ -607,7 +614,7 @@ export class AutotaskHttpClient {
     path: string,
     body?: unknown,
     isZoneRetry = false,
-    opts: { allowEmptyBody?: boolean } = {}
+    opts: { allowEmptyBody?: boolean; threadRetry?: boolean } = {}
   ): Promise<{ value: T; bytes: number }> {
     // Cooldown gate: while this tenant is inside a known 429 window, fail
     // fast locally instead of sending more requests upstream. See
@@ -711,6 +718,9 @@ export class AutotaskHttpClient {
       }
       if (response.status === 429) {
         recordRateLimited(cooldownKey);
+        // The THREAD limit (3 at once per endpoint) is not the hourly threshold: a read waits a moment and tries again,
+        // without putting the whole tenant in a cooldown. Out of retries, or a write → handled like any 429.
+        if (opts.threadRetry && /thread threshold/i.test(detail)) throw Object.assign(new Error(`Autotask thread limit: ${detail}`), { status: 429, threadLimited: true });
         const retryAfter = parseRetryAfter(response.headers.get('retry-after'));
         // Arm the per-tenant cooldown gate so any further calls (including
         // LLM retry-spam and mapping-cache lookups) fail fast locally until

@@ -13,7 +13,23 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
-## Unreleased — 2026-12-22 — Usage: which applications and people use PSArelay
+## Unreleased — 2026-12-22 — Fewer failed calls, and why the rest failed
+
+- **Why:** the Usage page showed thousands of failed calls with no reason. Most were "wait" answers (a key's hourly limit),
+  and the rest had causes in PSArelay.
+- **Nightly deletion sweep:** the 5-minute sync now keeps running during it. The sweep took longer than the mirror's
+  trusted age (15 minutes), so for about half an hour each night every read went to Autotask.
+- **Live reads that ask for `userDefinedFields`:** Autotask gets no field list then, because that name is not a field it
+  lists; the reply still holds only the fields asked for.
+- **Autotask's thread limit** (3 requests at once per endpoint): a read waits a second or two and tries again. It used to
+  fail and put the whole tenant in a 60-second cooldown. Writes are never sent twice.
+- **Usage → Failed:** requests told to wait are shown apart from failures, and *Details* names the reason and the
+  datasets. Migration 0035 (`api_key_refusal`): counts per key, hour, reason and entity, kept 90 days. Refusals from
+  before it are shown as *older*. A request Autotask turned down is no longer counted twice.
+- **Log:** integration requests that fail are logged with Autotask's message (once an hour per key, reason and entity).
+  The "ignored invalid saved setting(s): audit…" warning, repeated every minute, is gone.
+
+## v6.43.0 — 2026-12-22 — Usage: which applications and people use PSArelay
 
 - **Why:** the console showed most callers as "unknown · node", for the last hour only. The name a client gives when it
   connects was thrown away, a signed-in person never reached the console, and integration keys were not in the list.

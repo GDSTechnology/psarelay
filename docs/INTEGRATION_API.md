@@ -62,6 +62,11 @@ Rows come back in **ascending id order**, from the mirror and from Autotask alik
 500). While `hasMore` is true, ask again with `{ "op": "gt", "field": "id", "value": <last id> }` added.
 `pageDetails.nextPageUrl` is always `null`, because Autotask's own paging link is never passed on.
 
+### User-defined fields
+
+Put `userDefinedFields` in `IncludeFields` to get them. When such a query is answered live, Autotask is asked for the
+whole record (that name is not a field it lists); the reply still holds only the fields you asked for.
+
 ### Picklist labels
 
 Picklist fields hold ids (`Companies.companyType` 1, `Tickets.status` 5 …). For a CRM or report that shows them,
