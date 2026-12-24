@@ -2530,8 +2530,90 @@ export const TOOL_DEFINITIONS: McpTool[] = [
     annotations: { title: 'Export project blueprint', readOnlyHint: true }
   },
   {
+    name: 'autotask_list_holidays',
+    description: 'Company holidays entered in Autotask, per holiday set: name, date (YYYY-MM-DD) and weekday, which internal locations use the set (inUse, usedBy), which set is the default location\'s (isDefault, defaultHolidaySetID), how many each year has, and what this year and next year still miss (missing). Default: this year; use year, or from / to for a range.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        year: { type: 'number', description: 'Calendar year (default this year)' },
+        from: { type: 'string', description: 'First day, YYYY-MM-DD (instead of year)' },
+        to: { type: 'string', description: 'Last day, YYYY-MM-DD (default: no end when from is given)' },
+        holidaySetID: { type: 'number', description: 'Only this holiday set' }
+      }
+    },
+    annotations: { title: 'List holidays', readOnlyHint: true }
+  },
+  {
+    name: 'autotask_setup_holiday_year',
+    description: 'Set up a year of holidays in Autotask, which never carries them over. Follows the last year entered: works out each new date (last Monday of May…; Saturday → Friday, Sunday → Monday), keeps the names with the new year ("Mem-Day-2026" → "Mem-Day-2027", unique as Autotask requires), skips what is there, and includes the next New Year\'s Day. Days it can\'t work out come back in needsDecision and are never guessed. DRY RUN by default: show the user the list, then call again with the same values, dryRun:false and the preview\'s planHash. Nothing else is written.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        year: { type: 'number', description: 'Year to set up (default next year)' },
+        holidaySetID: { type: 'number', description: 'Holiday set (default: the default location\'s)' },
+        sourceYear: { type: 'number', description: 'Year to follow (default: the latest earlier year with holidays)' },
+        naming: { type: 'string', enum: ['keep', 'standard'], description: 'keep (default) = your own names with the new year; standard = "Memorial-Day-2027"' },
+        changes: {
+          type: 'array', description: 'Changes to the list, one per holiday',
+          items: {
+            type: 'object',
+            properties: {
+              holiday: { type: 'string', description: 'The holiday ("Christmas Day", "christmas-day"), or last year\'s name' },
+              date: { type: 'string', description: 'Another date, YYYY-MM-DD' },
+              name: { type: 'string', description: 'Another name' },
+              skip: { type: 'boolean', description: 'Leave it out' }
+            },
+            required: ['holiday']
+          }
+        },
+        add: {
+          type: 'array', description: 'Extra days off',
+          items: { type: 'object', properties: { name: { type: 'string', description: 'Event-Day-Year, e.g. "Founders-Day-2027"' }, date: { type: 'string', description: 'YYYY-MM-DD' } }, required: ['name', 'date'] }
+        },
+        dryRun: { type: 'boolean', description: 'Default true: preview only' },
+        planHash: { type: 'string', description: 'From the preview the user approved; needed with dryRun:false' }
+      }
+    },
+    annotations: { title: 'Set up holiday year', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true }
+  },
+  {
+    name: 'autotask_create_holiday',
+    description: 'Add one holiday to a holiday set. Refuses (nothing written) a name already used in any year or set (Autotask needs unique names; the usual form is Event-Day-Year, "Memorial-Day-2027") and a day the set already has. For a whole year use autotask_setup_holiday_year.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Unique name, e.g. "Memorial-Day-2027"' },
+        date: { type: 'string', description: 'YYYY-MM-DD' },
+        holidaySetID: { type: 'number', description: 'Holiday set (default: the default location\'s)' }
+      },
+      required: ['name', 'date']
+    },
+    annotations: { title: 'Create holiday', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true }
+  },
+  {
+    name: 'autotask_update_holiday',
+    description: 'Rename a holiday, move it to another day, or move it to another holiday set. Give only what changes. Same checks as autotask_create_holiday; the reply shows the old and new values.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'number', description: 'Holiday id (autotask_list_holidays)' },
+        name: { type: 'string', description: 'New name (unique)' },
+        date: { type: 'string', description: 'New date, YYYY-MM-DD' },
+        holidaySetID: { type: 'number', description: 'Move to this holiday set' }
+      },
+      required: ['id']
+    },
+    annotations: { title: 'Update holiday', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true }
+  },
+  {
+    name: 'autotask_delete_holiday',
+    description: '⚠ DESTRUCTIVE — deletes one holiday from its holiday set, so that day counts as a working day again. Show the user its name and date first. Needs confirm:true. Re-add with autotask_create_holiday.',
+    inputSchema: { type: 'object', properties: { id: { type: 'number', description: 'Holiday id (autotask_list_holidays)' } }, required: ['id'] },
+    annotations: { title: 'Delete holiday', readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true }
+  },
+  {
     name: 'autotask_calculate_project_schedule',
-    description: 'Deterministically schedule a project build plan (no Autotask writes, no AI, no reference-project inference). Each task\'s duration = ceil(estimatedHours ÷ (crewSize × hoursPerDay)) working days; tasks are laid out in dependency order across a configurable working week (weekends/holidays skipped); target completion is the latest task finish. Returns per-task start/end dates, the project start → target completion span, the driving (critical) path, and milestone dates. Same inputs always yield the same schedule. The `plan` uses client-side string refs (not Autotask ids) so it can be scheduled before anything exists in the tenant.',
+    description: 'Deterministically schedule a project build plan (no Autotask writes, no AI, no reference-project inference). Each task\'s duration = ceil(estimatedHours ÷ (crewSize × hoursPerDay)) working days; tasks are laid out in dependency order across a configurable working week (weekends and holidays skipped: your Autotask holidays unless you give "holidays"); target completion is the latest task finish. Returns per-task start/end dates, the project start → target completion span, the driving (critical) path, and milestone dates. Same inputs always yield the same schedule. The `plan` uses client-side string refs (not Autotask ids) so it can be scheduled before anything exists in the tenant.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -2582,7 +2664,8 @@ export const TOOL_DEFINITIONS: McpTool[] = [
         hoursPerDay: { type: 'number', description: 'Productive hours per working day (default 8)', default: 8 },
         defaultCrewSize: { type: 'number', description: 'Parallel resources per task when a task does not set its own crewSize (default 1)', default: 1 },
         workweek: { type: 'array', items: { type: 'number' }, description: 'Working weekdays as ISO numbers (Mon=1 … Sun=7). Default [1,2,3,4,5] (Mon–Fri).' },
-        holidays: { type: 'array', items: { type: 'string' }, description: 'Non-working dates (holidays), ISO YYYY-MM-DD.' },
+        holidays: { type: 'array', items: { type: 'string' }, description: 'Non-working dates, ISO YYYY-MM-DD, instead of the Autotask holidays. [] = skip weekends only.' },
+        holidaySetID: { type: 'number', description: 'Autotask holiday set to skip (default: the default location\'s set)' },
         targetCompletionDate: { type: 'string', description: 'Optional deadline (ISO date). A target completion beyond it produces a warning.' }
       },
       required: ['plan', 'startDate']
@@ -7273,6 +7356,10 @@ export const TOOL_CATEGORIES: Record<string, { description: string; tools: strin
   products_and_services: {
     description: 'Products, services, and service bundles catalog',
     tools: ['autotask_get_product', 'autotask_search_products', 'autotask_find_product', 'autotask_list_product_categories', 'autotask_find_catalog_gaps', 'autotask_find_duplicate_products', 'autotask_bulk_update_products', 'autotask_merge_products', 'autotask_create_product', 'autotask_update_product', 'autotask_search_inventory_products', 'autotask_get_inventory_product', 'autotask_create_inventory_product', 'autotask_update_inventory_product', 'autotask_search_inventory_locations', 'autotask_get_inventory_location', 'autotask_create_inventory_location', 'autotask_update_inventory_location', 'autotask_search_inventory_stocked_items', 'autotask_get_inventory_stocked_item', 'autotask_search_inventory_transfers', 'autotask_create_inventory_transfer', 'autotask_add_inventory_stock', 'autotask_remove_inventory_stock', 'autotask_report_inventory_reorder', 'autotask_report_inventory_closeouts', 'autotask_report_inventory_stale', 'autotask_get_charge_inventory_allocations', 'autotask_reconcile_charge_fulfillment', 'autotask_get_service', 'autotask_search_services', 'autotask_get_service_field_info', 'autotask_find_service_by_sku', 'autotask_validate_service', 'autotask_create_service', 'autotask_update_service', 'autotask_get_service_bundle', 'autotask_search_service_bundles']
+  },
+  holidays: {
+    description: 'Company holidays (holiday sets per location): list them, set up a new year from the last one, add / change / delete a day',
+    tools: ['autotask_list_holidays', 'autotask_setup_holiday_year', 'autotask_create_holiday', 'autotask_update_holiday', 'autotask_delete_holiday']
   },
   resources: {
     description: 'Search Autotask resources (technicians/staff) and roles (for assignment / time entries)',

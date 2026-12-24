@@ -9,6 +9,7 @@
 
 import { getShadowRuntime, initShadow, mirrorGet, mirrorQuery } from '../db/shadow-runtime.js';
 import { startNotifyWatch } from '../services/notify-watch.js';
+import { startHolidayReminder } from '../holidays/tools.js';
 import { startSlaRuntime } from '../sla/store.js';
 import { startChangesRuntime } from '../service-changes/store.js';
 import { startStaffSignInSync } from '../staff/signins.js';
@@ -265,6 +266,8 @@ export class PsarelayServer {
         startNotifyWatch({ tenant, lastRun: () => getShadowRuntime()?.lastRun() ?? null, lastVerify: () => getShadowRuntime()?.lastVerify() ?? null });
         // Vendor monitor (stale imports, renewals, contracts ending, sync drift) — daily at MCP_VENDOR_MONITOR_HOUR_UTC; off when unset.
         if (isPgEnabled()) startVendorMonitor(this.autotaskService, () => getPool(this.logger), this.logger);
+        // Holidays: a reminder from October when next year's are not in Autotask (it never carries them over).
+        if (isPgEnabled()) startHolidayReminder(this.autotaskService, () => getPool(this.logger), this.logger);
         // SLA credits: log every Autotask outage; draft last month's credit claim to Kaseya on the 1st (sent from the console).
         if (isPgEnabled()) startSlaRuntime({ tenant, getPool: () => getPool(this.logger), logger: this.logger, probeAutotask: () => this.autotaskService.healthProbe() });
         // Service changes: reminders before a logged Kaseya change takes effect; new release notes for the ticked products.
