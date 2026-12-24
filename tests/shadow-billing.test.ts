@@ -122,7 +122,7 @@ describe('writes + client read path', () => {
     setReadInterceptor({ query, get });
     const c = new AutotaskHttpClient('Api@Example.com', 's', 'ic', 'https://webservices3.autotask.net/ATServicesRest/', logger);
     expect(await c.query('Invoices', [{ op: 'eq', field: 'companyID', value: 5 }], { maxRecords: 25, includeFields: ['invoiceNumber'] })).toEqual([{ id: 1, invoiceNumber: 'X' }]);
-    expect(query).toHaveBeenCalledWith('api@example.com', 'Invoices', [{ op: 'eq', field: 'companyID', value: 5 }], 25);
+    expect(query).toHaveBeenCalledWith('api@example.com', 'Invoices', [{ op: 'eq', field: 'companyID', value: 5 }], 25, expect.any(Function));
     expect(await c.get('Invoices', 1)).toEqual({ id: 1, invoiceNumber: 'X' });
     expect(upstream).not.toHaveBeenCalled();
     await c.query('Invoices', [], { noCache: true });

@@ -13,6 +13,17 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
+## v6.47.0 — 2026-12-24 — Direct Autotask calls become requests
+
+- **Every request that goes straight to Autotask is now recorded with its reason and caller:** `raw_request` calls, and
+  reads by normal tools or integration keys that the mirror could not answer (not mirrored, too old, unknown field,
+  result too large …). Per hour, kept 90 days (migration 0037). Field names and
+  Autotask's last error message only, never the values sent or the answers.
+- **Console → Requests suggests what to do about them:** fix a tool, build one, extend the mirror, or switch a caller.
+  One click adds a suggestion to the board. The hourly rows can be exported as a CSV (Calls → Export).
+- **Fixed:** Tool gaps showed every client behind the same gateway as one "unknown" caller; it now names the application.
+  A failed tool also counts as the cause of a `raw_request` doing the same up to an hour later (was 10 minutes).
+
 ## Unreleased — 2026-12-24 — Faster answers from the mirror
 
 - **Faster lookups in the mirror.** Finding records by id (the names next to almost every answer), by a list of companies,

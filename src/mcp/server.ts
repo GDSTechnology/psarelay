@@ -43,6 +43,7 @@ import { AutotaskToolHandler } from '../handlers/tool.handler.js';
 import { registerPromptHandlers } from './prompts.js';
 import { rememberClient } from '../services/usage.js';
 import { flushUsage, startUsagePersistence } from '../db/usage-store.js';
+import { flushDirectCalls, startDirectCallPersistence } from '../db/direct-call-store.js';
 import { extractRequestOrigin } from '../utils/origin.js';
 import { toolListParam } from '../utils/connection-mode.js';
 import { getRequestAuth, getRequestOrigin, noteRequestServer, runWithRequestContext, type RequestContext } from '../utils/request-context.js';
@@ -283,6 +284,8 @@ export class PsarelayServer {
         if (statsPool) void startCallStatsPersistence(statsPool, this.logger);
         // Who uses PSArelay (console → Usage): per hour, application, person and tool, kept 90 days.
         if (statsPool) void startUsagePersistence(statsPool, this.logger);
+        // What went straight to Autotask, why and for whom (console → Requests), kept 90 days.
+        if (statsPool) void startDirectCallPersistence(statsPool, this.logger);
       }
     } else {
       await this.startStdioTransport();
@@ -550,7 +553,7 @@ export class PsarelayServer {
   async stop(): Promise<void> {
     this.logger.info('Stopping PSArelay...');
     // Keep the last minutes of the console's traffic counts across the restart.
-    await Promise.race([Promise.all([flushCallStats().catch(() => undefined), flushUsage().catch(() => undefined)]), new Promise((r) => setTimeout(r, 3000))]);
+    await Promise.race([Promise.all([flushCallStats().catch(() => undefined), flushUsage().catch(() => undefined), flushDirectCalls().catch(() => undefined)]), new Promise((r) => setTimeout(r, 3000))]);
     getShadowRuntime()?.stop();
     await this.adminConsole?.stop();
     if (this.httpServer) {

@@ -14,6 +14,7 @@ import { getImpersonationResourceId } from '../utils/request-context';
 import { Logger } from '../utils/logger';
 import { cachedRead, invalidateAfterWrite, isRead, recordRateLimited, recordUpstream } from './http-cache';
 import { currentCaller, startApiCall } from './call-log';
+import { filterFieldNames, withLiveReason, type LiveReason } from './direct-calls';
 import { acquireUpstream, backoffMs, checkBreaker, endpointOutageSeconds, isTransient, readRetries, recordSuccess, recordTransientFailure } from './upstream-guard';
 
 export interface QueryFilter {
@@ -97,11 +98,12 @@ export function setWriteListener(fn: WriteListener | null): void { writeListener
  * Read interceptor (set by the Postgres shadow runtime): lets EVERY query and
  * by-id GET — not only the paged search tools — be answered from the mirror
  * when it can. Returning null/undefined means "go to Autotask". Never used for
- * the shadow's own sync reads (noCache) or impersonated reads.
+ * the shadow's own sync reads (noCache) or impersonated reads. `miss` is told
+ * why, so the console can say what to mirror or build next (direct-calls.ts).
  */
 export interface ReadInterceptor {
-  query(tenant: string, entity: string, filter: QueryFilter[], limit: number): Promise<unknown[] | null>;
-  get(tenant: string, entity: string, id: number): Promise<unknown | undefined>;
+  query(tenant: string, entity: string, filter: QueryFilter[], limit: number, miss?: (reason: LiveReason) => void): Promise<unknown[] | null>;
+  get(tenant: string, entity: string, id: number, miss?: (reason: LiveReason) => void): Promise<unknown | undefined>;
 }
 let readInterceptor: ReadInterceptor | null = null;
 export function setReadInterceptor(fn: ReadInterceptor | null): void { readInterceptor = fn; }
@@ -862,13 +864,16 @@ export class AutotaskHttpClient {
     // Postgres shadow like any other read. A query is answered only when the
     // shadow holds the WHOLE result within the page size (asked for one extra
     // row), so callers that page by nextPageUrl still get Autotask's real link.
+    let reason: LiveReason = !readInterceptor ? 'mirror_off' : getImpersonationResourceId() !== undefined ? 'as_person' : 'not_asked';
+    const miss = (r: LiveReason) => { reason = r; };
     if (readInterceptor && finalPath === path && getImpersonationResourceId() === undefined) {
       const tenant = this.username.toLowerCase();
       const q = /^\/([A-Za-z]+)\/query$/.exec(path);
       const b = body as { filter?: unknown; MaxRecords?: unknown; maxRecords?: unknown; IncludeFields?: unknown; includeFields?: unknown } | undefined;
       if (upperMethod === 'POST' && q && Array.isArray(b?.filter)) {
         const limit = Math.min(Math.max(Number(b!.MaxRecords ?? b!.maxRecords) || AUTOTASK_MAX_PAGE_SIZE, 1), AUTOTASK_MAX_PAGE_SIZE);
-        const rows = await readInterceptor.query(tenant, q[1]!, b!.filter as QueryFilter[], limit + 1).catch(() => null);
+        const rows = await readInterceptor.query(tenant, q[1]!, b!.filter as QueryFilter[], limit + 1, miss).catch(() => { miss('error'); return null; });
+        if (rows && rows.length > limit) miss('too_large');
         if (rows && rows.length <= limit) {
           const fields = (b!.IncludeFields ?? b!.includeFields) as string[] | undefined;
           return { items: project(rows, Array.isArray(fields) ? fields : undefined), pageDetails: { count: rows.length, requestCount: limit, prevPageUrl: null, nextPageUrl: null } } as T;
@@ -876,7 +881,7 @@ export class AutotaskHttpClient {
       }
       const g = /^\/([A-Za-z]+)\/(\d+)$/.exec(path);
       if (upperMethod === 'GET' && g) {
-        const hit = await readInterceptor.get(tenant, g[1]!, Number(g[2])).catch(() => undefined);
+        const hit = await readInterceptor.get(tenant, g[1]!, Number(g[2]), miss).catch(() => { miss('error'); return undefined; });
         if (hit != null) return { item: hit } as T;
       }
     }
@@ -887,7 +892,7 @@ export class AutotaskHttpClient {
       throw new Error('Autotask rawRequest: refusing to send to non-zone host');
     }
 
-    return this.request<T>(upperMethod, absoluteUrl, body);
+    return withLiveReason({ reason, fields: filterFieldNames((body as { filter?: unknown } | undefined)?.filter) }, () => this.request<T>(upperMethod, absoluteUrl, body));
   }
 
   /**
@@ -903,12 +908,14 @@ export class AutotaskHttpClient {
    * GET /{Entity}/{id} — returns the entity, or null on 404.
    */
   async get<T>(entity: string, id: number): Promise<T | null> {
+    let reason: LiveReason = readInterceptor ? 'as_person' : 'mirror_off';
     if (readInterceptor && getImpersonationResourceId() === undefined) {
-      const hit = await readInterceptor.get(this.username.toLowerCase(), entity, id).catch(() => undefined);
+      const miss = (r: LiveReason) => { reason = r; };
+      const hit = await readInterceptor.get(this.username.toLowerCase(), entity, id, miss).catch(() => { miss('error'); return undefined; });
       if (hit != null) return hit as T;
     }
     try {
-      const res = await this.request<{ item?: T } & T>('GET', `/${entity}/${id}`);
+      const res = await withLiveReason({ reason, fields: 'id' }, () => this.request<{ item?: T } & T>('GET', `/${entity}/${id}`));
       return unwrapEntity<T>(res);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -984,14 +991,18 @@ export class AutotaskHttpClient {
       body.IncludeFields = opts.includeFields;
     }
 
+    let reason: LiveReason = opts.noCache ? 'fresh_requested' : !readInterceptor ? 'mirror_off' : getImpersonationResourceId() !== undefined ? 'as_person' : 'too_large';
     if (readInterceptor && !opts.noCache && totalCap <= SHADOW_MAX_ROWS && getImpersonationResourceId() === undefined) {
-      const rows = await readInterceptor.query(this.username.toLowerCase(), entity, filter, totalCap).catch(() => null);
+      const miss = (r: LiveReason) => { reason = r; };
+      const rows = await readInterceptor.query(this.username.toLowerCase(), entity, filter, totalCap, miss).catch(() => { miss('error'); return null; });
       if (rows) return project<T>(rows, opts.includeFields);
     }
 
     const items: T[] = [];
     const reqOpts = opts.noCache ? { noCache: true } : {};
-    let resp = await this.request<QueryResponse<T>>('POST', `/${entity}/query`, body, false, reqOpts);
+    const live = { reason, fields: filterFieldNames(filter) };
+    const post = (path: string) => withLiveReason(live, () => this.request<QueryResponse<T>>('POST', path, body, false, reqOpts));
+    let resp = await post(`/${entity}/query`);
     if (resp?.items) items.push(...resp.items);
 
     while (
@@ -1003,7 +1014,7 @@ export class AutotaskHttpClient {
       // body as the initial query; a GET returns HTTP 405 ("does not support
       // http method 'GET'"), which silently truncates large result sets (e.g.
       // the company name cache never loads past the first page).
-      resp = await this.request<QueryResponse<T>>('POST', resp.pageDetails.nextPageUrl, body, false, reqOpts);
+      resp = await post(resp.pageDetails.nextPageUrl);
       if (resp?.items) items.push(...resp.items);
     }
 

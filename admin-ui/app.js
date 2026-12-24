@@ -652,13 +652,14 @@ async function calls(body) {
   const dl = (label, q) => h('a', { class: 'button-link', href: `/api/export?${q}`, download: '' }, label);
   const exportPanel = h('section', { class: 'panel' },
     h('h2', null, 'Export for testing and issue tracking'),
-    h('p', { class: 'muted' }, 'Downloads what is in memory right now. Never includes credentials, tool arguments or response bodies.'),
+    h('p', { class: 'muted' }, 'Downloads what is in memory right now (direct calls: from the database). Never includes credentials, tool arguments or response bodies.'),
     h('div', { class: 'row' },
       dl('Diagnostics bundle (JSON)', 'kind=bundle'),
       dl('Tool calls (CSV)', 'kind=tools&format=csv'),
       dl('Autotask calls (CSV)', 'kind=api&format=csv'),
       dl('Reads by entity (CSV)', 'kind=entities&format=csv'),
       dl('Tool gaps (CSV)', 'kind=gaps&format=csv'),
+      dl('Direct Autotask calls, 30 days (CSV)', 'kind=direct&format=csv'),
       dl('Server log (CSV)', 'kind=logs&format=csv')),
     h('p', { class: 'muted', style: 'margin:8px 0 0' }, 'The bundle holds the dashboard status, settings, callers for the last 24 h, every logged tool and Autotask call, the server log' + (me.role === 'admin' ? ', and the console activity log.' : '.')));
   body.replaceChildren(
@@ -1415,12 +1416,40 @@ async function bulk(body) {
 // ── requests: what the MCP can't do yet ───────────────────────────────────
 const GAP_STATUS_LABEL = { open: 'Open', planned: 'Planned', built: 'Built', declined: 'Declined', duplicate: 'Duplicate' };
 const GAP_SOURCE_LABEL = { agent: 'AI agent', console: 'Person', auto: 'Captured' };
+const SUGGESTION_KIND = { fix: ['Fix a tool', 'bad'], build: ['Build a tool', 'warn'], mirror: ['Mirror', 'accent'], switch: ['Switch the caller', ''] };
 async function requests(body) {
   const isAdmin = me.role === 'admin';
-  const state = { status: 'open,planned', q: '' };
+  const state = { status: 'open,planned', q: '', days: 7 };
   const content = h('div');
+  /** What went straight to Autotask, why and for whom, as requests to add (db/direct-call-store.ts). */
+  function directSuggestions(d, redraw) {
+    const period = h('select', { style: 'width:auto', 'aria-label': 'Period', onchange: (e) => { state.days = Number(e.target.value); redraw().catch((x) => toast(x.message)); } }, [1, 7, 30, 90].map((n) => h('option', { value: String(n) }, n === 1 ? 'Last 24 h' : `Last ${n} days`)));
+    period.value = String(d.days);
+    return [
+      h('div', { class: 'row', style: 'justify-content:space-between;margin-top:22px' }, h('h3', { style: 'margin:0' }, 'Suggested from direct Autotask calls'), period),
+      h('p', { class: 'muted' }, `${fmt(d.totals.raw)} raw request(s) and ${fmt(d.totals.live)} reads the mirror could not answer${d.recordingSince ? `, recorded since ${when(d.recordingSince)}` : ''}. Recorded: the kind of request, field names, the caller, the reason and Autotask's last error. Never the values sent or the answers.`),
+      d.suggestions.length ? h('div', { class: 'table-wrap' }, h('table', null,
+        h('thead', null, h('tr', null, h('th', null, 'Suggestion'), h('th', { class: 'num' }, 'Calls'), h('th', { class: 'num' }, 'Failed'), h('th', null, 'Who'), h('th', null, 'Last'), h('th', null, ''))),
+        h('tbody', null, d.suggestions.map((u) => h('tr', null,
+          h('td', null, h('span', { class: `badge ${SUGGESTION_KIND[u.kind][1]}`, style: 'margin-right:6px' }, SUGGESTION_KIND[u.kind][0]), h('strong', null, u.title),
+            h('div', { class: 'muted', style: 'font-size:13px;margin-top:2px' }, u.detail),
+            u.lastError ? h('div', { class: 'mono muted', style: 'font-size:12px;overflow-wrap:anywhere' }, u.lastError) : null),
+          h('td', { class: 'num' }, fmt(u.calls)), h('td', { class: 'num' }, u.errors ? h('span', { class: 'badge bad' }, fmt(u.errors)) : '0'),
+          h('td', { class: 'muted' }, u.apps.slice(0, 3).map((c) => h('div', null, `${c.app} × ${fmt(c.calls)}`))),
+          h('td', { class: 'muted' }, ago(u.lastAt)),
+          h('td', null, u.request ? h('span', { class: 'badge' }, `#${u.request.id} ${GAP_STATUS_LABEL[u.request.status] || u.request.status}`) : h('button', { class: 'small', onclick: async () => {
+            try {
+              const x = await api('POST', '/api/gaps', { title: u.title, detail: `${u.detail} ${u.calls} call(s), ${u.errors} failed, last ${d.days} day(s). From: ${u.apps.map((c) => `${c.app} (${c.calls})`).join(', ')}.${u.lastError ? ` Last error: ${u.lastError}` : ''}`, toolTried: u.toolTried || undefined, dedupeKey: u.key, priority: u.kind === 'fix' ? 'high' : 'normal' });
+              toast(`Added request #${x.id}.`); await redraw();
+            } catch (x) { toast(x.message); }
+          } }, 'Add as request')))))))
+        : h('p', { class: 'muted' }, 'Nothing to suggest in this period.'),
+      d.reasons.length ? h('details', { style: 'margin-top:10px' }, h('summary', null, 'Why reads went to Autotask'),
+        h('table', null, h('tbody', null, d.reasons.map((x) => h('tr', null, h('td', null, x.label), h('td', { class: 'num' }, fmt(x.calls))))))) : null,
+    ];
+  }
   async function draw() {
-    const qs = new URLSearchParams({ ...(state.status ? { status: state.status } : {}), ...(state.q ? { q: state.q } : {}) });
+    const qs = new URLSearchParams({ days: String(state.days), ...(state.status ? { status: state.status } : {}), ...(state.q ? { q: state.q } : {}) });
     const r = await api('GET', `/api/gaps?${qs}`);
     if (!r.available) { content.replaceChildren(h('p', { class: 'muted' }, 'Needs Postgres (MCP_PG_ENABLED) — requests are stored there.')); return; }
     const statusBadgeOf = (s) => h('span', { class: `badge ${s === 'open' ? 'warn' : s === 'built' ? 'ok' : s === 'planned' ? 'accent' : ''}` }, GAP_STATUS_LABEL[s] || s);
@@ -1451,17 +1480,18 @@ async function requests(body) {
           h('td', { class: 'num' }, fmt(g.occurrences)),
           h('td', { class: 'muted' }, ago(g.lastSeen)),
           h('td', null, edit(g))))))) : h('p', { class: 'muted' }, 'Nothing here.'),
-      h('h3', { style: 'margin-top:22px' }, 'Seen by the server, not reported yet'),
-      h('p', { class: 'muted' }, 'raw_request calls in the last 7 days that no tool covers — clients doing it the hard way. Add one as a request to build a tool for it.'),
-      r.uncovered.length ? h('table', null,
-        h('thead', null, h('tr', null, h('th', null, 'Request'), h('th', { class: 'num' }, 'Calls'), h('th', { class: 'num' }, 'Failed'), h('th', null, 'Who'), h('th', null, ''))),
-        h('tbody', null, r.uncovered.map((u) => h('tr', null,
-          h('td', { class: 'mono' }, u.shape), h('td', { class: 'num' }, fmt(u.calls)), h('td', { class: 'num' }, u.errors ? h('span', { class: 'badge bad' }, fmt(u.errors)) : '0'),
-          h('td', { class: 'muted' }, u.callers.slice(0, 3).map((c) => h('div', { class: 'mono' }, `${c.caller} × ${fmt(c.count)}`))),
-          h('td', null, h('button', { class: 'small', onclick: async () => {
-            try { await api('POST', '/api/gaps', { title: `Build a tool for ${u.shape}`, detail: `Clients call raw_request ${u.shape} (${u.calls} call(s), ${u.errors} failed, last 7 days) and no tool covers it.`, toolTried: 'autotask_raw_request', dedupeKey: `raw:${u.shape}` }); toast('Added to requests.'); await draw(); } catch (x) { toast(x.message); }
-          } }, 'Add as request'))))))
-        : h('p', { class: 'muted' }, 'None — every raw_request shape seen has a tool.'));
+      ...(r.direct ? directSuggestions(r.direct, draw) : [
+        h('h3', { style: 'margin-top:22px' }, 'Seen by the server, not reported yet'),
+        h('p', { class: 'muted' }, 'raw_request calls in the last 7 days that no tool covers — clients doing it the hard way. Add one as a request to build a tool for it.'),
+        r.uncovered.length ? h('table', null,
+          h('thead', null, h('tr', null, h('th', null, 'Request'), h('th', { class: 'num' }, 'Calls'), h('th', { class: 'num' }, 'Failed'), h('th', null, 'Who'), h('th', null, ''))),
+          h('tbody', null, r.uncovered.map((u) => h('tr', null,
+            h('td', { class: 'mono' }, u.shape), h('td', { class: 'num' }, fmt(u.calls)), h('td', { class: 'num' }, u.errors ? h('span', { class: 'badge bad' }, fmt(u.errors)) : '0'),
+            h('td', { class: 'muted' }, u.callers.slice(0, 3).map((c) => h('div', { class: 'mono' }, `${c.caller} × ${fmt(c.count)}`))),
+            h('td', null, h('button', { class: 'small', onclick: async () => {
+              try { await api('POST', '/api/gaps', { title: `Build a tool for ${u.shape}`, detail: `Clients call raw_request ${u.shape} (${u.calls} call(s), ${u.errors} failed, last 7 days) and no tool covers it.`, toolTried: 'autotask_raw_request', dedupeKey: `raw:${u.shape}` }); toast('Added to requests.'); await draw(); } catch (x) { toast(x.message); }
+            } }, 'Add as request'))))))
+          : h('p', { class: 'muted' }, 'None — every raw_request shape seen has a tool.')]));
   }
   const title = h('input', { type: 'text', placeholder: 'What is missing? e.g. "Delete a contract charge"', style: 'flex:1;min-width:240px' });
   const detail = h('textarea', { rows: 2, placeholder: 'What were you trying to do, and what happened? (optional)', style: 'width:100%;margin-top:6px' });
