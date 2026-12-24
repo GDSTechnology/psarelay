@@ -4,6 +4,15 @@ Task management: Task Master (`task-master` CLI; config in `.taskmaster/`).
 Workflow defaults (commits, changelog, memory) come from the global `~/.claude/CLAUDE.md`.
 
 ## Learnings
+## Learnings - 2026-12-24
+
+- **Mirror queries must match an index's exact expression.** All record types share `shadow_record` (505k rows), so a miss
+  reads everything: `lower(data->>'id') = ANY` cost 0.5–2 s behind nearly every answer (company names). `id` has its own
+  column (primary key); digit-only lists compare without `lower()` so they hit the `(entity, data->>'companyID')` indexes.
+  Check new filters with EXPLAIN on a full-size table: in tests and small databases a scan looks fine.
+- Fresh (`noCache`) reads used to flush the read cache every sync run; measure cache effects only from v6.45.1 on.
+- Answer sizes differ per connection: a `node` client gets the full record, the short tool list gets lean replies.
+
 ## Learnings - 2026-12-23
 
 - **Holidays** (`src/holidays`): `Holidays` / `HolidaySets` are writable; `InternalLocations.holidaySetId` (lower-case d,

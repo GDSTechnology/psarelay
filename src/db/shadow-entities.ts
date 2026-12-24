@@ -98,10 +98,10 @@ export const SHADOW_ENTITIES: ShadowEntity[] = [
   },
   // Project work: small (≈1.9k tasks / 160 projects at GDS) — mirrored whole, no window.
   {
-    name: 'Tasks', watermarkField: 'lastActivityDateTime', createField: 'createDateTime',
+    name: 'Tasks', slowPoll: true, watermarkField: 'lastActivityDateTime', createField: 'createDateTime',
     diff: { type: 'task', fields: ['title', 'status', 'assignedResourceID', 'estimatedHours', 'startDateTime', 'endDateTime', 'phaseID', 'projectID'] },
   },
-  { name: 'Projects', watermarkField: 'lastActivityDateTime', createField: 'createDateTime' },
+  { name: 'Projects', slowPoll: true, watermarkField: 'lastActivityDateTime', createField: 'createDateTime' },
   // Scheduling + CRM admin work (≈4.5k service calls / ≈12.8k To-Dos at GDS): whole, with row diffs.
   {
     name: 'ServiceCalls', watermarkField: 'lastModifiedDateTime', createField: 'createDateTime',
@@ -114,7 +114,7 @@ export const SHADOW_ENTITIES: ShadowEntity[] = [
   },
   { name: 'Companies', watermarkField: 'lastTrackedModifiedDateTime', createField: 'createDate' },
   { name: 'Contacts', watermarkField: 'lastModifiedDate', createField: 'createDate' },
-  { name: 'Contracts', watermarkField: 'lastModifiedDateTime', createField: null },
+  { name: 'Contracts', slowPoll: true, watermarkField: 'lastModifiedDateTime', createField: null },
   { name: 'ContractServices', watermarkField: null, createField: null, fullEveryMinutes: 60 },
   { name: 'ContractBlocks', watermarkField: null, createField: null, fullEveryMinutes: 60 },
   { name: 'Resources', watermarkField: null, createField: null, fullEveryMinutes: 60 },
@@ -177,10 +177,10 @@ export const SHADOW_ENTITIES: ShadowEntity[] = [
     windowCovers: (fs, c) => lowerBoundAtLeast(fs, ['startDateTime', 'endDateTime'], c),
   },
   // Reference lists for monitoring integrations (2026-12-15: net-monitor maps a customer's locations to its sites, and
-  // picks the product of a configuration item it creates). Small, slow-changing: mirrored whole, re-read every 6 hours,
-  // or incremental when the tenant's field list has a change stamp.
-  { name: 'CompanyLocations', watermarkField: null, createField: null, watermarkCandidates: ['lastModifiedDateTime', 'lastModifiedDate'], fullEveryMinutes: 360 },
-  { name: 'Products', watermarkField: null, createField: null, watermarkCandidates: ['lastModifiedDateTime', 'lastModifiedDate'], fullEveryMinutes: 360 },
+  // picks the product of a configuration item it creates). Small, slow-changing: mirrored whole, re-read once a day (74,000
+  // rows cost 150 calls a pass; a record created since is read live when asked for by id), or incremental when the tenant's field list has a change stamp.
+  { name: 'CompanyLocations', watermarkField: null, createField: null, watermarkCandidates: ['lastModifiedDateTime', 'lastModifiedDate'], fullEveryMinutes: 1440 },
+  { name: 'Products', watermarkField: null, createField: null, watermarkCandidates: ['lastModifiedDateTime', 'lastModifiedDate'], fullEveryMinutes: 1440 },
 ];
 
 export const shadowEntity = (name: string): ShadowEntity | undefined =>

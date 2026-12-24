@@ -19,8 +19,9 @@ charges, expense items, opportunities, configuration items and calendar appointm
 | **Window refresh** | entities without one (notes, billing) | new rows every run (notes) or every 30 minutes (billing, charges, expenses); recent days hourly, the whole window daily |
 | **Full refresh** | small reference tables | periodically |
 
-Opportunities and configuration items also change slowly, so they are checked every 30 minutes
-(`MCP_PG_SHADOW_SLOW_POLL_MINUTES`). Checks that must be exact, such as before a billing change, still read Autotask.
+Opportunities, configuration items, projects, tasks and contracts are checked every 30 minutes
+(`MCP_PG_SHADOW_SLOW_POLL_MINUTES`), and company locations and products are re-read once a day: a change made directly
+in Autotask can take that long to show up. What PSArelay writes itself shows on the next run. Checks that must be exact, such as before a billing change, still read Autotask.
 
 Rows the MCP itself writes are re-read on the next run, and a new note or time entry also queues its ticket and
 task — Autotask moves their "last activity" fields without moving the modified stamp. A nightly id-only sweep

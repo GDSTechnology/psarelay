@@ -217,7 +217,7 @@ export class ShadowStore {
   }
 
   /** Rows matching Autotask-style filters (live rows only), newest-id first unless orderBy is given. */
-  async query(entity: string, filters: ShadowFilter[], opts: { fields?: string[]; limit?: number; offset?: number; orderBy?: string; desc?: boolean; order?: 'id_asc' | 'id_desc' } = {}): Promise<{ rows: Array<Record<string, unknown>>; total: number }> {
+  async query(entity: string, filters: ShadowFilter[], opts: { fields?: string[]; limit?: number; offset?: number; orderBy?: string; desc?: boolean; order?: 'id_asc' | 'id_desc'; /** false: skip counting every match (a second query); total is then the rows returned. */ count?: boolean } = {}): Promise<{ rows: Array<Record<string, unknown>>; total: number }> {
     const b = new SqlBuilder();
     const ent = b.bind(entity);
     const where = whereClause(filters, b);
@@ -228,9 +228,9 @@ export class ShadowStore {
       ? `jsonb_build_object(${opts.fields.map((f) => { const ff = assertField(f); return `'${ff}', data->'${ff}'`; }).join(', ')}, 'id', id)`
       : 'data';
     const base = `FROM shadow_record WHERE entity = ${ent} AND deleted_at IS NULL AND ${where}`;
-    const total = await this.pool.query<{ n: string }>(`SELECT count(*) AS n ${base}`, b.params);
+    const total = opts.count === false ? null : await this.pool.query<{ n: string }>(`SELECT count(*) AS n ${base}`, b.params);
     const rows = await this.pool.query<{ r: Record<string, unknown> }>(`SELECT ${select} AS r ${base} ORDER BY ${order} LIMIT ${limit} OFFSET ${offset}`, b.params);
-    return { rows: rows.rows.map((x) => x.r), total: Number(total.rows[0]?.n ?? 0) };
+    return { rows: rows.rows.map((x) => x.r), total: total ? Number(total.rows[0]?.n ?? 0) : rows.rows.length };
   }
 
   /** GROUP BY over the mirror: counts and numeric sums, e.g. hours by contract by month. */

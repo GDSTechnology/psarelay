@@ -7,12 +7,12 @@
 // deps — only Node 18+ built-in `fetch` via AutotaskHttpClient.
 
 import { resolveAutotaskApiUrl, resolveAutotaskWebUrl } from '../utils/config';
-import { AutotaskHttpClient, QueryFilter } from './autotask-http';
+import { AutotaskHttpClient, QueryFilter, authBlockStatus, rateLimitCooldownSeconds } from './autotask-http';
 import { usageSnapshot, ApiUsageSnapshot } from './http-cache';
 import { maxAttachmentBytes } from './attachment-ingest.js';
 import { classifyActor, parseRegistry, parseReference, type ActorRecord, type ClassifyContext } from '../utils/actor-classify.js';
 import { settingValue, tenantCompanyDefaults } from '../admin/settings.js';
-import { lastAutotaskAnswerAt, noteTenantUsage } from './call-log.js';
+import { lastAutotaskAnswerAt, latestTenantUsage, noteTenantUsage } from './call-log.js';
 import {
   classifyReferenceMatches,
   ReferenceCandidate,
@@ -778,6 +778,20 @@ export class AutotaskService {
     } catch (error) {
       return { server: snap(), autotask: { error: error instanceof Error ? error.message : String(error) } };
     }
+  }
+
+  /**
+   * The hourly usage % for background work deciding whether to go ahead. Several jobs ask within minutes of each other
+   * (and the SLA check reads the same counter), so a reading up to `maxAgeMs` old answers — unless it was already high
+   * enough to matter, or Autotask is holding calls: then Autotask is asked. Throws why when it can't be read.
+   */
+  async recentUsagePct(maxAgeMs = 4.5 * 60_000): Promise<number | null> {
+    const tenant = this.config.autotask.username?.toLowerCase() ?? '';
+    const last = latestTenantUsage();
+    if (last?.usedPct != null && last.usedPct < 35 && Date.now() - Date.parse(last.at) < maxAgeMs && !rateLimitCooldownSeconds(tenant) && !authBlockStatus(tenant)) return last.usedPct;
+    const u = await this.getApiUsage();
+    if ('error' in u.autotask) throw new Error(u.autotask.error);
+    return u.autotask.usedPct ?? null;
   }
 
   /**
