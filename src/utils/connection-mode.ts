@@ -49,12 +49,20 @@ export function isAutomation(ctx: Pick<CallerContext, 'source' | 'origin' | 'aut
   return /^(node|n8n)(\/|$)/i.test(ctx.origin?.userAgent ?? '');
 }
 
+const isCustomField = (f: unknown): f is { name: string; value: unknown } =>
+  !!f && typeof f === 'object' && typeof (f as { name?: unknown }).name === 'string' && 'value' in f && Object.keys(f).length === 2;
+
 /**
  * A record without its empty fields (null, undefined, ''): a ticket is ~30% smaller, a configuration item ~60%.
- * false, 0 and empty lists stay (they are answers), and list positions are kept.
+ * false, 0 and empty lists stay (they are answers), and list positions are kept, except that custom fields without a
+ * value go too.
  */
 export function withoutEmpty(v: unknown): unknown {
-  if (Array.isArray(v)) return v.map(withoutEmpty);
+  if (Array.isArray(v)) {
+    // Custom fields come as {name, value}: one without a value says no more than a missing field, and an asset has dozens.
+    const filled = v.length && v.every(isCustomField) ? v.filter((f) => f.value !== null && f.value !== undefined && f.value !== '') : v;
+    return filled.map(withoutEmpty);
+  }
   if (!v || typeof v !== 'object') return v;
   const out: Record<string, unknown> = {};
   for (const [k, x] of Object.entries(v)) if (x !== null && x !== undefined && x !== '') out[k] = k === '_card' ? x : withoutEmpty(x); // the card's renderer gets it whole

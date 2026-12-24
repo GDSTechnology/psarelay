@@ -104,7 +104,7 @@ acting as the signed-in person apply exactly as in a direct call, and the reply 
   name only names the app.
 - **Say who you are.** Send `source` in `_meta`, or at least a real `clientInfo.name` in `initialize`, so the console's
   Usage page names your app instead of "Unnamed Node.js app". An access token per app is better still.
-- **Short tool list and lean replies.** `?tools=short` on the MCP address, or console → Settings → Tools. Automations
+- **Short tool list and lean replies** (fields and custom fields without a value are left out). `?tools=short` on the MCP address, or console → Settings → Tools. Automations
   should stay on the full list; their replies are unchanged.
 
 ## Idempotency (safe retries)

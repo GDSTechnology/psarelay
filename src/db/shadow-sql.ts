@@ -55,6 +55,14 @@ export function filterToSql(f: ShadowFilter, b: SqlBuilder): string {
   const field = assertField(f.field);
   const v = f.value;
   const t = text(field);
+  // The record id has its own column (the primary key). Reading it out of the JSON instead read every row of the table:
+  // naming 25 companies took two seconds.
+  if (field === 'id') {
+    const whole = (x: unknown): x is number => typeof x === 'number' && Number.isSafeInteger(x);
+    const sym = { eq: '=', gt: '>', gte: '>=', lt: '<', lte: '<=' }[op as 'eq'];
+    if (sym && whole(v)) return `id ${sym} ${b.bind(v)}::bigint`;
+    if (op === 'in' && Array.isArray(v) && v.every(whole)) return `id = ANY(${b.bind(v)}::bigint[])`;
+  }
   switch (op) {
     case 'eq':
       if (v === null) return `${t} IS NULL`;
@@ -69,14 +77,18 @@ export function filterToSql(f: ShadowFilter, b: SqlBuilder): string {
       if (typeof v === 'number') return `(${t})::numeric ${sym} ${b.bind(v)}`;
       return `${t} ${sym} ${b.bind(String(v))}`;
     }
-    case 'beginswith': return `${words(t)} ILIKE ${b.bind(likeEscape(wordsValue(v)) + '%')}`;
+    case 'beginswith':
+      // A ticket number has no spaces to even out, so it can use its index (migration 0036).
+      if (field === 'ticketNumber') return `lower(${t}) LIKE ${b.bind(likeEscape(String(v).toLowerCase()) + '%')}`;
+      return `${words(t)} ILIKE ${b.bind(likeEscape(wordsValue(v)) + '%')}`;
     case 'endswith': return `${words(t)} ILIKE ${b.bind('%' + likeEscape(wordsValue(v)))}`;
     case 'contains': return `${words(t)} ILIKE ${b.bind('%' + likeEscape(wordsValue(v)) + '%')}`;
     case 'exist': case 'isnotnull': return `${t} IS NOT NULL`;
     case 'notexist': case 'isnull': return `${t} IS NULL`;
     case 'in': case 'notin': {
       const list = Array.isArray(v) ? v.map((x) => String(x).toLowerCase()) : [];
-      const expr = `lower(${t}) = ANY(${b.bind(list)}::text[])`;
+      // Ids have no upper / lower case: compared as stored, they can use the companyID / ticketID / … indexes.
+      const expr = `${list.every((x) => /^\d+$/.test(x)) ? t : `lower(${t})`} = ANY(${b.bind(list)}::text[])`;
       return op === 'in' ? expr : `(${t} IS NULL OR NOT ${expr})`;
     }
     default: throw new Error(`Unsupported filter op "${f.op}"`);

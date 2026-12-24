@@ -7,6 +7,7 @@ import { TOOL_CATEGORIES, TOOL_DEFINITIONS, EVERYDAY_TOOLS, META_TOOLS } from '.
 import { AutotaskToolHandler } from '../src/handlers/tool.handler';
 import { AutotaskService } from '../src/services/autotask.service';
 import { setOverride, _resetSettings } from '../src/admin/settings';
+import { noteTenantUsage } from '../src/services/call-log';
 import { filterShape } from '../src/integrations/read-api';
 import { isAutomation, leanReply, toolListMode, toolListParam, withoutEmpty } from '../src/utils/connection-mode';
 import { getImpersonationResourceId, runWithRequestContext } from '../src/utils/request-context';
@@ -76,7 +77,7 @@ describe('slow-changing tables are looked at every 30 minutes', () => {
     return { sync, looks: async (now: Date, o?: any) => { read.length = 0; await sync.runOnce(now, o); return read.filter((e) => e === entity).length; } };
   };
 
-  test.each(['TicketCharges', 'BillingItems', 'Invoices', 'ExpenseItems'])('%s: skipped until 30 minutes have passed', async (e) => {
+  test.each(['TicketCharges', 'BillingItems', 'Invoices', 'ExpenseItems', 'Projects', 'Tasks', 'Contracts'])('%s: skipped until 30 minutes have passed', async (e) => {
     const s = setup(e);
     expect(await s.looks(at(5))).toBe(0);
     expect(await s.looks(at(25))).toBe(0);
@@ -100,9 +101,29 @@ describe('slow-changing tables are looked at every 30 minutes', () => {
   test('the copy is trusted for the longer gap, so reads do not go live in between', () => {
     expect(maxAgeFor({ maxAgeSeconds: 900 }, 'ConfigurationItems')).toBe(35 * 60);
     expect(maxAgeFor({ maxAgeSeconds: 900 }, 'BillingItems')).toBe(65 * 60);
+    expect(maxAgeFor({ maxAgeSeconds: 900 }, 'Contracts')).toBe(35 * 60);
+    expect(maxAgeFor({ maxAgeSeconds: 900, sync: { isFullRefresh: () => true } }, 'CompanyLocations')).toBe(1445 * 60);
     expect(maxAgeFor({ maxAgeSeconds: 900 }, 'Tickets')).toBe(900);
     const ci = shadowEntity('ConfigurationItems');
     expect([slowPollMinutes(ci, {}), slowPollMinutes(ci, { MCP_PG_SHADOW_SLOW_POLL_MINUTES: '0' }), slowPollMinutes(ci, { MCP_PG_SHADOW_SLOW_POLL_MINUTES: 'x' }), slowPollMinutes(shadowEntity('Tickets'), {})]).toEqual([30, 0, 30, 0]);
+  });
+});
+
+describe('one usage reading for several jobs', () => {
+  const service = () => new AutotaskService({ autotask: { username: 'usage@example.com', secret: 's', integrationCode: 'i' } } as any, new Logger('error'));
+  const reading = (tenantUsed: number) => noteTenantUsage({ tenantUsed, limit: 10_000, windowMinutes: 60, mcpLastHour: 0 });
+  test('a recent low reading answers; an old or high one is taken again; a failure says why', async () => {
+    const s = service();
+    const ask = jest.spyOn(s, 'getApiUsage').mockResolvedValue({ server: {}, autotask: { usedPct: 41 } } as any);
+    reading(1200);
+    expect(await s.recentUsagePct()).toBe(12);
+    expect(ask).not.toHaveBeenCalled();
+    expect(await s.recentUsagePct(-1)).toBe(41);
+    reading(6000);
+    expect(await s.recentUsagePct()).toBe(41);
+    expect(ask).toHaveBeenCalledTimes(2);
+    ask.mockResolvedValue({ server: {}, autotask: { error: 'HTTP 429 cooldown' } } as any);
+    await expect(s.recentUsagePct()).rejects.toThrow('429');
   });
 });
 
@@ -215,6 +236,8 @@ describe('lean replies', () => {
     expect(lean.data.contact).toEqual({ id: 3, firstName: 'A', isActive: 0, tags: [] });
     expect((await get()).data.contact).toMatchObject({ faxNumber: null, note: '' });
     expect(withoutEmpty([null, { a: false, b: null }])).toEqual([null, { a: false }]);
+    expect(withoutEmpty({ userDefinedFields: [{ name: 'Rack', value: null }, { name: 'Port', value: '0' }, { name: 'Note', value: '' }] })).toEqual({ userDefinedFields: [{ name: 'Port', value: '0' }] });
+    expect(withoutEmpty([{ name: 'a', value: null, id: 1 }])).toEqual([{ name: 'a', id: 1 }]); // a record, not a custom field
   });
   test('says fields were left out, never grows a reply, leaves other text alone', () => {
     const big = JSON.stringify({ message: 'm', data: Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`field${i}`, null])) });

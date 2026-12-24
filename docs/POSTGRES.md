@@ -153,10 +153,11 @@ tenant's field list offers a modified stamp, otherwise refreshed in full (hourly
 incremental on `updateDateTime` when the tenant's field list has it, otherwise re-read hourly. Booking modules read
 and write them through the integration API.
 
-**Reference lists** (since 6.39): **CompanyLocations** and **Products**, mirrored whole and re-read every 6 hours
+**Reference lists** (since 6.39): **CompanyLocations** and **Products**, mirrored whole and re-read once a day
 (incremental when the tenant's field list has a change stamp). Monitoring integrations read them through the
 integration API: a customer's locations to map to its sites, and the active products for a configuration item they
-create. Read only — neither is writable through the API.
+create. Read only — neither is writable through the API. One added in Autotask since the last
+re-read is missing from searches until the next; asked for by id it is read live.
 
 **Full refresh resumes** (since 6.39.1): a table with no change stamp is re-read page by page across runs
 (`full_cursor` / `full_started_at` in `shadow_sync_state`), so one bigger than a run's call budget still finishes and
@@ -197,7 +198,7 @@ spaces), so "replaced the" finds "replaced  the". Time-entry text lives in `summ
 - **Incremental** — every `MCP_PG_SHADOW_INTERVAL_SECONDS` (300): rows modified or
   created since the watermark (minus 2 min overlap). Typically a handful of calls.
 - **Slow-changing tables** — Invoices, BillingItems, the three charge tables,
-  ExpenseItems, Opportunities and ConfigurationItems are looked at every
+  ExpenseItems, Opportunities, ConfigurationItems, Projects, Tasks and Contracts are looked at every
   `MCP_PG_SHADOW_SLOW_POLL_MINUTES` (30), not on every run; each look costs at
   least one call even when nothing changed. The age up to which the copy answers
   reads grows with it (interval + 5 min), so the longer gap doesn't send reads

@@ -13,7 +13,20 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
-## Unreleased — 2026-12-23 — Holiday writes, false "failed after writing" alerts, deleted appointments
+## Unreleased — 2026-12-24 — Faster answers from the mirror
+
+- **Faster lookups in the mirror.** Finding records by id (the names next to almost every answer), by a list of companies,
+  tickets, contracts or resources, and tickets by number no longer reads whole tables: on a mirror of 505,000 records,
+  480 ms → 1 ms, 585 ms → 3 ms and 1.6 s → about 1 ms. Tool reads also stop counting every match first.
+- **Shorter answers on the short tool list:** custom fields without a value are left out. 25 configuration items went from
+  about 50,000 to 20,000 characters. Other connections (automations, the full list) get the same answers as before.
+- **Fewer background calls:** projects, tasks and contracts are looked at every 30 minutes instead of every 5
+  (`MCP_PG_SHADOW_SLOW_POLL_MINUTES`); company locations and products are re-read daily instead of every 6 hours; the
+  sync, the edit watch and the mirror check share a recent usage reading while usage is low.
+- **Fixed:** the sync now sees that Autotask is holding calls (429) and skips the run, instead of failing table by table.
+- Migration 0036: an index on ticket numbers; it holds up mirror writes for a few seconds while it builds.
+
+## v6.45.1 — 2026-12-24 — Holiday writes, false "failed after writing" alerts, deleted appointments
 
 - **Fixed:** adding a holiday failed with HTTP 404. Autotask accepts holidays only under their holiday set; create, change
   and delete now go there.

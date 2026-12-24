@@ -115,7 +115,7 @@ export function initShadow(service: AutotaskService, logger: Logger, env: NodeJS
     pauseAtPct: intEnv(env.MCP_PG_SHADOW_PAUSE_AT_PCT, 85),
     historyMonths: intEnv(env.MCP_PG_SHADOW_HISTORY_MONTHS, 6),
     refreshDays: intEnv(env.MCP_PG_SHADOW_REFRESH_DAYS, 30),
-    usagePct: async () => { const u = await service.getApiUsage(); return 'usedPct' in u.autotask ? (u.autotask.usedPct ?? null) : null; },
+    usagePct: () => service.recentUsagePct(),
   });
   const reconcileHour = intEnv(env.MCP_PG_SHADOW_RECONCILE_HOUR_UTC, 7);
   const verifyHour = intEnv(env.MCP_PG_SHADOW_VERIFY_HOUR_UTC, 8);
@@ -148,7 +148,7 @@ export function initShadow(service: AutotaskService, logger: Logger, env: NodeJS
       state: (entity) => store.getState(entity),
     };
     const report: VerifyReport = { at: now.toISOString(), trigger: o.trigger ?? 'manual', status: 'ok', calls: 0, sample: o.sample ?? verifySample, entities: [] };
-    const pct = await service.getApiUsage().then((u) => ('usedPct' in u.autotask ? u.autotask.usedPct : null)).catch(() => null);
+    const pct = await service.recentUsagePct().catch(() => null);
     // The mirror check is optional extra reads: it keeps the old, lower threshold.
     if (pct != null && pct >= Math.min(sync.pauseAtPct, 50)) { report.status = 'skipped'; report.skipped = `Autotask API usage ${pct}% ≥ ${sync.pauseAtPct}% — check skipped`; }
     else {
@@ -197,7 +197,7 @@ export function initShadow(service: AutotaskService, logger: Logger, env: NodeJS
           const run = await runJob('edit watch', () => runEditWatch({
             db: pool, timeZone: defaultTimeZone(),
             feed: { ledger, store, http, service },
-            usagePct: async () => { const u = await service.getApiUsage(); return 'usedPct' in u.autotask ? (u.autotask.usedPct ?? null) : null; },
+            usagePct: () => service.recentUsagePct(),
           }));
           if (run.error) logger.warn(`edit watch: ${run.error} (continuing)`);
           else if (!run.skipped) logger.info(`edit watch: ${run.calls} call(s), ${run.ticketsRead} ticket histories read${run.waiting ? `, ${run.waiting} waiting for the next run` : ''}${run.alerted ? `, ${run.alerted} alert(s)` : ''}`);
@@ -400,7 +400,7 @@ export async function mirrorQuery<T>(entity: string, filters: ShadowFilter[], li
     if (fr.f.windowFrom && def.windowCovers && !def.windowCovers(filters, fr.f.windowFrom)) doubt ??= 'outside_window';
     if (doubt && !wanted) return { ok: false, reason: doubt };
     if (!(await fieldsKnown(rt, def.name, filters))) return { ok: false, reason: 'unknown_field' };
-    const r = await rt.store.query(def.name, filters, { limit, order: 'id_asc' });
+    const r = await rt.store.query(def.name, filters, { limit, order: 'id_asc', count: false });
     // Every named record found and none waiting for a re-read: nothing outside the mirror could add to the answer.
     // One missing (older than the mirrored history, or brand new) → live.
     if (doubt && (r.rows.length !== wanted || r.rows.some((x) => rt.sync?.isDirty(def.name, Number(x.id))))) return { ok: false, reason: doubt };
@@ -424,7 +424,7 @@ export async function mirrorGet(entity: string, id: number): Promise<MirrorGetRe
     if (rt.sync?.isDirty(def.name, id)) return { ok: false, reason: 'recently_written' };
     const fr = await freshness(rt, def.name);
     if (typeof fr === 'string') return { ok: false, reason: fr };
-    const r = await rt.store.query(def.name, [{ op: 'eq', field: 'id', value: id }], { limit: 1 });
+    const r = await rt.store.query(def.name, [{ op: 'eq', field: 'id', value: id }], { limit: 1, count: false });
     if (r.rows[0]) noteShadowRead(def.name);
     return { ok: true, row: r.rows[0] ?? null, ageSeconds: fr.age };
   } catch {

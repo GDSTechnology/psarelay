@@ -32,15 +32,26 @@ describe('filter → SQL', () => {
     expect(sql({ op: 'lt', field: 'dateWorked', value: '2026-10-01' })).toEqual({ s: "(data->>'dateWorked') < $1", p: ['2026-10-01'] });
     expect(sql({ op: 'contains', field: 'title', value: '50%_off' }).p).toEqual(['%50\\%\\_off%']);
     expect(sql({ op: 'isnotnull', field: 'billingApprovalDateTime' }).s).toBe("(data->>'billingApprovalDateTime') IS NOT NULL");
-    expect(sql({ op: 'in', field: 'status', value: [1, 8] })).toEqual({ s: "lower((data->>'status')) = ANY($1::text[])", p: [['1', '8']] });
+    expect(sql({ op: 'in', field: 'status', value: [1, 8] })).toEqual({ s: "(data->>'status') = ANY($1::text[])", p: [['1', '8']] });
   });
   test('and/or groups, AND-ed top level, injection-proof field names', () => {
     const b = new SqlBuilder();
     expect(whereClause([{ op: 'or', items: [{ op: 'eq', field: 'a', value: 1 }, { op: 'notExist', field: 'b' }] }, { op: 'gt', field: 'id', value: 5 }], b))
-      .toBe("(data @> $1::jsonb OR (data->>'b') IS NULL) AND ((data->>'id'))::numeric > $2");
+      .toBe("(data @> $1::jsonb OR (data->>'b') IS NULL) AND id > $2::bigint");
     expect(() => sql({ op: 'eq', field: "x'); DROP TABLE t;--", value: 1 })).toThrow(/Invalid field name/);
     expect(() => sql({ op: 'regex', field: 'x', value: 1 })).toThrow(/Unsupported filter op/);
     expect(groupExpr('month:dateWorked')).toEqual({ sql: "substr((data->>'dateWorked'), 1, 7)", alias: 'month_dateWorked' });
+  });
+  test('the record id uses the primary key; id lists and ticket numbers can use their indexes', () => {
+    expect(sql({ op: 'eq', field: 'id', value: 7 })).toEqual({ s: 'id = $1::bigint', p: [7] });
+    expect(sql({ op: 'in', field: 'id', value: [7, 8] })).toEqual({ s: 'id = ANY($1::bigint[])', p: [[7, 8]] });
+    // Not a whole number: compared as before instead of failing in Postgres.
+    expect(sql({ op: 'gt', field: 'id', value: 1.5 }).s).toBe("((data->>'id'))::numeric > $1");
+    expect(sql({ op: 'in', field: 'id', value: ['x'] }).s).toBe("lower((data->>'id')) = ANY($1::text[])");
+    expect(sql({ op: 'in', field: 'companyID', value: [0, 175] })).toEqual({ s: "(data->>'companyID') = ANY($1::text[])", p: [['0', '175']] });
+    expect(sql({ op: 'in', field: 'city', value: ['York', '7'] }).s).toBe("lower((data->>'city')) = ANY($1::text[])");
+    expect(sql({ op: 'eq', field: 'ticketNumber', value: 'T20261224.0001' }).s).toBe("lower((data->>'ticketNumber')) = lower($1)");
+    expect(sql({ op: 'beginsWith', field: 'ticketNumber', value: 'T2026_' })).toEqual({ s: "lower((data->>'ticketNumber')) LIKE $1", p: ['t2026\\_%'] });
   });
   test('UDF filters use the structured udf column (migration 0016); names bound, values as text; group by a UDF', () => {
     expect(sql({ op: 'eq', field: 'Nexus-Status', value: 2, udf: true })).toEqual({ s: 'lower((udf->>$1)) = lower($2)', p: ['Nexus-Status', '2'] });
@@ -214,11 +225,11 @@ describe('ShadowSync', () => {
     expect(r2.entities.find((e) => e.entity === 'CompanyLocations')).toMatchObject({ rows: 200, done: true, deleted: 0 });
     expect(store.states.get('CompanyLocations')).toMatchObject({ full_cursor: 0, full_started_at: null, backfill_done: true });
     expect(r2.entities.find((e) => e.entity === 'Products')).toMatchObject({ mode: 'full', rows: 3, done: true });
-    // Next pass, 6 h later, also spans two runs: a row Autotask dropped is marked deleted; rows read this pass are not.
+    // Next pass, a day later, also spans two runs: a row Autotask dropped is marked deleted; rows read this pass are not.
     locs.splice(9, 1); // id 10 gone
-    const t2 = new Date('2026-12-16T03:00:00Z'); store.setClock(t2.getTime());
+    const t2 = new Date('2026-12-17T03:00:00Z'); store.setClock(t2.getTime());
     await sync.runOnce(t2);
-    const r4 = await sync.runOnce(new Date('2026-12-16T03:05:00Z'));
+    const r4 = await sync.runOnce(new Date('2026-12-17T03:05:00Z'));
     expect(r4.entities.find((e) => e.entity === 'CompanyLocations')).toMatchObject({ done: true, deleted: 1 });
     expect([...store.deleted.get('CompanyLocations')!]).toEqual([10]);
     } finally { list.splice(0, list.length, ...all); }
@@ -340,7 +351,7 @@ describe('shadowRead (search read path)', () => {
     const s = store({ entity: 'Tickets', ready: true, ageSeconds: 30, rows: 1 });
     _setShadowRuntime({ store: s, serveReads: true, maxAgeSeconds: 900 } as any);
     expect(await shadowRead('Tickets', [{ op: 'eq', field: 'status', value: 1 }], 26)).toEqual({ rows: [{ id: 1 }], ageSeconds: 30 });
-    expect(s.query).toHaveBeenCalledWith('Tickets', [{ op: 'eq', field: 'status', value: 1 }], { limit: 26, order: 'id_asc' });
+    expect(s.query).toHaveBeenCalledWith('Tickets', [{ op: 'eq', field: 'status', value: 1 }], { limit: 26, order: 'id_asc', count: false });
     expect(await shadowRead('Quotes', [], 10)).toBeNull(); // not mirrored
     _setShadowRuntime({ store: store({ ready: false, ageSeconds: null }), serveReads: true, maxAgeSeconds: 900 } as any);
     expect(await shadowRead('Tickets', [], 10)).toBeNull(); // still backfilling
