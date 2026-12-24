@@ -13,7 +13,20 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
-## Unreleased — 2026-12-22 — Fewer failed calls, and why the rest failed
+## Unreleased — 2026-12-23 — Holidays: set up a year from the last one
+
+- **Why:** Autotask doesn't carry holidays over, and every name must be unique, so each year was typed in by hand.
+- **New tools** (category `holidays`): `autotask_list_holidays` (read-only), `autotask_setup_holiday_year` (preview, then
+  write with the preview's `planHash`), `autotask_create_holiday`, `autotask_update_holiday`, `autotask_delete_holiday`.
+- **A year's list** follows the last one entered: new dates by rule, weekend holidays on Friday / Monday, your own names
+  with the new year, New Year's Day of the year after included. What can't be worked out is listed, never guessed.
+- **Reminder** (`holidays.missing`, console → Notifications): monthly from October, weekly in December and January, while
+  a set in use lacks a year.
+- **Changed:** `autotask_calculate_project_schedule` now skips your Autotask holidays unless it is given `holidays`
+  (`[]` = weekends only).
+- No migration. See docs/HOLIDAYS.md.
+
+## v6.44.0 — 2026-12-23 — Fewer failed calls, and why the rest failed
 
 - **Why:** the Usage page showed thousands of failed calls with no reason. Most were "wait" answers (a key's hourly limit),
   and the rest had causes in PSArelay.

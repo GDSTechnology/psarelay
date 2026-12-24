@@ -238,7 +238,8 @@ definition work as UI work.
 | Priority picklist | UI only | Read & report; not create values |
 | SLA definitions | UI only | Read due-dates & measure compliance |
 | SLA → contract link | UI only | Read the link |
-| Business hours / holidays | UI only | — |
+| Holidays | yes | `autotask_setup_holiday_year` ([HOLIDAYS.md](HOLIDAYS.md)) |
+| Business hours | UI only | — |
 | Ticket types | Native (present) | Read & set on tickets |
 | Queues / statuses | UI (values) | Read & route tickets |
 | Workflow & notification rules | UI · partial API | Read; drive some automation |

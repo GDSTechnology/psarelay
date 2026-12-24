@@ -72,6 +72,8 @@ const DRY_RUN_FIRST_TOOLS = new Set<string>([
 import { applyBillingTreatment } from '../utils/billing-treatment.js';
 import { defaultTimeZone, durationHours, normalizeTimestamp, validTimeZone } from '../utils/timezone.js';
 import { calculateProjectSchedule } from '../utils/project-schedule.js';
+import { holidayToolHandlers } from '../holidays/tools.js';
+import { holidayDates } from '../holidays/service.js';
 import { generateProjectLaborPlan } from '../utils/project-labor-plan.js';
 import { generateSlaFramework } from '../utils/sla-framework.js';
 import { extractProjectScope } from '../utils/project-scope.js';
@@ -1551,6 +1553,8 @@ export class AutotaskToolHandler {
       ...reportToolHandlers(s, () => getPool(this.logger)),
       ...commerceToolHandlers(s, () => getPool(this.logger)),
       ...setupToolHandlers(s),
+      // Holidays in Autotask: list, set up a year, change one.
+      ...holidayToolHandlers(s),
       // Capability gaps → console Requests page.
       ...gapToolHandlers(() => getPool(this.logger)),
       // Our other integrations (booking app) → the alert channels.
@@ -2987,15 +2991,27 @@ export class AutotaskToolHandler {
         return { result: r, message: `Blueprint of "${r.name}": ${r.phaseCount} phase(s), ${r.taskCount} task(s), ${r.estimatedHours}h` };
       }],
       ['autotask_calculate_project_schedule', async (a) => {
-        // Pure/deterministic — no Autotask I/O. Schedules a caller-provided plan.
-        const r = calculateProjectSchedule(a.plan, {
+        // Deterministic. The only Autotask read is the holiday list, when the caller gives no dates of their own.
+        let holidays: string[] | undefined = a.holidays, off: { set: string; enteredThrough: number | null } | null = null, noHolidays = '';
+        if (!Array.isArray(a.holidays)) {
+          try { const h = await holidayDates(await s.httpClient(), String(a.startDate ?? '').slice(0, 10), a.holidaySetID); holidays = h.dates; off = h; }
+          catch (e) { noHolidays = `Autotask holidays could not be read (${e instanceof Error ? e.message : String(e)}), so only weekends are skipped. Give "holidays" to skip more days.`; }
+        }
+        const r: ReturnType<typeof calculateProjectSchedule> & { holidaySet?: string; holidaysSkipped?: string[] } = calculateProjectSchedule(a.plan, {
           startDate: a.startDate,
           hoursPerDay: a.hoursPerDay,
           defaultCrewSize: a.defaultCrewSize,
           workweek: a.workweek,
-          holidays: a.holidays,
+          ...(holidays ? { holidays } : {}),
           targetCompletionDate: a.targetCompletionDate,
         });
+        if (noHolidays) r.warnings.push(noHolidays);
+        if (off) {
+          r.holidaySet = off.set;
+          r.holidaysSkipped = (holidays ?? []).filter((d) => d >= r.startDate && d <= r.targetCompletionDate);
+          const ends = Number(r.targetCompletionDate.slice(0, 4));
+          if (off.enteredThrough == null || ends > off.enteredThrough) r.warnings.push(`The ${ends} holidays are not in Autotask yet (set "${off.set}"), so they are not skipped. Add them with autotask_setup_holiday_year.`);
+        }
         const warn = r.warnings.length ? `; ${r.warnings.length} warning(s)` : '';
         return {
           result: r,

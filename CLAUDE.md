@@ -4,6 +4,13 @@ Task management: Task Master (`task-master` CLI; config in `.taskmaster/`).
 Workflow defaults (commits, changelog, memory) come from the global `~/.claude/CLAUDE.md`.
 
 ## Learnings
+## Learnings - 2026-12-23
+
+- **Holidays** (`src/holidays`): `Holidays` / `HolidaySets` are writable; `InternalLocations.holidaySetId` (lower-case d,
+  read-only, 0 = none) says which set a location uses. `holidayDate` reads as midnight UTC of the local day: compare the
+  first 10 characters, never convert. Names are unique across sets and years. Names are free text, so entries are
+  recognised by date. The next New Year's Day is entered with the year before it.
+
 ## Learnings - 2026-12-17
 
 - **Inventory fulfillment through the REST API = order + receive only** (live test, PO 2178):

@@ -37,7 +37,7 @@ export const MODULE_INFO: Record<string, { name: string; description: string }> 
 export const CORE_MODULE = 'core';
 
 const CATEGORY_MODULE: Record<string, string> = {
-  companies: 'core', contacts: 'core', tickets: 'core', projects: 'core', resources: 'core', configuration_items: 'core', company_notes: 'core',
+  companies: 'core', contacts: 'core', tickets: 'core', projects: 'core', resources: 'core', holidays: 'core', configuration_items: 'core', company_notes: 'core',
   service_calls: 'core', company_todos: 'core', financial: 'contracts', products_and_services: 'contracts', time_and_billing: 'billing',
   vendor_billing: 'vendor', commerce: 'commerce', webhooks: 'webhooks', utility: 'platform',
 };
