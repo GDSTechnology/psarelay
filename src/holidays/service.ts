@@ -1,12 +1,12 @@
 // Holidays in Autotask: read them, set up a year, change one, and remind when next year is missing.
 // Entities (checked live, 2026-12-23): Holidays {holidayDate, holidayName ≤ 100, holidaySetID} and HolidaySets support
-// create / update / delete; InternalLocations.holidaySetId says which set a location uses (0 = none, read-only here).
+// create / update / delete, but only under their set (/HolidaySets/{id}/Holidays): POST /Holidays answers 404. InternalLocations.holidaySetId says which set a location uses (0 = none, read-only here).
 
 import type { AutotaskHttpClient } from '../services/autotask-http.js';
 import type { NotifyEvent } from '../services/notifier.js';
 import { asDate, nameForYear, planYear, uniqueName, weekdayName, type HolidayEntry, type PlanOptions, type YearPlan } from './rules.js';
 
-type Http = Pick<AutotaskHttpClient, 'query' | 'create' | 'update' | 'delete'>;
+type Http = Pick<AutotaskHttpClient, 'query' | 'childCreate' | 'childUpdate' | 'childDelete'>;
 type Row = Record<string, any>;
 const ALL = [{ op: 'gte' as const, field: 'id', value: 0 }];
 const MAX_YEARS_AHEAD = 5;
@@ -112,7 +112,7 @@ export async function setupYear(http: Http, a: SetupArgs, now = new Date()): Pro
   const created: Row[] = [], failed: Row[] = [];
   for (const r of plan.create) {
     try {
-      const id = await http.create('Holidays', { holidaySetID: set.id, holidayName: r.name, holidayDate: `${r.date}T00:00:00Z` });
+      const id = await http.childCreate('HolidaySets', set.id, 'Holidays', { holidaySetID: set.id, holidayName: r.name, holidayDate: `${r.date}T00:00:00Z` });
       created.push({ id, name: r.name, date: r.date });
     } catch (e) {
       // Stop at the first refusal: the next would most likely fail the same way. Running it again adds only what is missing.
@@ -160,8 +160,8 @@ export async function saveHoliday(http: Http, a: { id?: number; name?: string; d
     if (cur.name !== name) patch.holidayName = name;
     if (cur.date !== date) patch.holidayDate = body.holidayDate;
     if (cur.setId !== picked.set.id) patch.holidaySetID = picked.set.id;
-    await http.update('Holidays', id, patch, { putBody: { id, ...body } });
-  } else id = await http.create('Holidays', body);
+    await http.childUpdate('HolidaySets', cur.setId, 'Holidays', id, patch);
+  } else id = await http.childCreate('HolidaySets', picked.set.id, 'Holidays', body);
   let verified: boolean | null = null;
   try { const h = (await loadHolidays(http, true)).holidays.find((x) => x.id === id); verified = !!h && h.date === date && h.name === name && h.setId === picked.set.id; } catch { /* written; not read back */ }
   return { status: cur ? 'updated' : 'created', holiday: { id, name, date, weekday: weekdayName(date), holidaySetID: picked.set.id, set: picked.set.name }, ...(cur ? { before: { name: cur.name, date: cur.date, holidaySetID: cur.setId } } : {}), verified };
@@ -170,7 +170,7 @@ export async function saveHoliday(http: Http, a: { id?: number; name?: string; d
 export async function deleteHoliday(http: Http, id: number): Promise<Row> {
   const cur = (await loadHolidays(http, true)).holidays.find((h) => h.id === Number(id));
   if (!cur) return { status: 'not_there', detail: `There is no holiday ${id}; nothing deleted.` };
-  await http.delete('Holidays', cur.id);
+  await http.childDelete('HolidaySets', cur.setId, 'Holidays', cur.id);
   let verified: boolean | null = null;
   try { verified = !(await loadHolidays(http, true)).holidays.some((h) => h.id === cur.id); } catch { /* deleted; not read back */ }
   return { status: 'deleted', holiday: { ...cur, weekday: weekdayName(cur.date) }, verified };

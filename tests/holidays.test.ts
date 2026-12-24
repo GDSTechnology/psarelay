@@ -27,12 +27,12 @@ function fakeHttp(rows: HolidayEntry[], opts: { failOn?: string; shift?: boolean
       if (entity === 'InternalLocations') return [{ id: 1, name: 'Head office', holidaySetId: 1, isDefault: true }, { id: 2, name: 'Depot', holidaySetId: 0, isDefault: false }];
       return hol.filter((h) => h.id > filter[0].value).sort((a, b) => a.id - b.id).slice(0, 500);
     }),
-    create: jest.fn(async (_e: string, b: any) => {
+    childCreate: jest.fn(async (_p: string, _s: number, _e: string, b: any) => {
       if (opts.failOn && b.holidayName === opts.failOn) throw new Error('HTTP 500: refused');
       const id = 9000 + hol.length; hol.push({ id, ...b, ...(opts.shift ? { holidayDate: '2027-01-02T00:00:00.000Z' } : {}) }); return id;
     }),
-    update: jest.fn(async (_e: string, id: number, b: any) => { Object.assign(hol.find((h) => h.id === id)!, b); }),
-    delete: jest.fn(async (_e: string, id: number) => { hol.splice(hol.findIndex((h) => h.id === id), 1); }),
+    childUpdate: jest.fn(async (_p: string, _s: number, _e: string, id: number, b: any) => { Object.assign(hol.find((h) => h.id === id)!, b); }),
+    childDelete: jest.fn(async (_p: string, _s: number, _e: string, id: number) => { hol.splice(hol.findIndex((h) => h.id === id), 1); }),
   } as any;
 }
 
@@ -110,11 +110,11 @@ describe('setupYear', () => {
     expect(pre).toMatchObject({ status: 'dry_run', set: 'Main' });
     expect((await setupYear(http, { year: 2027, dryRun: false } as any, NOW)).status).toBe('plan_changed');
     expect((await setupYear(http, { year: 2027, dryRun: false, planHash: pre.planHash, changes: [{ holiday: 'labor-day', skip: true }] } as any, NOW)).status).toBe('plan_changed');
-    expect(http.create).not.toHaveBeenCalled();
+    expect(http.childCreate).not.toHaveBeenCalled();
     const r = await setupYear(http, { year: 2027, dryRun: false, planHash: pre.planHash } as any, NOW);
     expect(r).toMatchObject({ status: 'created', verified: true });
-    expect(http.create).toHaveBeenCalledTimes(7);
-    expect(http.create).toHaveBeenCalledWith('Holidays', { holidaySetID: 1, holidayName: 'Mem-Day-2027', holidayDate: '2027-05-31T00:00:00Z' });
+    expect(http.childCreate).toHaveBeenCalledTimes(7);
+    expect(http.childCreate).toHaveBeenCalledWith('HolidaySets', 1, 'Holidays', { holidaySetID: 1, holidayName: 'Mem-Day-2027', holidayDate: '2027-05-31T00:00:00Z' });
     expect((await setupYear(http, { year: 2027 } as any, NOW)).status).toBe('nothing_to_add');
   });
   test('stops at the first refusal; the next run adds only the rest', async () => {
@@ -160,13 +160,13 @@ describe('list and single holidays', () => {
     expect((await saveHoliday(http, { name: 'mem-day-2026', date: '2027-05-31' })).detail).toMatch(/"mem-day-2027"/);
     expect((await saveHoliday(http, { name: 'Other', date: '2026-05-25' })).detail).toMatch(/already "Mem-Day-2026"/);
     expect((await saveHoliday(http, { name: 'Mem-Day-2026', date: '2026-05-25' })).status).toBe('already_there');
-    expect(http.create).not.toHaveBeenCalled();
+    expect(http.childCreate).not.toHaveBeenCalled();
     expect(await saveHoliday(http, { name: 'Founders-Day-2027', date: '2027-03-05' })).toMatchObject({ status: 'created', verified: true, holiday: { weekday: 'Friday' } });
   });
-  test('update sends only what changed, with the whole record for the PUT fallback', async () => {
+  test('update sends only what changed', async () => {
     const http = fakeHttp(entries(LIST_2026));
     expect(await saveHoliday(http, { id: 101, date: '2026-05-26' })).toMatchObject({ status: 'updated', verified: true, before: { date: '2026-05-25' } });
-    expect(http.update).toHaveBeenCalledWith('Holidays', 101, { holidayDate: '2026-05-26T00:00:00Z' }, { putBody: { id: 101, holidaySetID: 1, holidayName: 'Mem-Day-2026', holidayDate: '2026-05-26T00:00:00Z' } });
+    expect(http.childUpdate).toHaveBeenCalledWith('HolidaySets', 1, 'Holidays', 101, { holidayDate: '2026-05-26T00:00:00Z' });
     expect((await saveHoliday(http, { id: 101 })).status).toBe('no_change');
     expect((await saveHoliday(http, { id: 1, name: 'x' })).status).toBe('not_found');
   });
@@ -207,7 +207,7 @@ describe('through the tool handler', () => {
   test('delete needs confirm:true', async () => {
     const http = fakeHttp(entries(LIST_2026)), call = make(http);
     await call('autotask_delete_holiday', { id: 101 });
-    expect(http.delete).not.toHaveBeenCalled();
+    expect(http.childDelete).not.toHaveBeenCalled();
     expect((await call('autotask_delete_holiday', { id: 101, confirm: true })).data).toMatchObject({ status: 'deleted', verified: true });
   });
   test('the scheduler skips Autotask holidays, own dates win, and a year not entered is a warning', async () => {

@@ -540,6 +540,8 @@ export class AutotaskHttpClient {
       return cachedRead<T>(tenant, key, path, () => this.send<T>(method, path, body, isZoneRetry, opts));
     }
     const { value } = await this.send<T>(method, path, body, isZoneRetry, opts);
+    // A fresh read (noCache) is still a read: it must not count as a write of the tool call, nor flush the cache.
+    if (isRead(method, path)) return value;
     invalidateAfterWrite(tenant, path);
     noteOperationWrite(method, path, body, value);
     if (writeListener) {
@@ -708,6 +710,8 @@ export class AutotaskHttpClient {
       // zone after we cached the old one). Drop the cache and retry once
       // against a freshly-resolved zone before giving up.
       let detail = text.slice(0, 1000);
+      // An IIS error page: its title says it all; the rest is styling.
+      if (/^\s*<(!doctype html|html)/i.test(text)) detail = `${/<title>([^<]*)<\/title>/i.exec(text)?.[1]?.trim() || 'no details'} (Autotask answered with a web page)`;
       try {
         const parsed = JSON.parse(text);
         if (parsed?.errors && Array.isArray(parsed.errors) && parsed.errors.length > 0) {

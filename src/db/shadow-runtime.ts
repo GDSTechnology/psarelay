@@ -124,6 +124,7 @@ export function initShadow(service: AutotaskService, logger: Logger, env: NodeJS
   let lastVerify: VerifyReport | null = null;
   let last: { at: string; report: RunReport } | null = null;
   let running = false;
+  const firstSweep = new Set<string>();
 
   const underLock = async <T>(fn: () => Promise<T>): Promise<T | null> => {
     const client = await pool.connect();
@@ -204,18 +205,29 @@ export function initShadow(service: AutotaskService, logger: Logger, env: NodeJS
         // Nightly deletion sweep for the big tables, once per day in the configured hour.
         // It takes longer than the mirror's trusted age (~45 min for ~900 calls), so the normal sync keeps running in
         // between: without that every read went to Autotask for half an hour each night.
-        if (!report.skipped && now.getUTCHours() === reconcileHour) {
+        // Tables whose change stamp comes from the tenant's field list wait for no hour the first time: one count call each.
+        const swept = (st: { last_reconcile_at: Date | null } | null) => !!st?.last_reconcile_at && now.getTime() - new Date(st.last_reconcile_at).getTime() <= 20 * 3600_000;
+        const sweepHour = now.getUTCHours() === reconcileHour;
+        if (!report.skipped) {
           let lastSync = Date.now();
           const keepFresh = async () => {
             if (Date.now() - lastSync < intervalMs) return;
             lastSync = Date.now();
             await sync.runOnce(new Date()).catch((err) => logger.warn('shadow sync during the nightly sweep failed (continuing)', err));
           };
-          for (const e of SHADOW_ENTITIES.filter((x) => x.watermarkField)) {
+          for (const e of SHADOW_ENTITIES) {
+            if (e.watermarkField && !sweepHour) continue;
             const st = await store.getState(e.name);
-            if (st?.backfill_done && (!st.last_reconcile_at || now.getTime() - new Date(st.last_reconcile_at).getTime() > 20 * 3600_000)) {
-              report.entities.push(await runJob('shadow sync', () => sync.reconcile(e.name, 600, now, keepFresh)));
-            }
+            if (!st?.backfill_done || swept(st)) continue;
+            if (e.watermarkField) { report.entities.push(await runJob('shadow sync', () => sync.reconcile(e.name, 600, now, keepFresh))); continue; }
+            // Outside the hour only a table never swept, and once per process: a walk too big to finish waits for the night.
+            if (!e.watermarkCandidates || (!sweepHour && (st.last_reconcile_at || firstSweep.has(e.name)))) continue;
+            firstSweep.add(e.name);
+            // One table's failure must not cost the others theirs.
+            try {
+              const r = await runJob('shadow sync', () => sync.reconcileResolved(e.name, 600, now, keepFresh));
+              if (r) { report.entities.push(r); if (r.deleted) logger.info(`shadow: ${r.deleted} ${e.name} row(s) no longer in Autotask, removed from the mirror`); }
+            } catch (err) { logger.warn(`shadow: deletion sweep of ${e.name} failed (continuing)`, err); }
           }
         }
         last = { at: now.toISOString(), report };

@@ -292,6 +292,45 @@ describe('ShadowSync', () => {
     expect(r).toMatchObject({ calls: 1, rows: 2, deleted: 1, done: true });
     expect([...store.deleted.get('Contacts')!]).toEqual([2]); // 99 arrived during the walk: not judged by it
   });
+
+  describe('deletion sweep of tables whose change stamp is looked up (Appointments…)', () => {
+    const appt = (id: number, startDateTime = '2026-12-01T10:00:00Z') => ({ id, startDateTime, updateDateTime: '2026-12-01T00:00:00Z' });
+    const setup = async (there: any[], held: any[], stamp = true) => {
+      const at = fakeAutotask({ Appointments: there });
+      const store: any = memStore();
+      const matching = (f: any[]) => [...(store.rows.get('Appointments')?.values() ?? [])].filter((r: any) => !store.deleted.get('Appointments')?.has(r.id) && f.every((x) => x.field === 'id' || String(r[x.field]) >= x.value));
+      store.liveIdsMatching = jest.fn(async (_e: string, f: any[]) => matching(f).map((r: any) => r.id));
+      store.countMatching = jest.fn(async (_e: string, f: any[]) => matching(f).length);
+      await store.upsert({ name: 'Appointments' }, held);
+      await store.saveState('Appointments', { backfill_done: true, window_from: new Date('2026-06-01T00:00:00Z') });
+      const count = jest.fn(async (_e: string, f: any[]) => there.filter((r) => f.every((x) => x.field === 'id' || r[x.field] >= x.value)).length);
+      const http = async () => ({ ...(await at.http()), count, fieldInfo: async () => ({ fields: ['id', 'startDateTime', ...(stamp ? ['updateDateTime'] : [])].map((name) => ({ name, isQueryable: true })) }) });
+      return { at, store, count, sync: new ShadowSync(http as any, store, logger, { maxCallsPerRun: 5, pauseAtPct: 50 }) };
+    };
+    test('more rows than Autotask: the deleted ones go, checked by id first', async () => {
+      const { at, store, sync } = await setup([appt(1), appt(3)], [appt(1), appt(2), appt(3)]);
+      expect(await sync.reconcileResolved('Appointments', 10)).toMatchObject({ deleted: 1, done: true });
+      expect([...store.deleted.get('Appointments')]).toEqual([2]);
+      expect(at.calls.map((c) => c.filter)).toEqual([[{ op: 'gte', field: 'startDateTime', value: '2026-06-01' }, { op: 'gt', field: 'id', value: 0 }], [{ op: 'in', field: 'id', value: [2] }]]);
+      expect(store.states.get('Appointments').last_reconcile_at).toBeInstanceOf(Date);
+    });
+    test('a row Autotask still has, but outside the window now, stays', async () => {
+      const { store, sync } = await setup([appt(1), appt(2, '2026-05-01T10:00:00Z')], [appt(1), appt(2), appt(4)]);
+      expect(await sync.reconcileResolved('Appointments', 10)).toMatchObject({ deleted: 1 });
+      expect([...store.deleted.get('Appointments')]).toEqual([4]);
+    });
+    test('same count: one count call, no walk', async () => {
+      const { at, store, count, sync } = await setup([appt(1), appt(2)], [appt(1), appt(2)]);
+      expect(await sync.reconcileResolved('Appointments', 10)).toMatchObject({ deleted: 0, calls: 1, done: true });
+      expect([count.mock.calls.length, at.calls.length]).toEqual([1, 0]);
+      expect(store.states.get('Appointments').last_reconcile_at).toBeInstanceOf(Date);
+    });
+    test('not for a table without a stamp (its re-read already finds deletions) or one with a fixed stamp', async () => {
+      const { sync, count } = await setup([appt(1)], [appt(1), appt(2)], false);
+      expect([await sync.reconcileResolved('Appointments', 10), await sync.reconcileResolved('Tickets', 10)]).toEqual([null, null]);
+      expect(count).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe('shadowRead (search read path)', () => {

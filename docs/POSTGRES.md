@@ -207,6 +207,8 @@ spaces), so "replaced the" finds "replaced  the". Time-entry text lives in `summ
 - **Own writes** — rows the MCP writes are re-read at the start of the next run.
 - **Deletions** — a nightly id-only sweep (`MCP_PG_SHADOW_RECONCILE_HOUR_UTC`). The regular
   sync keeps running during it, so the mirror stays fresh enough to answer reads.
+  Appointments, ticket notes, opportunities and configuration items are counted first (one call each) and walked only
+  when the mirror holds more rows than Autotask.
 - **Budget** — at most `MCP_PG_SHADOW_MAX_CALLS_PER_RUN` (100) calls per run; a
   run is **skipped** when tenant usage ≥ `MCP_PG_SHADOW_PAUSE_AT_PCT` (85), or while
   Autotask holds calls (a 429 cooldown or a login pause). The threshold is high on
