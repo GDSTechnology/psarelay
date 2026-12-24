@@ -27,6 +27,8 @@ export interface SyncHttp {
   query<T>(entity: string, filter: ShadowFilter[], opts?: { maxRecords?: number; includeFields?: string[]; noCache?: boolean }): Promise<T[]>;
   /** Entity field list (entityInformation/fields); used to resolve tenant-dependent fields. */
   fieldInfo?(entity: string): Promise<{ fields: Array<{ name?: string; isQueryable?: boolean }> }>;
+  /** Row count for a filter (one call, no rows); lets the deletion sweep skip a table that has nothing to remove. */
+  count?(entity: string, filter: ShadowFilter[]): Promise<number | null>;
 }
 
 export interface SyncOptions {
@@ -339,7 +341,7 @@ export class ShadowSync {
    * longer than the mirror's trusted age, so `between` runs before each page: the caller keeps the normal sync going
    * there (it may call runOnce; this walk's own budget is kept apart).
    */
-  async reconcile(entityName: string, maxCalls: number, now: Date = new Date(), between?: () => Promise<void>): Promise<EntityReport> {
+  async reconcile(entityName: string, maxCalls: number, now: Date = new Date(), between?: () => Promise<void>, within: ShadowFilter[] = []): Promise<EntityReport> {
     const e = shadowEntity(entityName);
     if (!e) throw new Error(`Not a shadow entity: ${entityName}`);
     const saved = this.opts.maxCallsPerRun;
@@ -348,7 +350,7 @@ export class ShadowSync {
     try {
       const seen = new Set<number>();
       // Only rows held before the walk can be judged by it: a sync in between may add rows it has already passed.
-      const held = await this.store.liveIds(e.name);
+      const held = within.length ? await this.store.liveIdsMatching(e.name, within) : await this.store.liveIds(e.name);
       let cursor = 0, complete = false;
       while (this.budgetLeft() > 0) {
         if (between) {
@@ -356,18 +358,51 @@ export class ShadowSync {
           (this.opts as { maxCallsPerRun: number }).maxCallsPerRun = saved;
           try { await between(); } finally { this.calls = mine; (this.opts as { maxCallsPerRun: number }).maxCallsPerRun = maxCalls; }
         }
-        const page = await this.page(e, [{ op: 'gt', field: 'id', value: cursor }], ['id']);
+        const page = await this.page(e, [...within, { op: 'gt', field: 'id', value: cursor }], ['id']);
         for (const r of page) seen.add(Number(r.id));
         if (page.length) cursor = Math.max(...page.map((r) => Number(r.id)));
         if (page.length < PAGE) { complete = true; break; }
       }
       let deleted = 0;
-      if (complete) deleted = await this.store.markDeleted(e.name, held.filter((id) => !seen.has(id)));
+      if (complete) {
+        let gone = held.filter((id) => !seen.has(id));
+        // Within a window, "not returned" can also mean "just outside it": ask for those ids themselves before removing any.
+        for (let i = 0, ask = within.length ? gone : []; i < ask.length; i += PAGE) {
+          const still = new Set((await this.page(e, [{ op: 'in', field: 'id', value: ask.slice(i, i + PAGE) }], ['id'])).map((r) => Number(r.id)));
+          gone = gone.filter((id) => !still.has(id));
+        }
+        deleted = await this.store.markDeleted(e.name, gone);
+      }
       await this.store.saveState(e.name, { ...(complete ? { last_reconcile_at: now } : {}), apiCalls: this.calls });
       return { entity: e.name, mode: 'full', calls: this.calls, rows: seen.size, done: complete, deleted };
     } finally {
       (this.opts as { maxCallsPerRun: number }).maxCallsPerRun = saved;
     }
+  }
+
+  /**
+   * The nightly sweep for a table whose change stamp was found in the tenant's field list (watermarkCandidates:
+   * Appointments, TicketNotes, Opportunities, ConfigurationItems). Those are synced by that stamp, so nothing else ever
+   * notices a deleted row. Row counts are compared first (one call); the ids are walked only when the mirror holds
+   * more, within the mirrored history. Null = not such a table on this tenant, or not loaded yet.
+   */
+  async reconcileResolved(entityName: string, maxCalls: number, now: Date = new Date(), between?: () => Promise<void>): Promise<EntityReport | null> {
+    const declared = shadowEntity(entityName);
+    if (!declared || declared.watermarkField) return null;
+    const e = await this.effective(declared);
+    const st = await this.store.getState(declared.name);
+    if ('error' in e || !e.watermarkField || !st?.backfill_done) return null;
+    const within: ShadowFilter[] = e.window && st.window_from ? [e.window(new Date(st.window_from).toISOString().slice(0, 10))] : [];
+    const h = await this.http();
+    if (h.count) {
+      const all: ShadowFilter[] = within.length ? within : [{ op: 'gte', field: 'id', value: 0 }];
+      const there = await h.count(e.name, all);
+      if (there != null && await this.store.countMatching(e.name, all) <= there) {
+        await this.store.saveState(e.name, { last_reconcile_at: now, apiCalls: 1 });
+        return { entity: e.name, mode: 'full', calls: 1, rows: 0, done: true, deleted: 0 };
+      }
+    }
+    return this.reconcile(e.name, maxCalls, now, between, within);
   }
 
   /**

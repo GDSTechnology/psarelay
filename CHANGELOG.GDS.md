@@ -13,7 +13,20 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
-## Unreleased — 2026-12-23 — Holidays: set up a year from the last one
+## Unreleased — 2026-12-23 — Holiday writes, false "failed after writing" alerts, deleted appointments
+
+- **Fixed:** adding a holiday failed with HTTP 404. Autotask accepts holidays only under their holiday set; create, change
+  and delete now go there.
+- **Fixed:** fresh lookups (reads that skip the cache) were recorded as writes, so a tool that failed before changing
+  anything could raise "failed after writing to Autotask". They also emptied the read cache for that table.
+- **Changed:** when Autotask answers an error with a web page, messages and alerts show its title, not its HTML.
+
+- **Fixed:** the nightly deletion sweep skipped the tables whose change stamp is looked up at start (appointments, ticket
+  notes, opportunities, configuration items), so records deleted in Autotask stayed in the mirror. They are now counted
+  nightly, one call each, and swept when the mirror holds more than Autotask. The first check runs right after the update.
+- No migration.
+
+## v6.45.0 — 2026-12-23 — Holidays: set up a year from the last one
 
 - **Why:** Autotask doesn't carry holidays over, and every name must be unique, so each year was typed in by hand.
 - **New tools** (category `holidays`): `autotask_list_holidays` (read-only), `autotask_setup_holiday_year` (preview, then

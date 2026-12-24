@@ -9,7 +9,9 @@ Workflow defaults (commits, changelog, memory) come from the global `~/.claude/C
 - **Holidays** (`src/holidays`): `Holidays` / `HolidaySets` are writable; `InternalLocations.holidaySetId` (lower-case d,
   read-only, 0 = none) says which set a location uses. `holidayDate` reads as midnight UTC of the local day: compare the
   first 10 characters, never convert. Names are unique across sets and years. Names are free text, so entries are
-  recognised by date. The next New Year's Day is entered with the year before it.
+  recognised by date. The next New Year's Day is entered with the year before it. **Write only through the set**:
+  `POST /HolidaySets/{setId}/Holidays` works (live, 2026-12-24); top-level `POST /Holidays` answers an HTML 404 although
+  the docs name that path. PATCH / DELETE use the same child route, not yet exercised live.
 
 ## Learnings - 2026-12-17
 
