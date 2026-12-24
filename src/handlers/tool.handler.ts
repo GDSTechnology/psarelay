@@ -3569,7 +3569,7 @@ export class AutotaskToolHandler {
 
       // Raw REST passthrough (escape hatch)
       ['autotask_raw_request', async (a) => {
-        noteRawRequest(a.method, a.path); // admin console "Tool gaps"
+        noteRawRequest(a.method, a.path, a.body); // admin console "Tool gaps" and Requests (field names only)
         // The typed create_company refuses junk names ("Gmail", greetings…); raw_request writes to /Companies used to skip that.
         const bad = rawCompanyWriteProblem(a.method, a.path, a.body);
         if (bad) return { result: { status: 'refused', reason: bad }, message: `Refused: ${bad}. Not sent to Autotask — route this to manual review (a consumer email domain is never a company).` };

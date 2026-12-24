@@ -43,6 +43,7 @@ import { shadowEntity } from '../db/shadow-entities.js';
 import { authBlockStatus, clearAuthBlock } from '../services/autotask-http.js';
 import { recentLogs } from '../utils/logger.js';
 import { getNotifier, notify, NOTIFY_EVENTS, type NotifyChannel } from '../services/notifier.js';
+import { directCallReport, directCallCsvRows, DIRECT_CSV_COLUMNS, DIRECT_KEEP_DAYS } from '../db/direct-call-store.js';
 import { GapStore, GAP_PRIORITIES, GAP_STATUSES, type GapPriority, type GapStatus } from '../gaps/store.js';
 import { BulkStore, type ItemStatus } from '../bulk/store.js';
 import { JOB_ACTIONS, jobAction, jobView, startPrepare, startPrepareCompanyContacts, type JobAction } from '../bulk/service.js';
@@ -154,6 +155,7 @@ const CSV_COLUMNS: Record<string, string[]> = {
   tools: ['id', 'at', 'tool', 'outcome', 'durationMs', 'source', 'named', 'user', 'ip', 'userAgent', 'error', 'apiCalls', 'cacheHits', 'shadowReads', 'raw'],
   api: ['id', 'at', 'method', 'path', 'status', 'durationMs', 'toolCallId', 'tool', 'job', 'error'],
   logs: ['at', 'level', 'message', 'meta'],
+  direct: DIRECT_CSV_COLUMNS,
   gaps: ['shape', 'calls', 'errors', 'lastAt', 'lastError', 'callers', 'coveredBy'],
   entities: ['entity', 'upstream', 'cache', 'shadow', 'writes', 'localPct', 'topCallers', 'mirrored', 'servedFromShadow', 'cacheClass', 'cacheTtlSeconds', 'candidate'],
 };
@@ -689,6 +691,7 @@ export function adminHandler(deps: AdminDeps) {
       else if (kind === 'api') rows = recentApiCalls({ limit: 10_000 }) as unknown as Array<Record<string, unknown>>;
       else if (kind === 'logs') rows = recentLogs() as unknown as Array<Record<string, unknown>>;
       else if (kind === 'gaps') rows = (toolGapReport(24).raw as Array<Record<string, unknown>>).map((r) => ({ ...r, callers: (r.callers as Array<{ caller: string; count: number }>).map((c) => `${c.caller} x${c.count}`).join('; ') }));
+      else if (kind === 'direct') rows = deps.pool ? await directCallCsvRows(deps.pool, 30) : [];
       else if (kind === 'entities') rows = (readSourceReport(24).entities as Array<Record<string, unknown>>).map((e) => ({ ...e, topCallers: (e.topCallers as Array<{ caller: string; count: number }>).map((c) => `${c.caller} x${c.count}`).join('; ') }));
       else if (kind === 'bundle') {
         const bundle = {
@@ -702,7 +705,7 @@ export function adminHandler(deps: AdminDeps) {
         };
         void log(ctx, 'export', { kind });
         return sendFile(res, `psarelay-diagnostics-${stamp}.json`, 'application/json; charset=utf-8', JSON.stringify(bundle, null, 2));
-      } else throw new HttpError(400, 'kind must be tools, api, entities, gaps, logs or bundle.');
+      } else throw new HttpError(400, 'kind must be tools, api, entities, gaps, direct, logs or bundle.');
       void log(ctx, 'export', { kind, format });
       return format === 'csv'
         ? sendFile(res, `psarelay-${kind}-${stamp}.csv`, 'text/csv; charset=utf-8', toCsv(rows, CSV_COLUMNS[kind] ?? []))
@@ -1504,9 +1507,12 @@ export function adminHandler(deps: AdminDeps) {
         if (/capability_gap/.test(String(e))) throw new HttpError(503, 'The Requests table is missing — run the migrations (0014).', 'migration');
         throw e;
       });
+      const days = Math.min(Math.max(Math.floor(Number(url.searchParams.get('days'))) || 7, 1), DIRECT_KEEP_DAYS);
+      // Null while the table is missing (0037 not run): the page then falls back to `uncovered`.
+      const direct = await directCallReport(deps.pool, days, coveringTool).catch((e) => { if (/direct_call_hour/.test(String(e))) return null; throw e; });
       // raw_request shapes no tool covers (last 7 days) — candidates the server saw but nobody reported.
       const g = toolGapReport(168) as { raw: Array<{ shape: string; calls: number; errors: number; coveredBy: string | null; lastAt: string; callers: Array<{ caller: string; count: number }> }> };
-      return send(res, 200, { gaps, counts, uncovered: g.raw.filter((r) => !r.coveredBy).slice(0, 25), statuses: GAP_STATUSES, priorities: GAP_PRIORITIES, available: true });
+      return send(res, 200, { gaps, counts, uncovered: g.raw.filter((r) => !r.coveredBy).slice(0, 25), direct, statuses: GAP_STATUSES, priorities: GAP_PRIORITIES, available: true });
     }
     if (path === '/api/gaps' && method === 'POST') {
       const u = requireUser(ctx);

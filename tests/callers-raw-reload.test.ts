@@ -27,7 +27,7 @@ describe('raw_request reads through the shadow', () => {
     setReadInterceptor({ query, get: async () => undefined });
     const r = await client().rawRequest('POST', '/Tickets/query', { MaxRecords: 50, IncludeFields: ['title'], filter: [{ op: 'eq', field: 'status', value: 1 }] });
     expect(r).toEqual({ items: [{ id: 1, title: 'a' }, { id: 2, title: 'b' }], pageDetails: { count: 2, requestCount: 50, prevPageUrl: null, nextPageUrl: null } });
-    expect(query).toHaveBeenCalledWith('api@example.com', 'Tickets', [{ op: 'eq', field: 'status', value: 1 }], 51); // one extra row: is there more?
+    expect(query).toHaveBeenCalledWith('api@example.com', 'Tickets', [{ op: 'eq', field: 'status', value: 1 }], 51, expect.any(Function)); // one extra row: is there more?
     expect(upstream).not.toHaveBeenCalled();
   });
 

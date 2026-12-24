@@ -33,6 +33,7 @@ import type { ShadowFilter } from './shadow-sql.js';
 import { setWriteListener, setReadInterceptor } from '../services/autotask-http.js';
 import type { AutotaskService } from '../services/autotask.service.js';
 import { runJob, noteShadowRead } from '../services/call-log.js';
+import type { LiveReason } from '../services/direct-calls.js';
 import { verifyEntity, overallStatus, type VerifyReport, type VerifyDeps } from './shadow-verify.js';
 
 const ADVISORY_KEY = 727_210_455; // "shadow sync" — distinct from the migration lock
@@ -267,8 +268,14 @@ export function initShadow(service: AutotaskService, logger: Logger, env: NodeJS
   // Every Autotask query / by-id read of THIS tenant asks the shadow first.
   const tenant = (env.AUTOTASK_USERNAME ?? '').toLowerCase();
   setReadInterceptor({
-    query: async (t, entity, filter, limit) => (t === tenant ? (await shadowRead(entity, filter as ShadowFilter[], limit))?.rows ?? null : null),
-    get: async (t, entity, id) => (t === tenant ? shadowGet(entity, id) : undefined),
+    query: async (t, entity, filter, limit, miss) => {
+      if (t !== tenant) { miss?.('other_tenant'); return null; }
+      return (await shadowRead(entity, filter as ShadowFilter[], limit, miss))?.rows ?? null;
+    },
+    get: async (t, entity, id, miss) => {
+      if (t !== tenant) { miss?.('other_tenant'); return undefined; }
+      return shadowGet(entity, id, miss);
+    },
   });
   logger.info(`Postgres shadow enabled: sync every ${intervalMs / 1000}s, ≤${intEnv(env.MCP_PG_SHADOW_MAX_CALLS_PER_RUN, 100)} calls/run, pause at ${intEnv(env.MCP_PG_SHADOW_PAUSE_AT_PCT, 85)}% usage, serve reads: ${runtime.serveReads}`);
   return runtime;
@@ -329,10 +336,12 @@ const WRITE_BYPASS_MS = 90_000;
  * mirrored, fresh, the row present (a windowed mirror may not hold old rows)
  * and not written by the MCP since the last sync.
  */
-export async function shadowGet(entity: string, id: number): Promise<unknown | undefined> {
-  if (!runtime?.serveReads) return undefined;
+export async function shadowGet(entity: string, id: number, miss?: (reason: LiveReason) => void): Promise<unknown | undefined> {
+  if (!runtime?.serveReads) { miss?.('mirror_off'); return undefined; }
   const r = await mirrorGet(entity, id);
-  return r.ok && r.row != null ? r.row : undefined;
+  if (r.ok && r.row != null) return r.row;
+  miss?.(r.ok ? 'not_in_mirror' : r.reason);
+  return undefined;
 }
 
 /**
@@ -340,13 +349,15 @@ export async function shadowGet(entity: string, id: number): Promise<unknown | u
  * is on, the entity is mirrored, backfilled, and fresh enough, and every
  * filter translates to SQL. Rows come back in ascending id order, like Autotask.
  */
-export async function shadowRead<T>(entity: string, filters: ShadowFilter[], limit: number): Promise<{ rows: T[]; ageSeconds: number } | null> {
-  if (!runtime?.serveReads) return null;
+export async function shadowRead<T>(entity: string, filters: ShadowFilter[], limit: number, miss?: (reason: LiveReason) => void): Promise<{ rows: T[]; ageSeconds: number } | null> {
+  if (!runtime?.serveReads) { miss?.('mirror_off'); return null; }
   const r = await mirrorQuery<T>(entity, filters, limit);
-  return r.ok ? { rows: r.rows, ageSeconds: r.ageSeconds } : null;
+  if (r.ok) return { rows: r.rows, ageSeconds: r.ageSeconds };
+  miss?.(r.reason);
+  return null;
 }
 
-/** Why the mirror could not answer a read (the integration API reports it; MCP reads just go live). */
+/** Why the mirror could not answer a read (the integration API reports it; MCP reads go live and it is counted, direct-calls.ts). */
 export type MirrorMiss = 'mirror_off' | 'not_mirrored' | 'not_ready' | 'stale' | 'recently_written' | 'outside_window' | 'unknown_field' | 'error';
 export type MirrorQueryResult<T> = { ok: true; rows: T[]; ageSeconds: number } | { ok: false; reason: MirrorMiss };
 export type MirrorGetResult = { ok: true; row: unknown | null; ageSeconds: number } | { ok: false; reason: MirrorMiss };

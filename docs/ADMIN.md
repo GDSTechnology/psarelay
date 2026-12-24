@@ -463,7 +463,20 @@ A list of capabilities to build, so a missing tool is captured instead of worked
 - **From AI agents:** `autotask_report_gap`. The server instructions tell every client (ChatGPT included) to call it when no tool fits, and it works even in read-only mode.
 - **From people:** the **Add a request** form on this page.
 - **Captured automatically:** a client called a tool that doesn't exist.
-- **Seen by the server, not reported yet:** raw_request shapes from the last 7 days that no tool covers. **Add as request** turns one into a request.
+- **Suggested from direct Autotask calls:** what went straight to Autotask, why, and which application asked, ranked
+  as things to do. **Add as request** puts one on the list; a suggestion already there shows its number and status.
+  - **Fix a tool:** the tool failed, and the same caller did the same with `raw_request` within an hour.
+  - **Build a tool:** `raw_request` calls no tool covers.
+  - **Mirror:** reads (20 or more in the period) the mirror could not answer: records it doesn't hold, a field or
+    filter it can't use, history or results too large for it, a copy that was too old.
+  - **Switch the caller:** `raw_request` calls an existing tool already covers.
+
+  *Why reads went to Autotask* lists every reason, including the ones that are normal (PSArelay had just changed the
+  record, fresh data was asked for). PSArelay's own sync and checks are not counted. Recorded per hour for 90 days
+  (migration 0037): kind of request, reason, field names, tool, application and person. Never a filter value, a body
+  value or an answer; Autotask's last error message is kept, cut to 300 characters. The hourly rows are under
+  **Calls → Export → Direct Autotask calls (CSV)**. Without the migration the page shows only the uncovered
+  `raw_request` calls of the last 7 days.
 
 The same request again (same title, ignoring case and punctuation) counts another occurrence instead of adding a row. Admins set the status (open → planned → built, or declined / duplicate) and priority. A resolution note says which tool or release covers it. A request marked built or declined that is reported again reopens. Stored in Postgres (migration 0014).
 

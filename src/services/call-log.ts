@@ -11,6 +11,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { settingValue } from '../admin/settings.js';
 import { recordUsage, type CallIdentity } from './usage.js';
+import { liveWhyFor, recordDirectCall, requestFieldNames, type LiveReason } from './direct-calls.js';
 
 export interface ToolCallRecord {
   id: number;
@@ -40,6 +41,9 @@ export interface ToolCallRecord {
   raw?: string;
 }
 
+/** One tool call's live reads of the same kind, until the caller is known (services/direct-calls.ts). */
+interface LiveRead { target: string; reason: LiveReason; fields: string; calls: number; errors: number; lastError: string }
+
 export interface ApiCallRecord {
   id: number;
   at: string;
@@ -62,7 +66,7 @@ const tools: ToolCallRecord[] = [];
 const api: ApiCallRecord[] = [];
 let nextTool = 1, nextApi = 1;
 
-type Scope = { tool?: ToolCallRecord; job?: string; who?: CallIdentity };
+type Scope = { tool?: ToolCallRecord; job?: string; who?: CallIdentity; live?: Map<string, LiveRead>; rawFields?: string; rawRead?: boolean };
 const scope = new AsyncLocalStorage<Scope>();
 
 /** Who is calling, for the per-caller concurrency cap: the tool call's source + user; null for background work. */
@@ -86,7 +90,7 @@ export function cleanPath(path: string): string {
 /** Run one tool call with its log record in scope. */
 export async function runToolCall<T extends { isError?: boolean }>(tool: string, fn: () => Promise<T>): Promise<T> {
   const rec: ToolCallRecord = { id: nextTool++, at: new Date().toISOString(), tool, outcome: 'running', durationMs: null, source: null, user: null, app: null, appHow: null, ip: null, userAgent: null, error: null, apiCalls: 0, cacheHits: 0, shadowReads: 0, changes: 0 };
-  const own: Scope = { tool: rec };
+  const own: Scope = { tool: rec, live: new Map() };
   push(tools, rec, MAX_TOOLS);
   const started = Date.now();
   try {
@@ -99,7 +103,8 @@ export async function runToolCall<T extends { isError?: boolean }>(tool: string,
     throw err;
   } finally {
     rec.durationMs ??= Date.now() - started;
-    if (rec.raw) noteGap(rec);
+    const afterTool = rec.raw ? noteGap(rec) : '';
+    recordDirect(own, rec, afterTool);
     if (own.who) recordUsage(own.who, tool, { errors: rec.outcome === 'error' || rec.outcome === 'permission-denied' ? 1 : 0, changes: rec.changes, live: rec.apiCalls, local: rec.cacheHits + rec.shadowReads });
   }
 }
@@ -117,10 +122,26 @@ export function rawShape(method: string, path: string): string {
   return `${String(method ?? '').toUpperCase()} /${p}`;
 }
 
-/** Called by the raw_request tool before it runs. */
-export function noteRawRequest(method: string, path: string): void {
-  const r = scope.getStore()?.tool;
-  if (r) r.raw = rawShape(method, path);
+/** Called by the raw_request tool before it runs. Of the body only the field names are kept. */
+export function noteRawRequest(method: string, path: string, body?: unknown): void {
+  const s = scope.getStore();
+  if (!s?.tool) return;
+  s.tool.raw = rawShape(method, path);
+  s.rawFields = requestFieldNames(body);
+  s.rawRead = isReadCall(String(method ?? ''), String(path ?? ''));
+}
+
+/** Count what a finished tool call sent straight to Autotask, with the reason and the caller. */
+function recordDirect(own: Scope, rec: ToolCallRecord, afterTool: string): void {
+  const live = [...(own.live?.values() ?? [])];
+  const base = { app: own.who?.app ?? '', person: own.who?.person ?? '', tool: rec.tool };
+  if (rec.raw) {
+    const reason: LiveReason = own.rawRead ? live[0]?.reason ?? (isErr(rec.outcome) ? 'not_sent' : 'answered_locally') : rec.apiCalls ? 'write' : 'not_sent';
+    const failed = isErr(rec.outcome);
+    recordDirectCall({ ...base, route: 'raw', target: rec.raw, reason, fields: own.rawFields ?? '', afterTool, calls: 1, errors: failed ? 1 : 0, lastError: failed ? rec.error ?? '' : '' });
+    return;
+  }
+  for (const l of live) recordDirectCall({ ...base, route: 'tool', afterTool: '', ...l });
 }
 
 const FALLBACK_WINDOW_MS = 10 * 60_000;
@@ -128,8 +149,21 @@ interface GapCounts { calls: number; errors: number; callers: Map<string, number
 interface FallbackCounts { count: number; lastAt: string; lastError: string | null }
 const gapBuckets = new Map<number, Map<string, GapCounts>>();
 const fallbackBuckets = new Map<number, Map<string, FallbackCounts>>();
-const callerKey = (r: ToolCallRecord) => `${r.source ?? 'unknown'}|${r.ip ?? ''}|${r.userAgent ?? ''}`;
-const callerLabel = (r: ToolCallRecord) => [r.source ?? 'unknown', r.ip, r.userAgent].filter(Boolean).join(' · ');
+/** Longer for a tool that does the same: people often retry the hard way only after a while. */
+const SAME_JOB_WINDOW_MS = 60 * 60_000;
+// Clients behind one gateway share its address and user agent, so the application and person tell them apart.
+const callerKey = (r: ToolCallRecord) => [r.source ?? 'unknown', r.app, r.user, r.ip, r.userAgent].map((x) => x ?? '').join('|');
+const callerLabel = (r: ToolCallRecord) => [r.source && r.source !== 'unknown' ? r.source : r.app ?? 'unknown', r.ip, r.userAgent].filter(Boolean).join(' · ');
+
+/** "autotask_create_product" does what "POST /Products" does: the same records and the same kind of operation. */
+function sameJob(tool: string, shape: string): boolean {
+  const [method = '', path = ''] = shape.split(' ');
+  const m = /^(create|add|update|search|list|get|delete|remove)(.*)$/.exec(tool.replace(/^autotask_/, '').replace(/_/g, ''));
+  if (!m) return false;
+  const verb = isReadCall(method, path) ? /^(search|list|get)$/ : method === 'POST' ? /^(create|add)$/ : method === 'DELETE' ? /^(delete|remove)$/ : /^update$/;
+  const one = (s: string) => s.replace(/ies$/, 'y').replace(/s$/, '');
+  return verb.test(m[1]!) && one(m[2]!.replace(/(details|byid|bynumber)$/, '')) === one(entityOfPath(path).toLowerCase());
+}
 
 function hourBucket<T>(buckets: Map<number, Map<string, T>>): Map<string, T> {
   const hour = Math.floor(Date.now() / 3_600_000);
@@ -138,7 +172,8 @@ function hourBucket<T>(buckets: Map<number, Map<string, T>>): Map<string, T> {
   return b;
 }
 
-function noteGap(rec: ToolCallRecord): void {
+/** Tally a raw_request; returns the tool whose failure it works around, or ''. */
+function noteGap(rec: ToolCallRecord): string {
   const shape = rec.raw!;
   const failed = isErr(rec.outcome);
   const g = hourBucket(gapBuckets);
@@ -149,22 +184,29 @@ function noteGap(rec: ToolCallRecord): void {
   c.callers.set(who, (c.callers.get(who) ?? 0) + 1);
   g.set(shape, c);
   // Fallback: the same caller's most recent failed (non-raw) tool call, shortly before.
+  // A failure of the tool that does the same counts for an hour, whatever the caller did in between.
   const key = callerKey(rec), at = Date.parse(rec.at);
+  let last = true;
   for (let i = tools.length - 1; i >= 0; i--) {
     const t = tools[i]!;
     if (t.id >= rec.id) continue;
-    if (at - Date.parse(t.at) > FALLBACK_WINDOW_MS) break;
+    const age = at - Date.parse(t.at);
+    if (age > SAME_JOB_WINDOW_MS) break;
     if (callerKey(t) !== key) continue;
-    if (t.raw) break; // that earlier raw_request already answered for any failure before it
-    if (isErr(t.outcome)) {
+    if (t.raw) { last = false; if (t.raw === shape) break; continue; } // that earlier raw_request already answered for any failure before it
+    const about = sameJob(t.tool, shape);
+    if (about && !isErr(t.outcome)) break; // the tool works again
+    if (isErr(t.outcome) && (about || (last && age <= FALLBACK_WINDOW_MS))) {
       const f = hourBucket(fallbackBuckets);
       const fk = `${t.tool}|${shape}`;
       const fc = f.get(fk) ?? { count: 0, lastAt: rec.at, lastError: null };
       fc.count++; fc.lastAt = rec.at; fc.lastError = t.error;
       f.set(fk, fc);
+      return about ? t.tool : ''; // only the tool that does the same is worth fixing for it
     }
-    break; // only the call right before counts
+    last = false; // for any other tool, only the call right before counts
   }
+  return '';
 }
 
 export interface ToolGapStats {
@@ -387,6 +429,26 @@ export function entityReadStats(hours = 24): { since: string; entities: EntityRe
   return { since: new Date((now - h + 1) * 3_600_000).toISOString(), entities };
 }
 
+const INTEGRATION_JOB = 'integration: ';
+
+/**
+ * Note a read Autotask answers itself, with the reason. For a tool call it waits until the caller is known; an
+ * integration key is counted at once. PSArelay's own jobs (sync, verify, console …) are not requests: not counted.
+ */
+function noteLiveRead(s: Scope | undefined, method: string, path: string): ((error: string | null) => void) | null {
+  const key = s?.job?.startsWith(INTEGRATION_JOB) ? s.job.slice(INTEGRATION_JOB.length) : null;
+  if (!s?.live && key == null) return null;
+  const w = liveWhyFor(cleanPath(path));
+  // Further pages of one search are the same request.
+  const target = rawShape(method, path).replace(/\/query\/next$/i, '/query');
+  if (!s?.live) return (error) => recordDirectCall({ route: 'tool', target, ...w, tool: '', app: key!, person: '', afterTool: '', calls: 1, errors: error ? 1 : 0, lastError: error ?? '' });
+  const k = `${target}|${w.reason}|${w.fields}`;
+  const l = s.live.get(k) ?? { target, ...w, calls: 0, errors: 0, lastError: '' };
+  l.calls++;
+  s.live.set(k, l);
+  return (error) => { if (error) { l.errors++; l.lastError = error; } };
+}
+
 /** Start an upstream Autotask call; call the returned function when it ends. */
 export function startApiCall(method: string, path: string): (status: number, error?: string) => void {
   const s = scope.getStore();
@@ -395,8 +457,10 @@ export function startApiCall(method: string, path: string): (status: number, err
   if (s?.tool) s.tool.apiCalls++;
   const read = isReadCall(method, path);
   noteRead(entityOfPath(path), read ? 'upstream' : 'write');
+  const counted = read ? noteLiveRead(s, method, path) : null;
   const started = Date.now();
   return (status, error) => {
+    counted?.(status === 0 || status >= 400 ? clip(error, 200) ?? `HTTP ${status}` : null);
     rec.status = status; rec.durationMs = Date.now() - started; rec.error = clip(error, 200);
     if (status > 0 && status < 500) lastAnswerAt = Date.now();
     if (!read && s?.tool && status >= 200 && status < 300) s.tool.changes++;
