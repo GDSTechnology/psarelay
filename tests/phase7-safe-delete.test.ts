@@ -7,6 +7,7 @@
 //  - delete_task_with_time: clears time (as owner) + optional secondary
 //    resources, hands the task deletion to the UI.
 
+import { runWithRequestContext } from '../src/utils/request-context';
 import { classifyTimesheetStatusLabel, classifyLockError, isLocked } from '../src/utils/timesheet-lock';
 import { AutotaskService } from '../src/services/autotask.service';
 import { AutotaskToolHandler } from '../src/handlers/tool.handler';
@@ -107,6 +108,16 @@ describe('delete_time_entry', () => {
     const r = await handler.callTool('autotask_delete_time_entry', { id: 54827, dryRun: false, confirm: true });
     expect(del).toHaveBeenCalledWith(54827, { asResourceID: 30683922 });
     expect(textOf(r)).toContain('Deleted the time entry on 2026-08-12');
+  });
+
+  test('a signed-in person deletes as themselves, never as the owner, so Autotask applies its proxy rules', async () => {
+    const svc = new AutotaskService(config, logger);
+    jest.spyOn(svc, 'getTimeEntry').mockResolvedValue({ id: 54827, resourceID: 30683922, dateWorked: '2026-08-12' } as any);
+    const del = jest.spyOn(svc, 'deleteTimeEntry').mockRejectedValue(new Error('You do not have permission to delete time entries that you did not create.'));
+    const handler = new AutotaskToolHandler(svc, logger);
+    const r = await runWithRequestContext({ auth: { tokenId: 1, tokenName: 'p', resourceId: 42, delegate: false } }, () => handler.callTool('autotask_delete_time_entry', { id: 54827, dryRun: false, confirm: true }));
+    expect(del).toHaveBeenCalledWith(54827, { asResourceID: 42 });
+    expect(textOf(r)).toContain('Not deleted');
   });
 
   test.each([

@@ -1249,7 +1249,7 @@ export function adminHandler(deps: AdminDeps) {
       requireUser(ctx, 'admin');
       const store = tokenStore(deps.pool);
       if (!store) return send(res, 200, { available: false, tokens: [], required: settingValue<boolean>('security.requireMcpToken') === true });
-      return send(res, 200, { available: true, tokens: await store.list(), required: settingValue<boolean>('security.requireMcpToken') === true });
+      return send(res, 200, { available: true, tokens: await store.list(), required: settingValue<boolean>('security.requireMcpToken') === true, requiredOutside: settingValue<boolean>('security.requireTokenOutside') !== false });
     }
     if (path === '/api/access-tokens' && method === 'POST') {
       requireUser(ctx, 'admin');

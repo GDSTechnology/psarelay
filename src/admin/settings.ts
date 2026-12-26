@@ -42,6 +42,11 @@ export const SETTINGS: SettingDef[] = [
     envDefault: (env) => boolEnv(env.MCP_REQUIRE_TOKEN, false),
   },
   {
+    key: 'security.requireTokenOutside', group: 'Security', type: 'boolean', label: 'Require sign-in from the internet',
+    description: 'On (recommended) = a call to /mcp that comes from outside the private network (through a tunnel, a proxy or a public address) must be signed in or carry an access token; anything else gets HTTP 401, which is also how Claude and other AI clients find out that they have to sign in. Services on the private network (n8n, your own apps) are not affected. Off = anyone who knows the address can use every tool. Needs Postgres.',
+    envDefault: (env) => boolEnv(env.MCP_REQUIRE_TOKEN_OUTSIDE, true),
+  },
+  {
     key: 'security.trustUnverifiedIdentity', group: 'Security', type: 'boolean', label: 'Trust identities a client declares without a token',
     description: 'Off (recommended) = a call that is not backed by a token naming a person (or a delegate token) runs as the API user: the email a client puts in its request is recorded but never used to write as that person (Autotask impersonation) — any client could claim to be anyone. On = the old behaviour: caller-mode impersonation trusts the declared email.',
     envDefault: (env) => boolEnv(env.MCP_TRUST_UNVERIFIED_IDENTITY, false),

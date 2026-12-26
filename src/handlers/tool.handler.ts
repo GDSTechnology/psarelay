@@ -135,6 +135,7 @@ import {
   runWithRequestContext,
   getImpersonationMode,
   getRequestOrigin,
+  getImpersonationResourceId,
   getRequestAuth,
   isImpersonationAllowedForSource,
 } from '../utils/request-context.js';
@@ -4406,8 +4407,8 @@ export class AutotaskToolHandler {
         }
         if (blockedByApproval) return { result: { status: 'blocked', timeEntryId: a.id, lock }, message: `Not deleted — ${lock.reason} Pass allowApproved:true to attempt anyway (Autotask may still refuse).` };
         try {
-          // Autotask lets only the OWNER delete their time — impersonate them.
-          await s.deleteTimeEntry(a.id, entry.resourceID != null ? { asResourceID: entry.resourceID } : undefined);
+          const as = deleteTimeAs(entry.resourceID);
+          await s.deleteTimeEntry(a.id, as != null ? { asResourceID: as } : undefined);
         } catch (e) {
           const ls = classifyLockError(e instanceof Error ? e.message : String(e));
           if (ls) return { result: { status: 'blocked', timeEntryId: a.id, lock: { locked: true, state: ls, reason: lockReason(ls) } }, message: `Not deleted — ${lockReason(ls)}` };
@@ -4452,7 +4453,7 @@ export class AutotaskToolHandler {
         const uiRemainder = { notes: inv.notes.map((n) => n.id), attachments: inv.attachments.map((x) => x.id), dependencies: inv.dependencies.map((d) => d.id), ...(removeSecondaryResources ? {} : { secondaryResources: secResourceIds }) };
         if (dryRun) {
           const plannedActions = [
-            ...teAssess.map((t) => `Delete time entry ${t.id} (as owner ${t.resource})`),
+            ...teAssess.map((t) => `Delete time entry ${t.id} (${getImpersonationResourceId() == null ? `as owner ${t.resource}` : `as you; owner ${t.resource}`})`),
             ...(removeSecondaryResources ? secResourceIds.map((id) => `Remove secondary resource row ${id}`) : []),
             `Then delete task ${taskId} in the Autotask UI (API cannot delete tasks); its notes/dependencies cascade.`,
           ];
@@ -4464,7 +4465,7 @@ export class AutotaskToolHandler {
         // Execute: delete time entries as their owners (best-effort, per-entry).
         const timeEntryResults: Array<Record<string, any>> = [];
         for (const t of teAssess) {
-          try { await s.deleteTimeEntry(t.id, t.resource != null ? { asResourceID: t.resource } : undefined); timeEntryResults.push({ id: t.id, status: 'deleted' }); }
+          try { const as = deleteTimeAs(t.resource); await s.deleteTimeEntry(t.id, as != null ? { asResourceID: as } : undefined); timeEntryResults.push({ id: t.id, status: 'deleted' }); }
           catch (e) { const ls = classifyLockError(e instanceof Error ? e.message : String(e)); timeEntryResults.push({ id: t.id, status: 'error', state: ls ?? undefined, reason: ls ? lockReason(ls) : (e instanceof Error ? e.message : String(e)) }); }
         }
         const secResourceResults: Array<Record<string, any>> = [];
@@ -4965,6 +4966,16 @@ export class AutotaskToolHandler {
       // impersonate, Autotask refuses the write — fail closed.
       if (auth?.resourceId != null && (isMutatingTool(name) || mayWrite(name, args))) {
         impersonationResourceId = auth.resourceId;
+      } else if (auth?.delegate && ctx.identityVerified && mayWrite(name, args) && isImpersonationAllowedForSource(ctx.source)) {
+        // An API account (delegate token) that names a person writes as that person, also whatever the mode: the
+        // administrator gave it that right with the token. A person who can't be found gets a refusal, never a write
+        // as the API user, which would carry more rights than the person has.
+        const callerRes = await this.resolveCaller(ctx);
+        if (callerRes.status !== 'resolved') {
+          this.recordAudit(ctx, { tool: name, outcome: 'permission-denied', durationMs: Date.now() - startedAt });
+          return errorToolResult({ ...callerRes, error: `Nothing was changed: this API account names a person who can't be matched to one Autotask user. ${callerRes.message}`, tool: name });
+        }
+        impersonationResourceId = callerRes.resource.id;
       } else if (impersonationMode !== 'off' && isMutatingTool(name)) {
         // Writes run as a person only when that person is vouched for (a token), unless the operator explicitly
         // trusts client-declared identities — otherwise any client could claim to be anyone (privilege escalation).
@@ -4985,6 +4996,8 @@ export class AutotaskToolHandler {
           // Preserve the origin captured at the HTTP entry across this nested
           // context so audit inside the dispatch still sees the calling container.
           ...(ctx.origin ? { origin: ctx.origin } : {}),
+          // Tools that ask who is signed in (setup check, integration alerts, parts from "my van") read it from here.
+          ...(auth ? { auth } : {}),
         },
         () => runInOperation(opScope, () => handler(args, ctx))
       );
@@ -5110,6 +5123,15 @@ export class AutotaskToolHandler {
       });
     }
   }
+}
+
+/**
+ * Who a time entry is deleted as. A call made as a person stays that person, so Autotask applies their own rights to
+ * someone else's time (its owner and Proxy Time Entry rules). Only a call without a person (the API user: n8n, scripts)
+ * goes as the owner, because Autotask lets nobody else delete it.
+ */
+function deleteTimeAs(owner: number | null | undefined): number | undefined {
+  return getImpersonationResourceId() ?? owner ?? undefined;
 }
 
 /**

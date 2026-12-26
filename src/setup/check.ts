@@ -151,7 +151,7 @@ export function impersonationResult(actAs: ImpersonationResult['actAs'], probes:
 export function connectionGuide(mcpUrl: string): Array<{ client: string; how: string }> {
   return [
     { client: 'ChatGPT', how: `Plugins → + → Add custom MCP server → Server URL ${mcpUrl}, Authentication OAuth → Create as a plugin → sign in with your console login (console → Connect). After a PSArelay update, refresh the plugin on its details page.` },
-    { client: 'Claude Desktop / claude.ai', how: `Settings → Connectors → Add custom connector → ${mcpUrl} → Connect → sign in with your console login.` },
+    { client: 'Claude Desktop / claude.ai', how: `Settings → Connectors → Add custom connector → ${mcpUrl} → Sign-in method must not be "No sign-in" → Add → Connect → sign in with your console login.` },
     { client: 'Codex', how: `codex mcp add psarelay --url ${mcpUrl}, then codex mcp login psarelay (signs in with your console login).` },
     { client: 'Claude Code', how: `claude mcp add --transport http psarelay ${mcpUrl} — then /mcp to sign in.` },
     { client: 'n8n', how: `MCP Client node (or HTTP Request) → ${mcpUrl}; header Authorization: Bearer <token> (create one on the Access page); call tools/call with the tool name and arguments. Use autotask_get_backpressure before bulk work.` },

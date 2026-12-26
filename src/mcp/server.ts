@@ -52,7 +52,7 @@ import { authBlockStatus } from '../services/autotask-http.js';
 import { backpressure } from '../services/backpressure.js';
 import { settingValue } from '../admin/settings.js';
 import { entitlements } from '../entitlements/index.js';
-import { allowedOrigin, isExternalRequest } from '../security/http.js';
+import { allowedOrigin, isExternalRequest, isInternetRequest } from '../security/http.js';
 import { bearerToken, tokenStore, type TokenAuth } from '../security/tokens.js';
 import { CredentialStore, setCredentialSource } from '../setup/credentials.js';
 import { handleOAuth, oauthBase, resourceMetadataUrl } from '../oauth/server.js';
@@ -325,12 +325,15 @@ export class PsarelayServer {
 
   /**
    * The verified access token of an /mcp request (zero trust), null when it carried none and none is required, or
-   * 'refused' after answering 401 / 503. A presented token must be valid even when tokens are optional, so a revoked
+   * 'refused' after answering 401 / 503. From the internet one is required by default: without that 401 an AI client
+   * concludes the server needs no sign-in, and anyone who knows the address could call every tool. A presented token must be valid even when tokens are optional, so a revoked
    * client never silently keeps working.
    */
   private async authenticateMcp(req: IncomingMessage, res: ServerResponse): Promise<TokenAuth | null | 'refused'> {
     const presented = bearerToken(req.headers.authorization);
-    const required = settingValue<boolean>('security.requireMcpToken') === true;
+    // Tokens live in Postgres: without it nobody could sign in, so only the explicit setting refuses there.
+    const required = settingValue<boolean>('security.requireMcpToken') === true
+      || (isPgEnabled() && settingValue<boolean>('security.requireTokenOutside') !== false && isInternetRequest(req));
     if (!presented && !required) return null;
     const store = tokenStore(isPgEnabled() ? getPool(this.logger) : null);
     if (!store) { refuseMcp(res, 503, 'Access tokens need the Postgres layer (MCP_PG_ENABLED).'); return 'refused'; }

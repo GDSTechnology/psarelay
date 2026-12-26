@@ -17,9 +17,11 @@ export function securityPosture(i: PostureInput): PostureCheck[] {
   const env = i.env ?? process.env;
   const out: PostureCheck[] = [];
   const requireToken = settingValue<boolean>('security.requireMcpToken', env) === true;
-  out.push(requireToken
+  const outside = i.pgEnabled && settingValue<boolean>('security.requireTokenOutside', env) !== false;
+  if (!requireToken && outside) out.push({ id: 'mcp-token', label: 'MCP endpoint', status: 'warn', detail: `From the internet every call must be signed in or carry an access token (${i.activeTokens ?? '?'} active). On the private network no token is required.`, fix: 'Create a token per client on the Access page, give it to n8n / your scripts, then turn on Settings → Security → Require an access token.' });
+  else out.push(requireToken
     ? { id: 'mcp-token', label: 'MCP endpoint', status: 'ok', detail: `Every call needs a valid access token (${i.activeTokens ?? '?'} active).` }
-    : { id: 'mcp-token', label: 'MCP endpoint', status: 'bad', detail: 'No access token required: anyone who can reach the MCP port can call every tool. Only the network (tunnel, firewall) protects it.', fix: 'Create a token per client on the Access page, give it to n8n / your scripts, then turn on Settings → Security → Require an access token.' });
+    : { id: 'mcp-token', label: 'MCP endpoint', status: 'bad', detail: 'No access token required: anyone who can reach the MCP port can call every tool. Only the network (tunnel, firewall) protects it.', fix: 'Turn on Settings → Security → Require sign-in from the internet (needs Postgres). Then create a token per client on the Access page, give it to n8n / your scripts, then turn on Settings → Security → Require an access token.' });
   if (requireToken && !i.pgEnabled) out.push({ id: 'mcp-token-pg', label: 'Access tokens', status: 'bad', detail: 'Tokens are required but Postgres is off, so every call is refused.', fix: 'Enable the Postgres layer (MCP_PG_ENABLED) or turn the requirement off.' });
 
   const trustUnverified = settingValue<boolean>('security.trustUnverifiedIdentity', env) === true;

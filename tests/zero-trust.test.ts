@@ -2,7 +2,9 @@
 
 import type { IncomingMessage } from 'node:http';
 import { TokenStore, bearerToken, hashToken, newToken, tokenShapeOk, _resetTokenStore } from '../src/security/tokens';
-import { allowedOrigin, corsOrigins, isExternalRequest, isPrivateAddress } from '../src/security/http';
+import * as pool from '../src/db/pool';
+import * as tokens from '../src/security/tokens';
+import { allowedOrigin, corsOrigins, isExternalRequest, isInternetRequest, isPrivateAddress } from '../src/security/http';
 import { securityPosture } from '../src/security/posture';
 import { runWithRequestContext, getImpersonationResourceId } from '../src/utils/request-context';
 import { AutotaskService } from '../src/services/autotask.service';
@@ -13,7 +15,7 @@ import { _resetSettings } from '../src/admin/settings';
 import type { McpServerConfig } from '../src/types/mcp';
 
 const logger = new Logger('error');
-const ENVS = ['AUTOTASK_IMPERSONATION_MODE', 'MCP_TRUST_UNVERIFIED_IDENTITY', 'MCP_REQUIRE_TOKEN', 'MCP_CORS_ORIGINS', 'MCP_PG_ENABLED', 'MCP_RAW_ALLOW_DELETE'];
+const ENVS = ['AUTOTASK_IMPERSONATION_MODE', 'MCP_TRUST_UNVERIFIED_IDENTITY', 'MCP_REQUIRE_TOKEN', 'MCP_REQUIRE_TOKEN_OUTSIDE', 'MCP_PUBLIC_URL', 'MCP_CORS_ORIGINS', 'MCP_PG_ENABLED', 'MCP_RAW_ALLOW_DELETE'];
 afterEach(() => { jest.restoreAllMocks(); for (const k of ENVS) delete process.env[k]; _resetSettings(); _resetTokenStore(); });
 
 /** A pool that answers the token store's queries from an array. */
@@ -154,10 +156,86 @@ describe('who a call runs as', () => {
     expect(resolve).not.toHaveBeenCalled();
     expect(seen).toEqual([undefined]);
   });
+  test('a delegate token acts as the named person when the impersonation mode is off or unset too', async () => {
+    const { call, seen } = setup();
+    delete process.env.AUTOTASK_IMPERSONATION_MODE;
+    await call({ resourceId: null, delegate: true });
+    process.env.AUTOTASK_IMPERSONATION_MODE = 'off';
+    await call({ resourceId: null, delegate: true });
+    expect(seen).toEqual([7, 7]);
+  });
+  test('a delegate token naming someone who cannot be matched changes nothing', async () => {
+    const { call, seen, resolve } = setup();
+    resolve.mockResolvedValue({ status: 'user_identification_required', reason: 'not-found', message: 'No match.' });
+    const r = await call({ resourceId: null, delegate: true });
+    expect(seen).toEqual([]);
+    expect(r.isError).toBe(true);
+    expect(JSON.stringify(r.content)).toContain('Nothing was changed');
+  });
+  test('n8n and scripts are unchanged with the mode unset: no token and a service token write as the API user', async () => {
+    const { call, seen, resolve } = setup();
+    delete process.env.AUTOTASK_IMPERSONATION_MODE;
+    await call();
+    await call({ resourceId: null, delegate: false });
+    expect(seen).toEqual([undefined, undefined]);
+    expect(resolve).not.toHaveBeenCalled();
+  });
   test('a delegate token vouches for the person the client names', async () => {
     const { call, seen } = setup();
     await call({ resourceId: null, delegate: true });
     expect(seen).toEqual([7]);
+  });
+});
+
+describe('from the internet or from the private network', () => {
+  const req = (remoteAddress: string, headers: Record<string, string> = {}) => ({ headers, socket: { remoteAddress } }) as unknown as IncomingMessage;
+  test.each([
+    ['same Docker network', '172.18.0.9', {}, false],
+    ['a service behind the local proxy', '172.18.0.1', { 'x-forwarded-for': '10.1.0.2' }, false],
+    ['two private hops', '172.18.0.1', { 'x-forwarded-for': '10.1.0.2, 192.168.1.4' }, false],
+    ['Cloudflare', '172.18.0.9', { 'cf-connecting-ip': '203.0.113.9' }, true],
+    ['Cloudflare, claiming a private address', '172.18.0.9', { 'cf-connecting-ip': '203.0.113.9', 'x-forwarded-for': '10.1.0.2' }, true],
+    ['a proxy reporting a public address', '172.18.0.1', { 'x-forwarded-for': '203.0.113.9' }, true],
+    ['a made-up private address in front of the real one', '172.18.0.1', { 'x-forwarded-for': '10.1.0.2, 203.0.113.9' }, true],
+    ['an unreadable address', '172.18.0.1', { 'x-forwarded-for': 'unknown' }, true],
+    ['the Forwarded header', '172.18.0.1', { forwarded: 'for=10.1.0.2' }, true],
+    ['a public address', '203.0.113.9', {}, true],
+  ] as [string, string, Record<string, string>, boolean][])('%s', (_n, ip, headers, outside) => {
+    expect(isInternetRequest(req(ip, headers))).toBe(outside);
+  });
+});
+
+describe('sign-in from the internet', () => {
+  const ask = async (headers: Record<string, string>, pg = true) => {
+    const s = new PsarelayServer({ name: 't', version: '0' } as McpServerConfig, logger, { autotask: { username: 'api@example.com' }, server: { name: 't', version: '0' }, transport: { type: 'http', port: 0, host: '127.0.0.1' }, logging: { level: 'error', format: 'simple' } });
+    if (pg) process.env.MCP_PG_ENABLED = 'true'; // after construction: no database here
+    const res = { headersSent: false, status: 0, headers: {} as Record<string, string>, writeHead(st: number, h: Record<string, string>) { this.status = st; this.headers = h; }, end() { /* answered */ } };
+    const auth = await (s as any).authenticateMcp({ headers, socket: { remoteAddress: '172.18.0.9' } }, res);
+    return { auth, res };
+  };
+  const outside = { 'cf-connecting-ip': '203.0.113.9' };
+  beforeEach(() => {
+    process.env.MCP_PUBLIC_URL = 'https://mcp.example.com';
+    jest.spyOn(pool, 'getPool').mockReturnValue(null as any);
+    jest.spyOn(tokens, 'tokenStore').mockReturnValue({ verify: async () => null } as any);
+  });
+  test('no token from the internet → 401 that points to the sign-in (how Claude detects OAuth)', async () => {
+    const { auth, res } = await ask(outside);
+    expect(auth).toBe('refused');
+    expect(res.status).toBe(401);
+    expect(res.headers['WWW-Authenticate']).toContain('resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"');
+  });
+  test('the private network still needs none, directly or behind the local proxy', async () => {
+    expect((await ask({})).auth).toBeNull();
+    delete process.env.MCP_PG_ENABLED;
+    expect((await ask({ 'x-forwarded-for': '10.1.0.2' })).auth).toBeNull();
+  });
+  test('an administrator can turn it off', async () => {
+    process.env.MCP_REQUIRE_TOKEN_OUTSIDE = 'false';
+    expect((await ask(outside)).auth).toBeNull();
+  });
+  test('without Postgres nobody could sign in, so nothing changes there', async () => {
+    expect((await ask(outside, false)).auth).toBeNull();
   });
 });
 
@@ -205,9 +283,14 @@ describe('security posture', () => {
   test('an open endpoint and trusted declared identities are flagged first', () => {
     process.env.AUTOTASK_IMPERSONATION_MODE = 'caller';
     process.env.MCP_TRUST_UNVERIFIED_IDENTITY = 'true';
+    process.env.MCP_REQUIRE_TOKEN_OUTSIDE = 'false';
     const c = securityPosture({ pgEnabled: true, activeTokens: 0 });
     expect(c[0]!.status).toBe('bad');
     expect(c.filter((x) => x.status === 'bad').map((x) => x.id).sort()).toEqual(['identity', 'mcp-token']);
+  });
+  test('sign-in required from the internet only → a warning, not an exposure; off → exposed again', () => {
+    expect(securityPosture({ pgEnabled: true, activeTokens: 1 }).find((x) => x.id === 'mcp-token')!.status).toBe('warn');
+    expect(securityPosture({ pgEnabled: false, activeTokens: null }).find((x) => x.id === 'mcp-token')!.status).toBe('bad');
   });
   test('tokens required + verified identities → no exposure', () => {
     process.env.MCP_REQUIRE_TOKEN = 'true';

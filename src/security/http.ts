@@ -25,6 +25,19 @@ export function isExternalRequest(req: Pick<IncomingMessage, 'headers' | 'socket
   return !isPrivateAddress(req.socket?.remoteAddress);
 }
 
+/**
+ * Did this /mcp request come from the internet? Unlike isExternalRequest, a request relayed by a reverse proxy still
+ * counts as inside when EVERY address in the chain is private: a service on the same network behind the local proxy.
+ * Anything through Cloudflare, any public or unreadable address, and the `Forwarded` header count as outside, so a
+ * caller that adds a private address of its own gains nothing: the proxy adds the real one.
+ */
+export function isInternetRequest(req: Pick<IncomingMessage, 'headers' | 'socket'>): boolean {
+  if (req.headers['cf-connecting-ip'] || req.headers['forwarded']) return true;
+  const xff = req.headers['x-forwarded-for'];
+  if (xff && !String(xff).split(',').every((a) => isPrivateAddress(a.trim()))) return true;
+  return !isPrivateAddress(req.socket?.remoteAddress);
+}
+
 /** The web AI clients whose connectors call /mcp from the browser (claude.ai sends a CORS preflight). */
 export const DEFAULT_CORS_ORIGINS = ['https://claude.ai', 'https://chatgpt.com', 'https://chat.openai.com'];
 

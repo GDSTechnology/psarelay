@@ -375,11 +375,26 @@ client sends it on every call as `Authorization: Bearer psr_…`. A token decide
 | **One person** | that Autotask resource — writes are recorded as them (impersonation), whatever the client claims | a technician's own client |
 | **Delegate** | the person the client names (vouched for by this token) | a bot acting for many people, e.g. n8n for Teams |
 
+A delegate token always writes as the person it names, whatever `AUTOTASK_IMPERSONATION_MODE` says. When that person
+can't be matched to exactly one Autotask user the write is refused; it never falls back to the API user. A call that
+names nobody runs as the API user.
+
+**Time for someone else (Proxy Time Entry):** creating and changing time is sent as the person making the call, and
+Autotask applies its own **Proxy Time Entry** setting (nobody, timesheet approvers, or approvers and administrators).
+Deleting works the same way: PSArelay deletes as that person, not as the owner. Only calls without a person (service
+tokens, private-network automations) still delete as the owner. The setting itself can't be read through the API, so
+PSArelay reports Autotask's answer rather than predicting it.
+
 A presented token must be valid even while tokens are optional: an unknown, revoked or expired one gets **HTTP 401**,
 so a revoked client never silently keeps working. When every client has its token, turn on **Settings → Security →
-Require an access token on /mcp**; from then on a call without one gets 401. ChatGPT plugins and Claude connectors can't send
-a token yet (they will sign in with OAuth) — keep the requirement off while they connect directly, and protect the
-endpoint at the tunnel (Cloudflare Access) meanwhile.
+Require an access token on /mcp**; from then on a call without one gets 401.
+
+**From the internet, sign-in is always required** (**Settings → Security → Require sign-in from the internet**, on by
+default, needs Postgres): a call through Cloudflare, through a proxy that reports a public address, or straight from a
+public address gets 401 unless it is signed in or carries a token. That 401 is also what tells Claude, ChatGPT and
+other AI clients to sign in; without it Claude shows "No sign-in". Calls whose every address is private (n8n in the same
+Docker network, a service behind the local proxy) are not affected. VPN ranges outside the usual private ones
+(100.64.0.0/10) count as the internet: give those clients a token.
 
 **Self-service: everyone connects their own client.** An administrator links each console user to the Autotask
 user they are (**Users** → Autotask user → *Link*, by their Autotask email or resource id). That person can then
@@ -993,7 +1008,8 @@ commands:
 
 **The MCP endpoint**
 - **Access tokens** (Access page): random 256-bit, shown once, stored as SHA-256, revocable, optional expiry; a bad
-  token is always refused. Required on every call once **Require an access token** is on.
+  token is always refused. Required from the internet by default (**Require sign-in from the internet**), and on every
+  call once **Require an access token** is on.
 - **Identity comes from the token, not the client** — see Access above.
 - **CORS** only for the web origins in `MCP_CORS_ORIGINS` (default: claude.ai, chatgpt.com, chat.openai.com), never `*`.
 - **`/health` from outside** (through a tunnel or proxy) answers only status and version; usage, backpressure and
@@ -1023,6 +1039,7 @@ commands:
 | `PSARELAY_LICENSE` | — | Hosted only: the signed licence from the control plane. Unset = self-hosted, everything unlocked |
 | `PSARELAY_LICENSE_FILE` | — | Hosted only: a file holding the licence instead (wins over `PSARELAY_LICENSE`). Re-read every minute, so the control plane can renew, upgrade or end a trial without a restart. A missing, unreadable or empty file gives core only, never self-hosted |
 | `MCP_SECRET_KEY` | — (added by `update-psarelay`) | 32 random bytes (base64 or hex) that encrypt secrets saved in the console. Keep it: without it, saved credentials must be re-entered |
+| `MCP_REQUIRE_TOKEN_OUTSIDE` | `true` | Start value of **Settings → Security → Require sign-in from the internet** (the console setting wins once saved; needs Postgres) |
 | `MCP_REQUIRE_TOKEN` | `false` | Start value of **Settings → Security → Require an access token on /mcp** (the console setting wins once saved) |
 | `MCP_TRUST_UNVERIFIED_IDENTITY` | `false` | Start value of **Trust identities a client declares without a token** — keep off |
 | `MCP_AI_CLIENTS` | all | Start value of **AI clients allowed to connect**: comma list of `chatgpt`, `claude`, `copilot`, `grok`, `desktop`, `other` |

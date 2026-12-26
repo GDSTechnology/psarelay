@@ -47,8 +47,17 @@ Console → **Plugins** → the plugin → **Tool control** → **Refresh**, unl
 
 ## Claude (claude.ai, Desktop)
 
-1. **Settings → Connectors → Add custom connector**, paste the address.
-2. **Connect** and sign in with your console login.
+1. **Settings → Connectors → Add custom connector**. Paste the address from console → **Connect** and continue.
+2. Name it **PSArelay**. **Sign-in method** (or **Authentication**) must show a sign-in option
+   such as **OAuth**; Claude detects it. Leave the other options empty.
+3. **Add** → **Connect**. A PSArelay sign-in page opens: sign in with your console login.
+4. Check console → **Connect** → *Signed in as you*: Claude is listed there.
+
+**Sign-in method says "No sign-in"?** Don't add it: the server did not ask Claude to sign in. An administrator turns on
+**Settings → Security → Require sign-in from the internet** (on by default since v6.48.0, needs Postgres); then enter
+the address again. If you already added the connector without signing in, remove it and add it again.
+
+Team and Enterprise: an owner adds the connector for the organisation; each person connects and signs in as themselves.
 
 ## Microsoft 365 Copilot
 
