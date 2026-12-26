@@ -13,6 +13,25 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
+## v6.48.0 — 2026-12-26 — Sign-in required from the internet
+
+- **Security: calls to `/mcp` from the internet now need a sign-in or an access token.** Tokens were optional
+  everywhere until an administrator turned on *Require an access token*, so on a public address anyone who knew it
+  could call every tool as the API user. New setting **Settings → Security → Require sign-in from the internet**
+  (`MCP_REQUIRE_TOKEN_OUTSIDE`), on by default when Postgres is on. Services on the private network are not affected,
+  also behind a local proxy.
+  **After updating:** a script that calls the public address without a token gets HTTP 401; give it one (Access page).
+- **Fixed: Claude showed "No sign-in" when adding the connector,** because the server never asked for one.
+- The Claude steps on **Connect** and in the guide now cover the sign-in method and the sign-in page.
+- **API accounts that act for people (delegate tokens) now always write as the person they name.** Before, that needed
+  `AUTOTASK_IMPERSONATION_MODE=caller`; without it the write went out as the API user. A person who can't be matched
+  now gets a refusal instead.
+- **Fixed: a signed-in person could delete someone else's time entry,** because every delete was sent as the entry's
+  owner. It is now sent as the person, so Autotask's own rules (owner, Proxy Time Entry) decide. Automations without a
+  person work as before.
+- **Fixed:** tools that ask who is signed in did not see it: parts from "my van", *Acting as people* in the setup
+  check, and the integration-alert tool, which must refuse people.
+
 ## v6.47.0 — 2026-12-24 — Direct Autotask calls become requests
 
 - **Every request that goes straight to Autotask is now recorded with its reason and caller:** `raw_request` calls, and

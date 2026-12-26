@@ -948,7 +948,11 @@ async function connect(body) {
       ]),
       on('claude') && card('Claude', [
         h('span', null, link('https://claude.ai/settings/connectors', 'Claude → Settings → Connectors'), ' → ', h('strong', null, 'Add custom connector'), '.'),
-        'Paste the address above → Add → Connect — sign in with this console login.',
+        'Paste the address above as the server URL and continue. Name it PSArelay.',
+        h('span', null, h('strong', null, 'Sign-in method'), ' must show a sign-in option such as ', h('strong', null, 'OAuth'), ' (Claude detects it). If it says ', h('strong', null, 'No sign-in'), ', don\'t add it: go back and enter the address again. If it still says so, ask your administrator to turn on Settings → Security → Require sign-in from the internet.'),
+        h('span', null, 'Leave the other options empty → ', h('strong', null, 'Add'), ' → ', h('strong', null, 'Connect'), '.'),
+        'The PSArelay sign-in page opens: sign in with this console login. The connection then appears under "Signed in as you" below.',
+        h('span', { class: 'muted' }, 'Added it earlier without signing in? Remove that connector in Claude and add it again.'),
         'Team / Enterprise: an owner adds it for the organisation; each person connects and signs in as themselves.',
       ]),
       on('copilot') && card('Microsoft 365 Copilot', [
@@ -1005,7 +1009,7 @@ async function access(body) {
     const active = r.tokens.filter((t) => !t.revokedAt && !(t.expiresAt && Date.parse(t.expiresAt) < Date.now()));
     list.replaceChildren(
       r.required ? h('div', { class: 'banner ok' }, 'Tokens are required: calls without a valid token get HTTP 401.')
-        : h('div', { class: 'banner warn' }, `Tokens are optional right now: anyone who can reach the MCP port can use it. When every client has a token (${active.length} active), turn on Settings → Security → Require an access token.`),
+        : h('div', { class: 'banner warn' }, `${r.requiredOutside ? 'From the internet, sign-in or a token is required. On the private network tokens are optional: any service there can use the MCP.' : 'Tokens are optional right now: anyone who can reach the MCP address can use it. Turn on Settings → Security → Require sign-in from the internet.'} When every client has a token (${active.length} active), turn on Settings → Security → Require an access token.`),
       r.tokens.length ? h('div', { class: 'table-wrap' }, h('table', null,
         h('thead', null, h('tr', null, ['Name', 'Runs as', 'Token', 'Created', 'Last used', 'Status', ''].map((x) => h('th', null, x)))),
         h('tbody', null, r.tokens.map((t) => {

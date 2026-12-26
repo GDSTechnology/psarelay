@@ -70,7 +70,7 @@ Each person who signs in from ChatGPT, Claude, Copilot or another client works a
 security level must:
 
 - **allow the action itself**: for example Service Desk → Tickets *Add*, Ticket Notes, Projects → *Can enter time on*.
-  Time entries also follow Autotask's **proxy time entry** setting;
+  Entering, changing or deleting someone else's time also follows Autotask's **Proxy Time Entry** setting;
 - under **Web Services API**, tick **Allow impersonation of resources with this security level**. It's off by default
   on every level.
 
