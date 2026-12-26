@@ -4,6 +4,18 @@ Task management: Task Master (`task-master` CLI; config in `.taskmaster/`).
 Workflow defaults (commits, changelog, memory) come from the global `~/.claude/CLAUDE.md`.
 
 ## Learnings
+## Learnings - 2026-12-26
+
+- **Services are added to a contract only by a `ContractServiceAdjustment` without a line id**: `POST /ContractServices` is an
+  HTML 404. Never default its `effectiveDate` to the contract start on a running contract (back-bills every month since).
+- **A change inside a billing month is prorated by Autotask, up (part charge) or down (part credit).** Billing months count
+  from the contract start (`midPeriod` in commerce/model.ts). Say so before anyone approves.
+  Never credit a part month: reductions and cancellations start at the next period (`reductionDate`). Moving a line to
+  another service is exempt from the part-credit rule (the new line charges what the old one credits), and so is reverting a change.
+- **A term is charged out** (user, 2026-12-26): the contract end date is the term; month-to-month services (MM / monthly) are
+  exempt. How (monthly to the end, or one final charge) is asked every time: never default `termCharge`.
+- `Products` require `productBillingCodeID`; Contacts require `isActive`; type 7 contracts require `setupFee` (0 is fine).
+
 ## Learnings - 2026-12-24
 
 - **Mirror queries must match an index's exact expression.** All record types share `shadow_record` (505k rows), so a miss

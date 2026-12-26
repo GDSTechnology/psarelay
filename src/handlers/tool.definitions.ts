@@ -3,6 +3,7 @@
 
 import { McpTool } from './tool.handler.js';
 import { TICKET_CARD_META } from './card.builder.js';
+import { classifyRisk, requiresExplicitConfirmation } from '../utils/risk.js';
 
 // Contract shell fields shared by autotask_create_contract and
 // autotask_create_contracts_bulk (issue #237). Field names match the
@@ -108,7 +109,7 @@ function attachmentUploadTool(o: { name: string; parentKey: string; parentDesc: 
   };
 }
 
-export const TOOL_DEFINITIONS: McpTool[] = [
+const BASE_TOOL_DEFINITIONS: McpTool[] = [
   // Vendor purchasing & billing reconciliation (P0, read-only toward Autotask)
   {
     name: 'autotask_vendor_list_sources',
@@ -195,7 +196,7 @@ export const TOOL_DEFINITIONS: McpTool[] = [
     name: 'autotask_pricing_build_change_plan',
     description: 'Build (nothing is written) a frozen, numbered CONTRACT change plan from a reconciliation run. Kinds (include): cost (ContractServices.unitCost → landed cost; cost only); price (an adjustment with the target price — contract-service AND bundle prices change only through adjustments); quantity (the primary line follows the vendor quantity, UP or DOWN; vendor seats beyond a bundle become a standalone line next to it — a bundle is never shrunk automatically); missing_line (ONE adjustment adding the standard service, with its units and price, to the customer’s Recurring Service contract in effect); term (a line on a different term than the vendor sells moves to the standard service for the vendor’s term: add the new line, then end the old one — the second row runs only after the first); end_line (units → 0 on a line the vendor no longer charges for — approve only once you know it was cancelled); backbill (with backbillFrom=YYYY-MM: a ONE-TIME contract charge for the months from backbillFrom up to the effective date that the vendor charged and the customer was not billed — units missing × months × the contract price, or the target price with backbillPrice=target; on a material cost code with the same tax category as the service’s code (contract charges refuse recurring-service codes), linked to the contract line; blocked if billing was posted on the line inside that window). rows picks report rows. A line on a contract in effect with NO billing period for the month counts as 0 units (billing that stopped), so it is restored from the effective date and can be back-billed. Prospective by default: effective the 1st of next month; earlier months are only billed by an explicit backbill row. Blocked: not a Recurring Service contract in effect on the date, a period already invoiced (credits / rebills need separate approval), an ambiguous target contract (pass contractChoices { exceptionKey: contractId }), no standard service (run the catalog plan first). Vendor cost rising never raises a customer price by itself — every price row is a proposal a person approves (autotask_change_plan_review), then autotask_change_plan_execute re-reads each line first and skips it if its price / units changed since the plan.',
     annotations: { title: 'Plan: contract changes', readOnlyHint: true },
-    inputSchema: { type: 'object', properties: { runId: { type: 'string' }, vendor: { type: 'string' }, include: { type: 'array', items: { type: 'string', enum: ['cost', 'price', 'quantity', 'missing_line', 'term', 'end_line', 'backbill'] } }, backbillFrom: { type: 'string', description: 'backbill: the first month to back-bill, YYYY-MM' }, backbillPrice: { type: 'string', description: 'backbill: "contract" (default — the line’s current price), "target", or a number (e.g. the price in effect during those months)' }, backbillBillingCodeId: { type: 'number', description: 'backbill: the material cost code (BillingCodes useType 4) for the charge — default: the active material code with the service code’s tax category, preferring Software' }, rows: { type: 'array', items: { type: 'number' }, description: 'Report row numbers (default all)' }, effectiveDate: { type: 'string', description: 'YYYY-MM-DD (default the 1st of next month)' }, contractChoices: { type: 'object', additionalProperties: { type: 'number' }, description: 'For missing lines: { exceptionKey: contractId }' } }, required: [] }
+    inputSchema: { type: 'object', properties: { runId: { type: 'string' }, vendor: { type: 'string' }, include: { type: 'array', items: { type: 'string', enum: ['cost', 'price', 'quantity', 'missing_line', 'term', 'end_line', 'backbill'] } }, backbillFrom: { type: 'string', description: 'backbill: the first month to back-bill, YYYY-MM' }, backbillPrice: { type: 'string', description: 'backbill: "contract" (default — the line’s current price), "target", or a number (e.g. the price in effect during those months)' }, backbillBillingCodeId: { type: 'number', description: 'backbill: the material cost code (BillingCodes useType 4) for the charge — default: the active material code with the service code’s tax category, preferring Software' }, termCharge: { type: 'string', enum: ['monthly', 'final_charge'], description: 'How the rest of the term is charged when a line is reduced or ended before its contract ends (month-to-month lines are exempt). Left out, those rows are blocked and show both amounts: ask the user, then rebuild with their choice. monthly = keeps billing until the contract ends; final_charge = one charge, then the line drops' }, rows: { type: 'array', items: { type: 'number' }, description: 'Report row numbers (default all)' }, effectiveDate: { type: 'string', description: 'YYYY-MM-DD (default the 1st of next month)' }, contractChoices: { type: 'object', additionalProperties: { type: 'number' }, description: 'For missing lines: { exceptionKey: contractId }' } }, required: [] }
   },
   {
     name: 'autotask_reconcile_check_sync_drift',
@@ -392,7 +393,7 @@ export const TOOL_DEFINITIONS: McpTool[] = [
     name: 'autotask_commerce_order',
     description: 'ORDERS — sell, set up and track in one flow. action=create { customer: { companyId } (existing) or { companyName, phone, address1, city, state, postalCode, webAddress } (new — refused if a company with that name exists), contacts: [{ firstName, lastName, emailAddress, phone?, title? }] (the users; the first is primary), lines: [{ offering, quantity }], startDate?, contractId? (use an existing contract), notes? } → ONE change plan (kind commerce_order): new company → its users (contacts) → a recurring service contract → each recurring line added by an adjustment (units = quantity, from the start date; Autotask prorates) → a delivery ticket per offering that has one → one-time charges on their ticket. Rows use the ids earlier rows create; every step is re-run safe. Approve with autotask_change_plan_review (planId, hash) and run with autotask_change_plan_execute. action=status { orderId }: where it stands — set up (company / contract / tickets), invoiced (its charges / contract lines on an Autotask invoice), paid (Invoices.paidDate, set when the payment syncs back) — tracked automatically every 5 minutes, with notifications commerce.order_ready / order_invoiced / order_paid / order_failed (a generic webhook channel lets a control plane react). action=change { contractId, lines: [{ offering, quantity }] (the NEW quantity per line; 0 removes it), effectiveDate? } — upgrades, add-ons, seat changes, downgrades on an existing recurring contract: one adjustment per changed line; increases from today (Autotask prorates the rest of the period — that is what gets invoiced now; the estimate is shown), decreases and removals from the next period start (no mid-period credit); existing lines keep their price, new ones take the catalog price; reports the recurring total and modules after the change. action=cancel_subscription { contractId, effectiveDate?, endContract? }: every catalog line to 0 at the next period start (and optionally the contract’s end date). Both are orders with a plan (kind commerce_change), tracked like any order; changes notify commerce.subscription_changed when they are in (entitlements follow). action=list { status? } | track (all open orders) | invoice_queue (set up, waiting for an invoice) | mark_paid { orderId, reference, method } (paid outside Autotask) | cancel { orderId } (only before it is set up). Invoices are not created through the API (Autotask doesn\u2019t allow it) — they come from Autotask\u2019s invoicing.',
     annotations: { title: 'Commerce: orders', readOnlyHint: false },
-    inputSchema: { type: 'object', properties: { action: { type: 'string', enum: ['create', 'change', 'cancel_subscription', 'status', 'list', 'track', 'invoice_queue', 'mark_paid', 'cancel'] }, effectiveDate: { type: 'string', description: 'change / cancel_subscription: YYYY-MM-DD for every line (default: increases today, decreases at the next period start)' }, endContract: { type: 'boolean', description: 'cancel_subscription: also end the contract the day before the lines stop' }, orderId: { type: 'string' }, customer: { type: 'object' }, contacts: { type: 'array', items: { type: 'object', properties: { firstName: { type: 'string' }, lastName: { type: 'string' }, emailAddress: { type: 'string' }, phone: { type: 'string' }, title: { type: 'string' } } } }, lines: { type: 'array', items: { type: 'object', properties: { offering: { type: 'string' }, quantity: { type: 'number' }, unitPrice: { type: 'number', description: 'Override the catalog price for this order' } }, required: ['offering'] } }, startDate: { type: 'string' }, contractId: { type: 'number' }, notes: { type: 'string' }, status: { type: 'string' }, limit: { type: 'number' }, reference: { type: 'string' }, method: { type: 'string' } }, required: [] }
+    inputSchema: { type: 'object', properties: { action: { type: 'string', enum: ['create', 'change', 'cancel_subscription', 'status', 'list', 'track', 'invoice_queue', 'mark_paid', 'cancel'] }, effectiveDate: { type: 'string', description: 'change / cancel_subscription: YYYY-MM-DD (default: increases today, decreases at the next period start). Decreases and cancellations never start inside a billing month: a date in one moves to the next period start, so there is no part credit' }, termCharge: { type: 'string', enum: ['monthly', 'final_charge'], description: 'Reducing or cancelling a line before the contract ends (lines sold month to month are free to go): the rest of the term is always charged. Leave out to get both amounts, ask the user, then pass their choice. monthly = it keeps billing until the contract ends, nothing changes now; final_charge = one charge for the rest, then it stops at the next period start' }, billingCodeId: { type: 'number', description: 'final_charge: the material cost code (BillingCodes useType 4), when it can\'t be derived from the service' }, endContract: { type: 'boolean', description: 'cancel_subscription: also end the contract the day before the lines stop' }, orderId: { type: 'string' }, customer: { type: 'object' }, contacts: { type: 'array', items: { type: 'object', properties: { firstName: { type: 'string' }, lastName: { type: 'string' }, emailAddress: { type: 'string' }, phone: { type: 'string' }, title: { type: 'string' } } } }, lines: { type: 'array', items: { type: 'object', properties: { offering: { type: 'string' }, quantity: { type: 'number' }, unitPrice: { type: 'number', description: 'Override the catalog price for this order' } }, required: ['offering'] } }, startDate: { type: 'string' }, contractId: { type: 'number' }, notes: { type: 'string' }, status: { type: 'string' }, limit: { type: 'number' }, reference: { type: 'string' }, method: { type: 'string' } }, required: [] }
   },
   {
     name: 'autotask_merge_discover',
@@ -4217,7 +4218,7 @@ export const TOOL_DEFINITIONS: McpTool[] = [
   },
   {
     name: 'autotask_create_product',
-    description: 'Create a product in the catalog. Common fields: name, description, sku, internalProductID, manufacturerName, manufacturerProductName, vendorProductNumber, productCategory (picklist id — see autotask_list_product_categories), unitCost, unitPrice, msrp, isActive, isSerialized, defaultVendorID, link.',
+    description: 'Create a product in the catalog. Common fields: name, description, sku, internalProductID, manufacturerName, manufacturerProductName, vendorProductNumber, productCategory (picklist id — see autotask_list_product_categories), unitCost, unitPrice, msrp, isActive (default true), isSerialized (default false), defaultVendorID, link. Autotask requires a billing code: leave productBillingCodeID out to use the one the products of that category use (the reply names it); if they differ, nothing is created and the reply lists the choices.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -4231,14 +4232,16 @@ export const TOOL_DEFINITIONS: McpTool[] = [
         productCategory: { type: 'number', description: 'Category picklist id' },
         unitCost: { type: 'number' }, unitPrice: { type: 'number' }, msrp: { type: 'number' },
         isActive: { type: 'boolean' }, isSerialized: { type: 'boolean' },
-        defaultVendorID: { type: 'number' }, link: { type: 'string', description: 'Product/reference URL' }
+        defaultVendorID: { type: 'number' }, link: { type: 'string', description: 'Product/reference URL' },
+        productBillingCodeID: { type: 'number', description: 'Billing code (material cost code) the sale is booked to; default: the one its category uses' },
+        doesNotRequireProcurement: { type: 'boolean', description: 'true for labor, travel and fees: nothing to order' }
       },
       required: ['name']
     }
   },
   {
     name: 'autotask_update_product',
-    description: 'Update a catalog product by id. Pass id plus any fields to change (name, description, sku, internalProductID, manufacturerProductName, vendorProductNumber, productCategory, unitCost, unitPrice, msrp, isActive, link, …). Use to standardize part numbers, fix categories/descriptions, set MSRP, or deactivate a duplicate (isActive:false).',
+    description: 'Update a catalog product by id. Pass id plus any fields to change (name, description, sku, internalProductID, manufacturerProductName, vendorProductNumber, productCategory, unitCost, unitPrice, msrp, isActive, link, productBillingCodeID, …). Use to standardize part numbers, fix categories/descriptions, set MSRP, or deactivate a duplicate (isActive:false).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -4247,7 +4250,9 @@ export const TOOL_DEFINITIONS: McpTool[] = [
         internalProductID: { type: 'string' }, manufacturerName: { type: 'string' }, manufacturerProductName: { type: 'string' },
         vendorProductNumber: { type: 'string' }, productCategory: { type: 'number' },
         unitCost: { type: 'number' }, unitPrice: { type: 'number' }, msrp: { type: 'number' },
-        isActive: { type: 'boolean' }, isSerialized: { type: 'boolean' }, link: { type: 'string' }
+        isActive: { type: 'boolean' }, isSerialized: { type: 'boolean' }, link: { type: 'string' }, defaultVendorID: { type: 'number' },
+        productBillingCodeID: { type: 'number', description: 'Billing code (material cost code) the sale is booked to' },
+        doesNotRequireProcurement: { type: 'boolean', description: 'true for labor, travel and fees: nothing to order' }
       },
       required: ['id']
     }
@@ -6916,17 +6921,17 @@ export const TOOL_DEFINITIONS: McpTool[] = [
   },
   {
     name: 'autotask_create_contract_service',
-    description: 'Add a ContractService (service line item) to an existing Contract.',
+    description: 'Add a recurring service line to a running contract, billing `units` × `unitPrice` from effectiveDate. Written as a service adjustment — the only way Autotask adds a line — then the unit cost and invoice text are set and the line is read back. Refused if the service is already on the contract, or the date is outside it or already invoiced. FINANCIAL: needs confirm:true.',
     inputSchema: {
       type: 'object',
       properties: {
         contractID: { type: 'number', description: 'Parent Contract ID' },
         serviceID: { type: 'number', description: 'Service catalog ID being attached to the contract' },
         unitPrice: { type: 'number', description: 'Unit price for the service line' },
+        units: { type: 'number', description: 'Quantity (default 1)' },
+        effectiveDate: { type: 'string', description: 'YYYY-MM-DD the customer is billed from. Required once the contract has started (ask the user); default for a contract that has not: its start date. A date inside a billing month is prorated' },
+        prorate: { type: 'boolean', description: 'true = the user accepts a prorated first bill (needed when effectiveDate is not the first day of a billing month)' },
         unitCost: { type: 'number', description: 'Unit cost for the service line' },
-        quoteItemID: { type: 'number', description: 'Originating quote item ID, if any' },
-        internalCurrencyUnitPrice: { type: 'number', description: 'Unit price in internal currency' },
-        adjustedPrice: { type: 'number', description: 'Adjusted price' },
         invoiceDescription: { type: 'string', description: 'Override invoice description for this line' }
       },
       required: ['contractID', 'serviceID', 'unitPrice']
@@ -7287,6 +7292,19 @@ export const TOOL_DEFINITIONS: McpTool[] = [
     annotations: { title: 'Set webhook excluded resources' }
   }
 ];
+
+/**
+ * The confirmation gate (utils/risk.ts) wants `confirm: true`, so every tool behind it must DECLARE confirm: clients
+ * that send only declared arguments drop it otherwise, and the write can never be approved.
+ */
+function withConfirm(t: McpTool): McpTool {
+  if (!requiresExplicitConfirmation(classifyRisk(t.name, t.annotations))) return t;
+  const properties = (t.inputSchema.properties ?? {}) as Record<string, unknown>;
+  if ('confirm' in properties) return t;
+  return { ...t, inputSchema: { ...t.inputSchema, properties: { ...properties, confirm: { type: 'boolean', description: 'Must be true to write — only after the user approved the values.' } } } };
+}
+
+export const TOOL_DEFINITIONS: McpTool[] = BASE_TOOL_DEFINITIONS.map(withConfirm);
 
 // Every tool that only READS gets readOnlyHint, so clients don't ask "Confirm" before a lookup (Microsoft 365
 // Copilot confirms every tool that isn't marked read-only). Autotask's own security levels still decide what each

@@ -119,7 +119,7 @@ export function analyzePreinvoice(i: PreinvoiceInput): PreinvoiceReport {
     if (p.kind !== 'contract_pricing') continue;
     for (const r of p.rows) {
       if (r.status !== 'approved' && r.status !== 'applied') continue;
-      const line = noticeLine(r); if (!line || line.kind === 'backbill') continue;
+      const line = noticeLine(r); if (!line || line.kind === 'backbill' || line.kind === 'term_charge') continue;
       if (!line.effectiveDate || ym(line.effectiveDate) !== month) continue;
       const m = (r.meta ?? {}) as Record<string, unknown>;
       const companyId = m.companyId == null ? null : Number(m.companyId);

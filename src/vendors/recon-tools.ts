@@ -3,6 +3,8 @@
 // change plans, and check for sync drift. Everything here is read-only toward
 // Autotask except the plans' execution (autotask_change_plan_execute).
 
+import { TERM_CHARGES, type TermCharge } from '../commerce/model.js';
+import { materialCodes } from './material-code.js';
 import type { Pool } from 'pg';
 import type { AutotaskService } from '../services/autotask.service.js';
 import type { CallerContext } from '../types/context.js';
@@ -178,33 +180,20 @@ export function reconToolHandlers(s: AutotaskService, getPool: () => Pool | null
       // is refused ("billingCodeID is not a material cost code"). Use backbillBillingCodeId, else the active
       // material code with the same tax category as the service's code, preferring one named like "Software".
       const serviceCode = new Map(svcRows.map((x) => [Number(x.id), x.billingCodeID == null ? null : Number(x.billingCodeID)]));
-      const codes = new Map<number, number | null>();
-      if (a.backbillFrom) {
-        const override = a.backbillBillingCodeId != null ? Number(a.backbillBillingCodeId) : null;
-        const all = await io.query<{ id: number; name: string; useType: number; isActive: boolean; taxCategoryID: number | null }>('BillingCodes', [{ op: 'gte', field: 'id', value: 0 }], { maxRecords: 2000, includeFields: ['id', 'name', 'useType', 'isActive', 'taxCategoryID'] });
-        const byId = new Map(all.map((c) => [Number(c.id), c]));
-        const material = all.filter((c) => Number(c.useType) === 4 && c.isActive);
-        for (const [sid, code] of serviceCode) {
-          if (override != null) { codes.set(sid, override); continue; }
-          const own = code != null ? byId.get(code) : undefined;
-          if (own && Number(own.useType) === 4) { codes.set(sid, code); continue; }
-          const sameTax = material.filter((c) => (c.taxCategoryID ?? null) === (own?.taxCategoryID ?? null));
-          const pick = sameTax.find((c) => /software/i.test(c.name)) ?? (sameTax.length === 1 ? sameTax[0] : undefined);
-          codes.set(sid, pick ? Number(pick.id) : null);
-        }
-      }
+      if (a.termCharge != null && !(TERM_CHARGES as string[]).includes(String(a.termCharge))) return { result: { status: 'invalid_value', field: 'termCharge' }, message: `termCharge: ${TERM_CHARGES.join(' | ')}.` };
+      const codes = a.backbillFrom || a.termCharge === 'final_charge' ? await materialCodes(io.query, serviceCode, a.backbillBillingCodeId != null ? Number(a.backbillBillingCodeId) : null) : new Map<number, number | null>();
       // Back-bill: from a month (YYYY-MM or YYYY-MM-DD → the 1st) up to the effective date.
       const backbillFrom = a.backbillFrom ? `${String(a.backbillFrom).slice(0, 7)}-01` : undefined;
       if (backbillFrom && !/^\d{4}-\d{2}-01$/.test(backbillFrom)) return { result: { status: 'invalid_value', field: 'backbillFrom' }, message: 'backbillFrom: YYYY-MM (the first month to back-bill).' };
       const inWindow = backbillFrom ? (await lastPostedFrom(io.query, rows.map((r) => r.contractServiceId).filter((x): x is number => x != null), [], backbillFrom)).service : undefined;
       const rowNos = Array.isArray(a.rows) ? a.rows.map(Number) : undefined;
-      const plan = buildContractPlan({ rows, include, effectiveDate, contracts: cc.contracts, lastPostedThrough: posted.service, lastPostedBundle: posted.bundle, licenceContracts: licence, standardService: standard, serviceName: (id) => names.get(id) ?? null, billingCode: (id) => codes.get(id) ?? null, contractLines: cc.contractLines,
+      const plan = buildContractPlan({ rows, include, effectiveDate, contracts: cc.contracts, lastPostedThrough: posted.service, lastPostedBundle: posted.bundle, licenceContracts: licence, standardService: standard, serviceName: (id) => names.get(id) ?? null, billingCode: (id) => codes.get(id) ?? null, contractLines: cc.contractLines, ...(a.termCharge ? { termCharge: a.termCharge as TermCharge } : {}),
         ...(backbillFrom ? { backbillFrom, backbillPrice: a.backbillPrice != null && a.backbillPrice !== '' && Number.isFinite(Number(a.backbillPrice)) ? Number(a.backbillPrice) : a.backbillPrice === 'target' ? 'target' as const : 'contract' as const, ...(inWindow ? { lastPostedFrom: inWindow } : {}) } : {}),
         ...(rowNos ? { rowNos } : {}), ...(a.contractChoices && typeof a.contractChoices === 'object' ? { contractChoices: a.contractChoices } : {}) });
       if (!plan.rows.length) return { result: { summary: plan.summary }, message: 'Nothing to change for the selected rows.' };
       const saved = await st.plans.create({ kind: 'contract_pricing', title: `Contract changes from ${run.vendor} ${run.invoiceNumber ?? ''} (effective ${effectiveDate})`, params: { runId: run.id, include, effectiveDate, summary: plan.summary }, rows: plan.rows, by: who(ctx) });
       const sm = plan.summary;
-      return { result: { ...planView(saved), summary: sm }, message: `Plan ${saved.id} (hash ${saved.hash}), effective ${effectiveDate}: ${sm.cost} cost update(s), ${sm.price} customer price change(s), ${sm.quantity} quantity change(s), ${sm.missing_line} missing line(s), ${sm.term} term move(s), ${sm.end_line} line(s) to end${sm.backbill ? `, ${sm.backbill} back-bill charge(s)` : ''}${sm.blocked ? `; ${sm.blocked} blocked` : ''}. Nothing written — customer prices change only for rows a person approves (autotask_change_plan_review action=approve), then autotask_change_plan_execute. A move's second row (end the old line) runs only after its first.` };
+      return { result: { ...planView(saved), summary: sm }, message: `Plan ${saved.id} (hash ${saved.hash}), effective ${effectiveDate}: ${sm.cost} cost update(s), ${sm.price} customer price change(s), ${sm.quantity} quantity change(s), ${sm.missing_line} missing line(s), ${sm.term} term move(s), ${sm.end_line} line(s) to end${sm.backbill ? `, ${sm.backbill} back-bill charge(s)` : ''}${sm.term_charge ? `, ${sm.term_charge} final charge(s) for the rest of a term` : ''}${sm.term_kept ? `, ${sm.term_kept} line(s) kept until their term ends` : ''}${sm.blocked ? `; ${sm.blocked} blocked` : ''}. Nothing written — customer prices change only for rows a person approves (autotask_change_plan_review action=approve), then autotask_change_plan_execute. A move's second row (end the old line) runs only after its first.` };
     }],
 
     ['autotask_reconcile_check_sync_drift', async (a) => {

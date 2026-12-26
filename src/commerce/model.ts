@@ -210,8 +210,67 @@ export function periodOf(contractStart: string, date: string): { start: string; 
   const end = new Date(d0(next).getTime() - 86_400_000);
   return { start, end: iso10(end) };
 }
+/**
+ * A date inside a billing month (counted from the contract start), or null when it is the first day of one. Autotask
+ * prorates a change made there: a part charge for more units or a higher price, a part credit for less.
+ */
+export function midPeriod(contractStart: string | null | undefined, date: string): { start: string; end: string; daysLeft: number; daysTotal: number; next: string } | null {
+  if (!contractStart || date.slice(0, 10) <= contractStart.slice(0, 10)) return null;
+  const p = periodOf(contractStart.slice(0, 10), date);
+  if (p.start === date.slice(0, 10)) return null;
+  return { ...p, daysLeft: days(date, p.end) + 1, daysTotal: days(p.start, p.end) + 1, next: nextPeriodStart(contractStart.slice(0, 10), date) };
+}
 /** The start of the period after the one containing `date`. */
 export const nextPeriodStart = (contractStart: string, date: string) => { const p = periodOf(contractStart, date); return iso10(new Date(d0(p.end).getTime() + 86_400_000)); };
+
+/**
+ * When a reduction or cancellation takes effect: never inside a billing month, nor in one that has already begun, so it
+ * can't create a part credit. The customer pays the month they are in; a requested date moves to the next period start.
+ */
+export function reductionDate(contractStart: string, today: string, requested?: string): string {
+  const want = (requested ?? '').slice(0, 10);
+  if (want < today) return nextPeriodStart(contractStart, today);
+  return midPeriod(contractStart, want)?.next ?? want;
+}
+
+// ── a customer still in their term ──
+// Cancelling or cutting seats before the contract ends doesn't end what was agreed: the rest of the term is charged,
+// either by letting the line bill until the contract ends or as one final charge. A person picks which, every time.
+export type TermCharge = 'monthly' | 'final_charge';
+export const TERM_CHARGES: TermCharge[] = ['monthly', 'final_charge'];
+/** Sold month to month (monthly commitment, or none): may stop at the end of any billing month. */
+export const isMonthToMonth = (cadence: string | null | undefined): boolean => cadence === 'MM' || cadence === 'monthly';
+
+export interface TermRest { end: string; months: number; quantity: number; amount: number | null }
+/** What `units` still owe from `from` to the end of the contract, in billing months (a part month counts in part); null = nothing left. */
+export function termRest(contractStart: string | null | undefined, contractEnd: string | null | undefined, from: string, units: number, monthlyPrice: number | null): TermRest | null {
+  const end = contractEnd?.slice(0, 10);
+  if (!end || from > end) return null;
+  const start = contractStart?.slice(0, 10) ?? from;
+  let months = 0;
+  for (let at = from; at <= end; ) {
+    const p = periodOf(start, at); const last = end < p.end ? end : p.end;
+    months += (days(at, last) + 1) / (days(p.start, p.end) + 1);
+    at = iso10(new Date(d0(p.end).getTime() + 86_400_000));
+  }
+  months = Math.round(months * 100) / 100;
+  const quantity = Math.round(units * months * 10_000) / 10_000;
+  return { end, months, quantity, amount: monthlyPrice == null ? null : r2(quantity * monthlyPrice) };
+}
+/** The question to put to the user, with both amounts. */
+export const termQuestion = (what: string, t: TermRest, units: number, monthlyPrice: number | null, from: string): string =>
+  `${what} is in a term until ${t.end}: ${t.months} billing month(s) are left from ${from}. Ask which: termCharge "monthly" (it keeps billing${monthlyPrice != null ? ` ${r2(units * monthlyPrice)} a month` : ''} until then; nothing changes now) or "final_charge" (${t.amount != null ? `one charge of ${t.amount}` : 'one charge'}, and it stops on ${from})`;
+/** One charge for the rest of the term. The name is what keeps a re-run from charging twice, so it says exactly which reduction it belongs to. */
+export function finalCharge(o: { contractStart: string | null | undefined; contractId: number; contractServiceId: number | null; name: string; fromUnits: number; toUnits: number; from: string; rest: TermRest; unitPrice: number; billingCodeId: number }): Record<string, unknown> {
+  // Dated the last day the units are billed: the contract may be ended on that day, and a charge can't fall outside it.
+  const last = iso10(new Date(d0(o.from).getTime() - 86_400_000)), start = o.contractStart?.slice(0, 10);
+  const tail = ` — rest of term ${o.from} to ${o.rest.end} (${o.fromUnits} → ${o.toUnits})`;
+  return {
+    contractID: o.contractId, ...(o.contractServiceId != null ? { contractServiceID: o.contractServiceId } : {}), name: `${o.name.slice(0, 100 - tail.length)}${tail}`,
+    description: `${o.fromUnits - o.toUnits} unit(s) × ${o.rest.months} billing month(s) left in the term.`, chargeType: 1, datePurchased: start && last < start ? start : last,
+    unitQuantity: o.rest.quantity, unitPrice: o.unitPrice, billingCodeID: o.billingCodeId, isBillableToCompany: true,
+  };
+}
 
 export interface CurrentLine { contractServiceId: number; serviceId: number; units: number; unitPrice: number | null }
 export interface ChangeLine { offering: string; name: string; from: number; to: number; delta: number; unitPrice: number; effectiveDate: string; kind: 'add' | 'increase' | 'decrease' | 'remove'; prorated: number | null }
@@ -220,15 +279,19 @@ export interface ChangeLine { offering: string; name: string; from: number; to: 
  * Plan a subscription change on an existing recurring contract: each target { offering, quantity } sets that line
  * to the new quantity (0 removes it). Increases and new lines take effect on `effectiveDate` (default today — Autotask
  * prorates the rest of the period, and that prorated amount is what gets invoiced now); decreases and removals on
- * `decreaseDate` (default the next period start — no mid-period credit). Lines not named stay as they are.
+ * the next period start, also when `effectiveDate` falls earlier: no part credit (reductionDate). Lines not named stay as they are.
  */
 export function buildChangePlan(o: {
-  contractId: number; contractStart: string; today: string; effectiveDate?: string; decreaseDate?: string;
+  contractId: number; contractStart: string; today: string; effectiveDate?: string;
   current: CurrentLine[]; targets: OrderLineInput[]; catalog: Map<string, Offering>; servicePrice: (serviceId: number) => number | null;
-}): { rows: PlanRowInput[]; lines: ChangeLine[]; problems: string[]; modules: string[]; recurringAfter: number } {
+  /** The contract end is the term; lines sold month to month are free to go. */
+  contractEnd?: string | null; soldAs?: (serviceId: number) => { monthToMonth: boolean; billedMonthly: boolean };
+  termCharge?: TermCharge; chargeCode?: (serviceId: number) => number | null;
+}): { rows: PlanRowInput[]; lines: ChangeLine[]; problems: string[]; modules: string[]; recurringAfter: number; kept: Array<{ name: string; units: number; until: string }>; termChoices: Array<{ offering: string; name: string } & TermRest>; finalCharge: number } {
+  const kept: Array<{ name: string; units: number; until: string }> = []; const termChoices: Array<{ offering: string; name: string } & TermRest> = []; let charged = 0;
   const problems: string[] = []; const lines: ChangeLine[] = []; const rows: PlanRowInput[] = [];
   const up = o.effectiveDate ?? o.today;
-  const down = o.effectiveDate ?? o.decreaseDate ?? nextPeriodStart(o.contractStart, o.today);
+  const down = reductionDate(o.contractStart, o.today, o.effectiveDate);
   const byService = new Map(o.current.map((c) => [c.serviceId, c]));
   const seen = new Set<string>();
   for (const [i, t] of o.targets.entries()) {
@@ -247,13 +310,32 @@ export function buildChangePlan(o: {
     if (price == null || !(price >= 0)) { problems.push(`line ${i + 1}: no price for "${off.code}".`); continue; }
     const delta = to - from; const eff = delta > 0 ? up : down;
     const kind: ChangeLine['kind'] = from === 0 ? 'add' : to === 0 ? 'remove' : delta > 0 ? 'increase' : 'decrease';
+    if (delta < 0) {
+      // Nothing to write when the contract ends before the reduction could start: the line ends with it.
+      if (o.contractEnd && eff > o.contractEnd.slice(0, 10)) { kept.push({ name: off.name, units: -delta, until: o.contractEnd.slice(0, 10) }); continue; }
+      const sold = o.soldAs?.(off.autotaskServiceId) ?? { monthToMonth: false, billedMonthly: false };
+      const monthly = sold.billedMonthly ? cur?.unitPrice ?? price : null;
+      const rest = sold.monthToMonth ? null : termRest(o.contractStart, o.contractEnd, eff, -delta, monthly);
+      if (rest && !o.termCharge) { termChoices.push({ offering: off.code, name: off.name, ...rest }); problems.push(`${termQuestion(off.name, rest, -delta, monthly, eff)}.`); continue; }
+      if (rest && o.termCharge === 'monthly') { kept.push({ name: off.name, units: -delta, until: rest.end }); continue; }
+      if (rest) {
+        const code = o.chargeCode?.(off.autotaskServiceId) ?? null;
+        if (monthly == null || rest.amount == null) { problems.push(`line ${i + 1}: "${off.name}" is not billed monthly, so what is left of its term may be paid already — work out the final charge by hand, or use termCharge "monthly".`); continue; }
+        if (code == null) { problems.push(`line ${i + 1}: no material cost code for the final charge — pass billingCodeId (a BillingCodes id with useType 4).`); continue; }
+        // The charge first: the line only drops once the rest of the term is charged.
+        if (rest.amount > 0) rows.push({ action: 'create', entity: 'ContractCharges', targetId: null, label: `${off.name}: rest of the term to ${rest.end}, ${-delta} × ${rest.months} month(s) × ${r2(monthly)} = ${rest.amount} — one final charge`,
+          before: null, after: finalCharge({ contractStart: o.contractStart, contractId: o.contractId, contractServiceId: cur?.contractServiceId ?? null, name: off.name, fromUnits: from, toUnits: to, from: eff, rest, unitPrice: monthly, billingCodeId: code }),
+          reason: 'cancelled within the term: the rest of it is charged', blocked: null, meta: { step: 'term_charge', offering: off.code } });
+        charged += rest.amount;
+      }
+    }
     let prorated: number | null = null;
     if (delta > 0) { const p = periodOf(o.contractStart, eff); const total = days(p.start, p.end) + 1; const left = days(eff, p.end) + 1; prorated = r2(delta * price * left / total); }
     lines.push({ offering: off.code, name: off.name, from, to, delta, unitPrice: r2(price), effectiveDate: eff, kind, prorated });
     rows.push({ action: 'create', entity: 'ContractServiceAdjustments', targetId: null,
       label: `${off.name}: ${from} → ${to} ${off.unitLabel}${to === 1 ? '' : 's'} from ${eff}${prorated != null ? ` (≈ ${prorated} prorated)` : ''}`,
       before: null, after: { contractID: o.contractId, ...(cur ? { contractServiceID: cur.contractServiceId } : {}), serviceID: off.autotaskServiceId, unitChange: delta, adjustedUnitPrice: r2(price), effectiveDate: eff },
-      reason: `subscription ${kind}`, blocked: null, meta: { step: 'service', offering: off.code, change: kind } });
+      reason: `subscription ${kind}`, blocked: null, meta: { step: 'service', offering: off.code, change: kind, ...((rows[rows.length - 1]?.meta as { step?: string; offering?: string } | null)?.step === 'term_charge' && (rows[rows.length - 1]!.meta as { offering?: string }).offering === off.code ? { dependsOn: [rows.length] } : {}) } });
   }
   // What the subscription is after the change (lines matched to offerings by their Autotask Service).
   const after = new Map<string, number>();
@@ -264,6 +346,6 @@ export function buildChangePlan(o: {
     const l = lines.find((x) => x.offering === c); const cur = o.current.find((x) => x.serviceId === o.catalog.get(c)?.autotaskServiceId);
     return t + q * (l?.unitPrice ?? cur?.unitPrice ?? 0);
   }, 0));
-  if (!problems.length && !rows.length) problems.push('nothing changes — every line is already at that quantity.');
-  return { rows, lines, problems, modules, recurringAfter };
+  if (!problems.length && !rows.length && !kept.length) problems.push('nothing changes — every line is already at that quantity.');
+  return { rows, lines, problems, modules, recurringAfter, kept, termChoices, finalCharge: r2(charged) };
 }

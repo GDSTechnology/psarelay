@@ -13,6 +13,32 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
+## Unreleased — 2026-12-26 — Creating products, contacts, contracts and services
+
+- **Fixed:** `autotask_create_product` failed with "Value does not exist for the required field productBillingCodeID":
+  Autotask requires a billing code and the tool didn't offer it. Left out, it is now the code at least 80% of the active
+  products in that category use (in a new category: of the catalog), and the reply names it. When they don't agree,
+  nothing is created and the reply lists the choices.
+- `autotask_create_product` / `autotask_update_product` accept `productBillingCodeID` and
+  `doesNotRequireProcurement`; update also `defaultVendorID`. New products default to active and not serialized.
+- **Fixed: adding a service to a contract** (`autotask_create_contract_service`) failed with a 404: Autotask only adds one
+  through a service adjustment, which the tool now sends. It takes `units` and `effectiveDate`. The date is required once
+  the contract has started, so nobody is back-billed by accident; dates outside the contract or already invoiced are
+  refused, and so is a service that is already on it. Units and price are read back afterwards.
+- **Mid-month changes say that they are prorated.** Adding a service on a date inside a billing month first answers the
+  days and the approximate amount and needs `prorate: true`. Contract pricing plans mark each increase like that.
+- **No part credit when a customer cancels or reduces early.** They pay the billing month out. In contract pricing plans a
+  mid-month reduction, line end or price cut is blocked and names the next period start; `autotask_commerce_order`
+  moves a mid-month (or past) date to the next period start. Before, a date given there also applied to cancellations.
+- **A customer who leaves within their term is charged for the rest of it.** Reducing or cancelling a line before the
+  contract ends now shows both amounts and waits for a choice (`termCharge`): `monthly` lets it bill until the contract
+  ends, `final_charge` makes one charge and then ends the line. Applies to `autotask_commerce_order` and
+  `autotask_pricing_build_change_plan`; services sold month to month are exempt.
+- **Fixed: every tool that asks for confirmation now declares `confirm`.** Clients that send only declared fields could
+  never approve those writes.
+- **Fixed:** new contacts are active unless told otherwise; a Recurring Service contract gets a zero setup fee when none is
+  given; a catalog service can be created with its billing period. Autotask refused all three.
+
 ## v6.48.0 — 2026-12-26 — Sign-in required from the internet
 
 - **Security: calls to `/mcp` from the internet now need a sign-in or an access token.** Tokens were optional
@@ -43,7 +69,7 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 - **Fixed:** Tool gaps showed every client behind the same gateway as one "unknown" caller; it now names the application.
   A failed tool also counts as the cause of a `raw_request` doing the same up to an hour later (was 10 minutes).
 
-## Unreleased — 2026-12-24 — Faster answers from the mirror
+## v6.46.0 — 2026-12-24 — Faster answers from the mirror
 
 - **Faster lookups in the mirror.** Finding records by id (the names next to almost every answer), by a list of companies,
   tickets, contracts or resources, and tickets by number no longer reads whole tables: on a mirror of 505,000 records,

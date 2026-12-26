@@ -98,21 +98,24 @@ export function findServiceDuplicates(catalog: CatalogService[], probe: { name?:
 /**
  * Check the given fields against the tenant's live Services field list: unknown
  * and read-only fields are refused; on create, required fields must be present.
+ * A field Autotask reports as BOTH required and read-only (periodType) is set
+ * once, on create: allowed and required there, refused on an update.
  * Money must be a finite number ≥ 0 — and 0 IS a value (a $0 cost is real).
  */
 export function checkServiceInput(fields: FieldInfo[], input: Partial<Record<ServiceInputField, unknown>>, mode: 'create' | 'update', opts: { allowInternalText?: boolean } = {}): { errors: ServiceIssue[]; warnings: string[] } {
   const errors: ServiceIssue[] = [];
   const warnings: string[] = [];
   const byName = new Map(fields.map((f) => [f.name, f]));
+  const setOnCreate = (f: FieldInfo) => mode === 'create' && f.isRequired && f.name !== 'id';
   for (const [k, v] of Object.entries(input)) {
     const f = byName.get(k);
     if (!f) { errors.push({ kind: 'validation', field: k, message: `this tenant's Services entity has no field "${k}"` }); continue; }
-    if (f.isReadOnly) errors.push({ kind: 'validation', field: k, message: `${k} is read-only in Autotask` });
+    if (f.isReadOnly && !setOnCreate(f)) errors.push({ kind: 'validation', field: k, message: `${k} is read-only in Autotask${f.isRequired ? ' (set once, when the service is created)' : ''}` });
     if (typeof f.length === 'number' && f.length > 0 && typeof v === 'string' && v.length > f.length) errors.push({ kind: 'validation', field: k, message: `${k} is ${v.length} characters; Autotask allows ${f.length}` });
   }
   if (mode === 'create') {
     for (const f of fields) {
-      if (!f.isRequired || f.isReadOnly || f.name === 'id') continue;
+      if (!setOnCreate(f)) continue;
       if (isBlank(input[f.name as ServiceInputField])) errors.push({ kind: 'validation', field: f.name, message: `${f.name} is required to create a Service` });
     }
   }

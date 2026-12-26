@@ -10,7 +10,7 @@ import type { Pool } from 'pg';
 import type { Plan, PlanRow } from '../change-plans/store.js';
 
 /** Row kinds the customer sees on the invoice. Cost updates and line ends (a reduction) need no notice. */
-export const NOTICE_KINDS = ['price', 'missing_line', 'backbill', 'term', 'quantity'] as const;
+export const NOTICE_KINDS = ['price', 'missing_line', 'backbill', 'term', 'quantity', 'term_charge'] as const;
 export const NOTICE_METHODS = ['email', 'letter', 'portal', 'call', 'waived', 'other'] as const;
 
 export interface NoticeRecord { planId: string; companyId: number; sentOn: string; method: string; note: string | null; recordedBy: string | null; recordedAt: string }
@@ -79,7 +79,7 @@ export function buildNotices(plan: Plan, notices: NoticeRecord[]): CustomerNotic
     c.lines.push(line);
     c.monthlyChange = r2(c.monthlyChange + (line.monthlyChange ?? 0));
     c.oneTime = r2(c.oneTime + (line.oneTime ?? 0));
-    if (line.kind !== 'backbill' && line.effectiveDate && (!c.effectiveDate || line.effectiveDate < c.effectiveDate)) c.effectiveDate = line.effectiveDate;
+    if (line.kind !== 'backbill' && line.kind !== 'term_charge' && line.effectiveDate && (!c.effectiveDate || line.effectiveDate < c.effectiveDate)) c.effectiveDate = line.effectiveDate;
     by.set(companyId, c);
   }
   for (const c of by.values()) {
