@@ -7044,7 +7044,7 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
   },
   {
     name: 'autotask_create_contract_milestone',
-    description: 'Create a ContractMilestone on a contract. contractID is required and immutable after create. status is a tenant-specific picklist — resolve the id with autotask_get_field_info (entityType "ContractMilestones", fieldName "status") or autotask_resolve_picklist_value.',
+    description: 'Create a ContractMilestone on a contract. contractID is required and immutable after create. Give the status by name (statusName, e.g. "In Progress") or id. A milestone can\'t be created as Billed.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -7052,17 +7052,18 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
         title: { type: 'string', description: 'Milestone title' },
         amount: { type: 'number', description: 'Milestone amount' },
         dateDue: { type: 'string', description: 'Due date (ISO 8601, e.g. 2026-09-18)' },
-        status: { type: 'number', description: 'Status picklist id (tenant-specific)' },
+        statusName: { type: 'string', description: 'Status by name, e.g. "In Progress" or "Ready to Bill"' },
+        status: { type: 'number', description: 'Status picklist id (instead of statusName)' },
         isInitialPayment: { type: 'boolean', description: 'Whether this is the initial payment' },
         description: { type: 'string', description: 'Optional description' },
         billingCodeID: { type: 'number', description: 'Optional billing/labor code id' }
       },
-      required: ['contractID', 'title', 'amount', 'dateDue', 'status', 'isInitialPayment']
+      required: ['contractID', 'title', 'amount', 'dateDue', 'isInitialPayment']
     }
   },
   {
     name: 'autotask_update_contract_milestone',
-    description: 'Update a ContractMilestone. Pass only fields to change. contractID is readonly and ignored if sent. (Autotask does not support deleting milestones — set status or amount instead.)',
+    description: 'Update a ContractMilestone, e.g. move it from In Progress to Ready to Bill (statusName). Pass only fields to change; the others are kept. Without confirm it answers the contract, milestone, amount and before → after for the user to approve. Setting Billed by hand and changing a billed milestone are refused. contractID is readonly and ignored if sent. (Autotask does not support deleting milestones.)',
     inputSchema: {
       type: 'object',
       properties: {
@@ -7070,7 +7071,8 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
         title: { type: 'string', description: 'Milestone title' },
         amount: { type: 'number', description: 'Milestone amount' },
         dateDue: { type: 'string', description: 'Due date (ISO 8601)' },
-        status: { type: 'number', description: 'Status picklist id (tenant-specific)' },
+        statusName: { type: 'string', description: 'New status by name, e.g. "Ready to Bill"' },
+        status: { type: 'number', description: 'New status picklist id (instead of statusName)' },
         isInitialPayment: { type: 'boolean', description: 'Whether this is the initial payment' },
         description: { type: 'string', description: 'Description' },
         billingCodeID: { type: 'number', description: 'Billing/labor code id' }

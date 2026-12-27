@@ -64,6 +64,10 @@ export function rememberClient(info: { name?: unknown; title?: unknown } | undef
 
 const SIGN_IN = / \(sign-in\)$/;
 
+/** The name a connection gave when it connected, or ''. */
+export const rememberedClient = (o: { address?: string | undefined; userAgent?: string | undefined; tokenId?: number | undefined }): string =>
+  clients.get(clientKey(cleanName(o.address, 60), cleanName(o.userAgent, 120), o.tokenId)) ?? '';
+
 export function identifyCall(ctx: Pick<CallerContext, 'source' | 'origin' | 'requestingUserEmail' | 'teamsObjectId' | 'autotaskResourceId' | 'identityVerified'>, auth?: TokenAuth): CallIdentity {
   const address = cleanName(ctx.origin?.forwardedFor ?? ctx.origin?.remoteAddr, 60);
   const client = cleanName(ctx.origin?.userAgent, 120);

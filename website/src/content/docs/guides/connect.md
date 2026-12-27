@@ -117,7 +117,10 @@ question. On the short list it starts with about 35 everyday tools (tickets, tim
 
 Replies also leave out fields that have no value, which makes a ticket about 30% smaller. Nothing is switched off.
 
-It is off until you choose it, in either place:
+**Microsoft 365 Copilot, GitHub Copilot and VS Code get it automatically**, because they limit how many tools they accept (VS Code
+allows 128 per request). Add `?tools=full` to the address to turn that off.
+
+For other clients it is off until you choose it, in either place:
 
 - **Console → Settings → Tools → Clients that get the short tool list**: one name per line, as shown on the **Calls**
   page (for example `openai-mcp`). Best for clients that sign in.

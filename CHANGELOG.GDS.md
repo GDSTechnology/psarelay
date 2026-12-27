@@ -13,7 +13,17 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
-## Unreleased — 2026-12-27 — Updating contract services
+## Unreleased — 2026-12-27 — Contract milestones, and Copilot / VS Code tool limits
+
+- **Fixed: contract milestones could not be updated or created.** `autotask_update_contract_milestone` failed with a 405 and
+  `autotask_create_contract_milestone` used an address that doesn't exist: Autotask writes milestones only under their
+  contract (`/Contracts/{id}/Milestones`). Only the fields given are sent, and the reply shows before and after.
+- Both take `statusName` ("Ready to Bill"). Before writing, they show the contract, milestone, amount and the change to
+  approve. Setting a milestone to Billed by hand, and changing one that is already billed, are refused.
+- **Copilot and VS Code start with the short tool list.** VS Code takes at most 128 tools in a request, and PSArelay offers more
+  than 340. They now get about 35 everyday tools plus the search that finds the rest. `?tools=full` turns this off.
+
+## v6.49.1 — 2026-12-27 — Updating contract services
 
 - **Fixed: changing the cost or invoice text of a service on a contract** failed with a 405: Autotask accepts the update only
   under the contract. This affected `autotask_update_contract_service`, the last step of
