@@ -178,7 +178,7 @@ Autotask can't change a contract line's service, and contract price and unit cha
 - **`autotask_adjust_contract_service_price`** changes the price of one line from `effectiveDate` through the end of its contract. Units stay the same.
   - It is a dry run unless `dryRun:false`. The dry run lists each period with its old and new price and answers a `dryRunHash`. The write needs the same input plus `confirm:true` and that hash.
   - `effectiveDate` is the first day of a billing period, or `next_open`: the first period that is not posted. A date inside a period is refused, because Autotask would split it.
-  - `postedPeriods:"block"` (default) refuses a posted period and names its invoice. `"correct"` lets Autotask bill the difference on the next Approve & Post; the original invoice is not changed. The dry run shows the net amount.
+  - `postedPeriods:"block"` (default) refuses a posted period and names its invoice. `"correct"` changes the price from that date anyway; the original invoice is not changed. The dry run shows the net difference. It is not proven that Autotask bills that difference for a price change: check Approve & Post, and bill or credit it separately when it is not there. (A quantity change does get one charge or credit per posted period.)
   - Every period is read back. A later period that kept the old price gets its own adjustment. A change that does not show is reported and never repeated, because a second one could bill twice.
 - **`autotask_bulk_adjust_service_price`** builds a plan with the same change for every active contract that has the services. `percent` is taken from each line's current price and rounded to cents; `linePrices` gives single lines their own price; `excludeContractIDs` leaves contracts out. A customer with the service on two active contracts is flagged, not blocked. Tell customers about an increase before you run it: this plan doesn't check for a recorded notice.
 - **`autotask_contract_plan_quantity`** builds a plan that sets a line to `newUnits` at its current price.
@@ -189,7 +189,7 @@ Autotask can't change a contract line's service, and contract price and unit cha
 - An adjustment written before Autotask shows that period is reported "not verifiable yet". The drift check confirms it later.
 - A re-run sees an applied adjustment by the same effect and doesn't create it twice.
 
-**Pilot first.** Adding a line through an adjustment has worked live. So has one that changes only the price: on a test contract it set every open period to the end, and months added by extending the contract kept the new price. A correction of a posted period has not been run live yet. Before running a batch:
+**Pilot first.** Adding a line through an adjustment has worked live. So has one that changes only the price: on a test contract it set every open period to the end, and months added by extending the contract kept the new price. On a posted period Autotask accepts a new price but leaves that period's record as it was; a correction item for it has not been seen yet. Before running a batch:
 1. Approve the plan.
 2. Run one row with `autotask_change_plan_execute rows="<n>"`.
 3. Check the line in Autotask.

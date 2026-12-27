@@ -33,5 +33,7 @@ Full details: [docs/VENDOR_BILLING.md](https://github.com/GDSTechnology/psarelay
   billing period cost a part charge, which it tells you first. Fewer start with the next open period and are never credited; for
   units still in a term it asks how the rest is charged.
 
-A period that is already posted is refused, with its invoice. Choose `postedPeriods: "correct"` to have the difference billed on
-the next Approve & Post instead; the original invoice stays as it is.
+A period that is already posted is refused, with its invoice. Choose `postedPeriods: "correct"` to change the price from
+that date anyway; the original invoice stays as it is, and you are told the difference. Autotask may not bill that difference for
+a price change, so check Approve & Post and bill it separately when it is not there. A quantity change does get one charge or
+credit for each posted period.

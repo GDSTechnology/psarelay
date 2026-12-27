@@ -19,14 +19,16 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
   with the number of units unchanged. The dry run lists every billing period with its old and new price; the write needs that dry
   run's hash and is refused when the line changed since. Every period is read back, and one that kept the old price is changed
   too: a price correction made in Autotask had fixed one month and left the later ones. A posted period is refused with its
-  invoice (`postedPeriods: "block"`), or its difference is left for Autotask to bill on the next Approve & Post (`"correct"`).
+  invoice (`postedPeriods: "block"`), or changed anyway with its difference named (`"correct"`).
 - **New `autotask_bulk_adjust_service_price`**: the same for a service on every active contract, as a plan with numbered rows to
   approve, one row first as a pilot. Flags a customer who has the service on two active contracts.
 - **New `autotask_contract_plan_quantity`**: more or fewer units on a line. More inside a billing period asks first, with the
   amount Autotask prorates. Fewer starts with the next open period, so nothing is credited, and the rest of a term is charged.
 - **Checked live on a test contract:** a price-only change reached every open period, a yearly line's last part period and months
-  added later by extending the contract; units and cost stayed. **Not yet run live:** a change to a period that is already posted.
-  Start those with one row, and check Approve & Post.
+  added later by extending the contract; units and cost stayed. On a month that was already
+  posted Autotask accepts the change but leaves that month's record as it was. **Not proven:** that it bills the difference for
+  a price change (for a quantity change, billing history shows one charge or credit per posted month). The tools say so: check
+  Approve & Post, and bill the difference separately when it is not there.
 - **Fixed: reports over more than 500 records counted the first 500 again and again** (block hours came out up to ten times too
   high). Autotask needs the record id to find the next page, and these reports didn't ask for it. The id is now always read.
   Block-hour usage, project labour, stock lookup for ticket materials, and the inventory reports were affected.

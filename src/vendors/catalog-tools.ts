@@ -15,7 +15,7 @@ import { PolicyStore } from './policy.js';
 import { NoticeStore, rowsAwaitingNotice } from './notices.js';
 import { executePlan, type EntityIO } from '../change-plans/execute.js';
 import { inChunks } from './contract-context.js';
-import { applyPriceChange, onlyPostedLeft, priceMetaOf, pricePeriods, priceSnapshot } from './price-change.js';
+import { CORRECTION_UNPROVEN, applyPriceChange, onlyPostedLeft, priceMetaOf, pricePeriods, priceSnapshot } from './price-change.js';
 import { ADJUSTMENTS, adjustmentAlreadyApplied, adjustmentReadBack, adjustmentSnapshot, isContractLine, unitsOn, updateContractLine, type LineKind, type QueryFn, type UnitPeriod } from './contract-io.js';
 
 type Result = { result: unknown; message: string };
@@ -103,7 +103,7 @@ export async function createEntityIO(s: AutotaskService): Promise<EntityIO & { u
           // Every period to the end of the contract, not only the first one.
           getShadowRuntime()?.sync.markDirty('ContractServices', price.lineId);
           const seen = await pricePeriods(query, price), cost = costNotes.get(price.lineId);
-          if (onlyPostedLeft(seen)) return { unverifiable: `open periods have the new price; posted ones (${seen.filter((p) => !p.ok).map((p) => p.start).join(', ')}) still show the old one. Look for the correction in Approve & Post, do not run it again${cost ? `. Also: ${cost}` : ''}` };
+          if (onlyPostedLeft(seen)) return { unverifiable: `open periods have the new price; posted ones (${seen.filter((p) => !p.ok).map((p) => p.start).join(', ')}) still show the old one. As expected for a price change; ${CORRECTION_UNPROVEN}. Do not run it again${cost ? `. Also: ${cost}` : ''}` };
           return { record: { ...Object.fromEntries(seen.map((p) => [p.start, p.unitPrice])), ...(cost ? { unitCost: cost } : {}) }, expect: { ...Object.fromEntries(seen.map((p) => [p.start, price.unitPrice])), ...(cost ? { unitCost: 'unchanged' } : {}) }, lineId: price.lineId };
         }
         if (adj) {

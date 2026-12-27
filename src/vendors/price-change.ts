@@ -4,8 +4,10 @@
 // read from ContractServiceUnits, one record per billing period (its price is the total, so units × unit price, less for a
 // part period). Live 2026-12-27: one adjustment sets the price of EVERY open period from its date on, also of ones that had
 // another price, and periods added by extending the contract take it too. So a +1 at the new price followed by a -1 at the old
-// one puts later months back to the old price. What it does to posted periods is not proven: every period is read back, and
-// an open one that still has the old price is adjusted as well.
+// one puts later months back to the old price. Every period is read back, and an open one that still has the old price is
+// adjusted as well.
+// A POSTED period: the adjustment is accepted, but its record keeps the old total (live). For a changed QUANTITY billing
+// history shows one charge or credit per posted period. For a price alone no such item has been seen, so never say it bills.
 
 import { createHash } from 'node:crypto';
 import type { PlanRowInput } from '../change-plans/store.js';
@@ -145,8 +147,10 @@ export async function nameInvoices(q: QueryFn, changes: PriceChange[]): Promise<
 }
 /** "2027-01-01 to 2027-01-31 (invoice 12345)" */
 const postedText = (c: PriceChange) => c.periods.filter((p) => p.posted && p.newTotal !== p.oldTotal).map((p) => `${p.start} to ${p.end} (${p.invoices?.length ? p.invoices.join(', ') : 'posted, invoice not found'})`).join('; ');
+/** Said wherever a price change reaches posted periods. */
+export const CORRECTION_UNPROVEN = 'it is not proven that Autotask bills it for a price change: check Approve & Post afterwards, and if it is not there, bill or credit it separately';
 /** Why a change that hits posted periods is refused. */
-export const postedWhy = (c: PriceChange): string => { const open = nextOpen(c.line); return `already posted: ${postedText(c)}. Use effectiveDate ${open ? `"next_open" (${open})` : 'after the last invoice'}, or postedPeriods "correct" to bill the difference of ${c.correction}`; };
+export const postedWhy = (c: PriceChange): string => { const open = nextOpen(c.line); return `already posted: ${postedText(c)}. Use effectiveDate ${open ? `"next_open" (${open})` : 'after the last invoice'}, or postedPeriods "correct" to change it anyway: the difference is ${c.correction}, and ${CORRECTION_UNPROVEN}`; };
 
 /** What the caller sees of a change. */
 export const changeView = (c: PriceChange) => ({
@@ -172,7 +176,7 @@ export function changeRow(c: PriceChange, blocked: string | null, duplicate: str
     action: 'create', entity: 'ContractServiceAdjustments', targetId: null, blocked,
     label: `PRICE ${l.customer} / ${l.contractName} / ${l.service}: ${c.units} × ${c.oldUnitPrice} → ${c.newUnitPrice} from ${c.from}${c.correction ? `, correction ${c.correction} for posted periods` : ''}${duplicate ? ' — POSSIBLE DUPLICATE' : ''}`,
     before: { units: c.units, unitPrice: c.oldUnitPrice, periods: c.digest }, after: changeFields(c),
-    reason: [`Every period from ${c.from} to ${c.periods[c.periods.length - 1]!.end} (${c.periods.length}).`, c.correction && !blocked ? `Posted: ${postedText(c)}; the difference bills with the next Approve & Post and the invoice stays as it is.` : '', duplicate ?? '', c.notes.length ? `Note: ${c.notes.join('; ')}.` : ''].filter(Boolean).join(' '),
+    reason: [`Every period from ${c.from} to ${c.periods[c.periods.length - 1]!.end} (${c.periods.length}).`, c.correction && !blocked ? `Posted: ${postedText(c)}; the invoice stays as it is. The difference is ${c.correction}: ${CORRECTION_UNPROVEN}.` : '', duplicate ?? '', c.notes.length ? `Note: ${c.notes.join('; ')}.` : ''].filter(Boolean).join(' '),
     meta: { priceChange: priceMeta(c), companyId: l.companyId, contractId: l.contractId },
   };
 }
@@ -226,7 +230,7 @@ export async function applyPriceChange(http: PriceHttp, q: QueryFn, fields: Reco
   return { adjustments: written, periods: seen, ...(note ? { note } : {}) };
 }
 
-/** Only posted periods still show the old price: Autotask may update those when the correction itself is posted. */
+/** Only posted periods still show the old price: live, a price change leaves their record as it was. */
 export const onlyPostedLeft = (ps: PeriodState[]): boolean => ps.some((p) => !p.ok) && ps.every((p) => p.ok || p.posted);
 
 /** Lines of one customer and service on more than one active contract: { line id → what to check }. */

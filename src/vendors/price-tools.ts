@@ -13,7 +13,7 @@ import { adjustmentSnapshot, type QueryFn } from './contract-io.js';
 import { materialCodes } from './material-code.js';
 import { serviceCadence } from './offerings.js';
 import {
-  applyPriceChange, changeFields, changeHash, changeRow, changeView, contractProblem, duplicateLines, isProblem, isRealDate, loadPriceLines, nameInvoices, nextOpen, onlyPostedLeft, planPriceChange, postedWhy, priceMeta, shareOf, unitPriceOf,
+  CORRECTION_UNPROVEN, applyPriceChange, changeFields, changeHash, changeRow, changeView, contractProblem, duplicateLines, isProblem, isRealDate, loadPriceLines, nameInvoices, nextOpen, onlyPostedLeft, planPriceChange, postedWhy, priceMeta, shareOf, unitPriceOf,
   type PostedMode, type PriceChange, type PriceLine, type PriceRequest,
 } from './price-change.js';
 
@@ -39,7 +39,7 @@ function priceRequest(a: Record<string, any>, needPrice = true): PriceRequest | 
   if (postedPeriods !== 'block' && postedPeriods !== 'correct') return { field: 'postedPeriods', why: 'postedPeriods: block | correct.' };
   return { ...(given(a.newUnitPrice) ? { newUnitPrice: Number(a.newUnitPrice) } : {}), ...(given(a.percent) ? { percent: Number(a.percent) } : {}), ...(given(a.newUnitCost) ? { newUnitCost: Number(a.newUnitCost) } : {}), effectiveDate, postedPeriods: postedPeriods as PostedMode };
 }
-const correctionText = (c: PriceChange) => (c.correction ? ` ${c.correction > 0 ? `${c.correction} more` : `${-c.correction} back`} for periods already posted, as a correction on the next Approve & Post; the posted invoice stays as it is.` : '');
+const correctionText = (c: PriceChange) => (c.correction ? ` ${c.correction > 0 ? `${c.correction} more` : `${-c.correction} back`} for periods already posted; the posted invoice stays as it is, and ${CORRECTION_UNPROVEN}.` : '');
 
 /** One line's quantity as plan rows. Reductions follow the billing rules: whole periods only, and the rest of a term is charged. */
 export async function quantityRows(q: QueryFn, l: PriceLine, o: { units: number; effectiveDate: string; prorate?: boolean; termCharge?: TermCharge; billingCodeId?: number | null }, today: string): Promise<{ rows: PlanRowInput[]; text: string } | { why: string; termChoice?: unknown }> {
@@ -124,7 +124,7 @@ export function priceToolHandlers(s: AutotaskService, getPool: () => Pool | null
       const left = readBack.filter((x) => !x.asPlanned), extra = done.note ? ` But ${done.note}.` : '';
       const base = { change: changeView(p), adjustments: done.adjustments, periods: readBack };
       if (!done.periods.length || (left.length && !onlyPostedLeft(done.periods))) return { result: { status: 'written_not_confirmed', ...base }, message: `Autotask accepted the change for ${name}, but ${left.length ? `these periods don't show ${p.newUnitPrice}: ${left.map((x) => `${x.start} (${x.unitPriceNow})`).join(', ')}` : 'the periods could not be read back'}. Check the contract in Autotask before doing anything else; do not repeat the call.${extra}` };
-      if (left.length) return { result: { status: 'written_check_correction', ...base }, message: `${name}: every open period now has ${p.newUnitPrice}. The posted ones (${left.map((x) => x.start).join(', ')}) still show the old price: look for the correction of ${p.correction} in Approve & Post. Do not repeat the call.${extra}` };
+      if (left.length) return { result: { status: 'written_check_correction', ...base }, message: `${name}: every open period now has ${p.newUnitPrice}. The posted ones (${left.map((x) => x.start).join(', ')}) still show the old price, as expected. Their difference is ${p.correction}, and ${CORRECTION_UNPROVEN}. Do not repeat the call.${extra}` };
       return { result: { status: 'done', ...base }, message: `Changed ${name}: ${summary}. Read back: all ${readBack.length} period(s) have ${p.newUnitPrice}.${correctionText(p)}${extra}` };
     }],
 
