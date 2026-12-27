@@ -78,6 +78,8 @@ export interface ConfirmationRequired {
   tool: string;
   riskLevel: RiskLevel;
   message: string;
+  /** What exactly would be written, for tools that can say. */
+  preview?: Record<string, unknown> | undefined;
 }
 
 export function buildConfirmationRequired(toolName: string, risk: RiskLevel): ConfirmationRequired {

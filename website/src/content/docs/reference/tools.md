@@ -291,7 +291,7 @@ Quotes, quote items, opportunities, invoices, and contracts
 | `autotask_get_contract_milestone` | read-only | Get a single ContractMilestone by id — a commercial milestone payment on a contract (title, amount, dateDue, status, description, billingCodeID, isInitialPayment). |
 | `autotask_search_contract_milestones` | read-only | Search contract milestones, primarily by contractID (all milestones on a contract). |
 | `autotask_create_contract_milestone` | writes | Create a ContractMilestone on a contract. |
-| `autotask_update_contract_milestone` | writes | Update a ContractMilestone. |
+| `autotask_update_contract_milestone` | writes | Update a ContractMilestone, e.g. move it from In Progress to Ready to Bill (statusName). |
 | `autotask_list_contract_terms` | read-only | List the billing terms on a contract: prepaid hour blocks, block-hour factors, role rates, role costs, excluded work types and roles, retainer purchases and ticket purchases (all kinds, or the ones asked for). |
 | `autotask_create_contract_term` | writes | Add a billing term to a contract. |
 | `autotask_update_contract_term` | writes | Change a billing term on a contract (block, blockHourFactor, rate, roleCost, retainer, ticketPurchase — exclusions cannot be updated, delete and re-add). |

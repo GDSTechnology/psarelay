@@ -12,6 +12,7 @@ import { filterShape } from '../src/integrations/read-api';
 import { isAutomation, leanReply, toolListMode, toolListParam, withoutEmpty } from '../src/utils/connection-mode';
 import { getImpersonationResourceId, runWithRequestContext } from '../src/utils/request-context';
 import { searchTools } from '../src/utils/tool-search';
+import { rememberClient } from '../src/services/usage';
 import { Logger } from '../src/utils/logger';
 
 const logger = new Logger('error');
@@ -164,6 +165,16 @@ describe('short tool list', () => {
     expect(toolListMode({ userAgent: 'x' }, 'front desk')).toBe('short');
     expect(toolListMode({ userAgent: 'node' }, 'n8n')).toBe('full');
     expect(toolListMode({ userAgent: 'openai-mcp/1.0.0', toolList: 'full' }, undefined)).toBe('full');
+  });
+  test('Copilot and VS Code get it by themselves (they cap the number of tools); ?tools=full turns that off', () => {
+    expect(toolListMode({ userAgent: 'Mozilla/5.0' }, 'Microsoft 365: ann@example.com')).toBe('short');
+    expect(toolListMode({ userAgent: 'node' }, 'Visual Studio Code (sign-in)')).toBe('short');
+    expect(toolListMode({ userAgent: 'GitHubCopilotChat/1.0' }, undefined)).toBe('short');
+    rememberClient({ name: 'Visual Studio Code' }, { address: '10.0.0.7', userAgent: 'node', tokenId: 4 });
+    expect(toolListMode({ remoteAddr: '10.0.0.7', userAgent: 'node' }, 'my token', 4)).toBe('short');
+    expect(toolListMode({ remoteAddr: '10.0.0.7', userAgent: 'node' }, 'n8n', 5)).toBe('full');
+    expect(toolListMode({ toolList: 'full' }, 'Microsoft 365: ann@example.com')).toBe('full');
+    expect(EVERYDAY_TOOLS.length).toBeLessThan(100);
   });
   test('?tools= accepts short and full only', () => {
     const p = (q: string) => toolListParam(new URL(`http://x/mcp${q}`));

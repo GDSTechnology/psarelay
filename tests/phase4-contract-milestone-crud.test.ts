@@ -6,6 +6,7 @@
 import { AutotaskService } from '../src/services/autotask.service';
 import { AutotaskToolHandler } from '../src/handlers/tool.handler';
 import { TOOL_DEFINITIONS } from '../src/handlers/tool.definitions';
+import { AutotaskHttpClient } from '../src/services/autotask-http';
 import { Logger } from '../src/utils/logger';
 import type { McpServerConfig } from '../src/types/mcp';
 
@@ -20,6 +21,7 @@ function withHttp(fake: any) {
 function toolData(result: { content: Array<{ text: string }> }): any {
   return JSON.parse(result.content[0].text).data;
 }
+const fieldInfo = async () => ({ fields: [{ name: 'status', isPickList: true, picklistValues: [{ value: '1', label: 'In Progress', isActive: true }, { value: '2', label: 'Ready to Bill', isActive: true }, { value: '3', label: 'Billed', isActive: true }] }] });
 afterEach(() => jest.restoreAllMocks());
 
 describe('ContractMilestone service CRUD', () => {
@@ -66,20 +68,98 @@ describe('ContractMilestone service CRUD', () => {
   });
 
   test('createContractMilestone posts the body and returns the id', async () => {
-    const create = jest.fn().mockResolvedValue(913);
-    const svc = withHttp({ create });
+    const childCreate = jest.fn().mockResolvedValue(913);
+    const svc = withHttp({ childCreate, fieldInfo });
     const id = await svc.createContractMilestone({ contractID: 29685498, title: '1105', amount: 3120, dateDue: '2026-09-18', status: 1, isInitialPayment: false });
     expect(id).toBe(913);
-    expect(create).toHaveBeenCalledWith('ContractMilestones', expect.objectContaining({ contractID: 29685498, amount: 3120 }));
+    expect(childCreate).toHaveBeenCalledWith('Contracts', 29685498, 'Milestones', { contractID: 29685498, title: '1105', amount: 3120, dateDue: '2026-09-18', status: 1, isInitialPayment: false });
   });
 
-  test('updateContractMilestone drops readonly contractID, forwards writable fields', async () => {
-    const update = jest.fn().mockResolvedValue(undefined);
-    const svc = withHttp({ update });
-    await svc.updateContractMilestone(913, { contractID: 999, amount: 3200, status: 2 });
-    const [, , body] = update.mock.calls[0];
-    expect(body).toEqual({ amount: 3200, status: 2 });
-    expect('contractID' in body).toBe(false);
+  test('create: status by name; Billed, an unknown status and missing fields are refused before writing', async () => {
+    const childCreate = jest.fn().mockResolvedValue(914);
+    const svc = withHttp({ childCreate, fieldInfo });
+    const m = { contractID: 5, title: 'Deposit', amount: 10, dateDue: '2026-09-18', isInitialPayment: true };
+    await svc.createContractMilestone({ ...m, statusName: 'in progress' });
+    expect(childCreate.mock.calls[0][3]).toMatchObject({ status: 1 });
+    await expect(svc.createContractMilestone({ ...m, statusName: 'Billed' })).rejects.toThrow(/by hand/);
+    await expect(svc.createContractMilestone({ ...m, statusName: 'Paid' })).rejects.toThrow(/Ready to Bill/);
+    await expect(svc.createContractMilestone(m)).rejects.toThrow(/statusName/);
+    expect(childCreate).toHaveBeenCalledTimes(1);
+  });
+
+  describe('update', () => {
+    const ROW = { id: 913, contractID: 77, title: 'Install', amount: 3120, dateDue: '2026-09-18T00:00:00', status: 1, isInitialPayment: false, description: 'x', billingCodeID: 9 };
+    const setup = (row: any = ROW) => {
+      let now = row;
+      const get = jest.fn(async () => now);
+      const childUpdate = jest.fn(async (_p: string, _i: number, _c: string, _id: number, body: any) => { now = { ...now, ...body }; });
+      return { svc: withHttp({ get, childUpdate, fieldInfo }), childUpdate, get };
+    };
+
+    test('sends only the given field under its contract, and answers before and after', async () => {
+      const { svc, childUpdate } = setup();
+      const r = await svc.updateContractMilestone(913, { contractID: 999, statusName: 'ready to bill' });
+      expect(childUpdate.mock.calls).toEqual([['Contracts', 77, 'Milestones', 913, { status: 2 }]]);
+      expect(r.changes).toEqual([{ field: 'status', before: 'In Progress', after: 'Ready to Bill' }]);
+      expect(r.before).toEqual(ROW);
+      expect(r.after).toEqual({ ...ROW, status: 2 });
+      expect(r.notApplied).toEqual([]);
+    });
+
+    test('the request is PATCH /Contracts/{contractID}/Milestones', async () => {
+      const http = new AutotaskHttpClient('u', 's', 'ic', 'https://x/ATServicesRest/', logger);
+      const request = jest.spyOn(http as any, 'request').mockImplementation(async (method: any) => (method === 'GET' ? { item: ROW } : undefined));
+      await withHttp(http).updateContractMilestone(913, { status: 2 });
+      const writes = request.mock.calls.filter((c) => c[0] !== 'GET');
+      expect(writes.map((c) => c.slice(0, 3))).toEqual([['PATCH', '/Contracts/77/Milestones', { id: 913, status: 2 }]]);
+    });
+
+    test.each([
+      ['not found', null, { status: 2 }, /not found/],
+      ['only an id', ROW, {}, /Nothing to update/],
+      ['only the read-only contract', ROW, { contractID: 5 }, /Nothing to update/],
+      ['already billed', { ...ROW, status: 3 }, { amount: 1 }, /already billed/],
+      ['set to Billed by id', ROW, { status: 3 }, /by hand/],
+      ['status and statusName disagree', ROW, { status: 1, statusName: 'Ready to Bill' }, /not the same/],
+    ])('refused, nothing written: %s', async (_n, row, updates, msg) => {
+      const { svc, childUpdate } = setup(row);
+      await expect(svc.updateContractMilestone(913, updates as any)).rejects.toThrow(msg);
+      expect(childUpdate).not.toHaveBeenCalled();
+    });
+
+    test('the known statuses are used when the live list can\'t be read', async () => {
+      const { svc } = setup({ ...ROW, status: 3 });
+      jest.spyOn(svc, 'getFieldInfo').mockRejectedValue(new Error('down'));
+      await expect(svc.updateContractMilestone(913, { amount: 1 })).rejects.toThrow(/already billed/);
+    });
+
+    test('a value Autotask did not keep is named; a failed read-back is not a failed update', async () => {
+      const get = jest.fn().mockResolvedValue(ROW);
+      const svc = withHttp({ get, childUpdate: jest.fn().mockResolvedValue(undefined), fieldInfo });
+      expect((await svc.updateContractMilestone(913, { amount: 5 })).notApplied).toEqual(['amount']);
+      get.mockResolvedValueOnce(ROW).mockRejectedValueOnce(new Error('down'));
+      expect((await svc.updateContractMilestone(913, { amount: 5 })).after).toBeNull();
+    });
+
+    test('through the tool: without confirm it shows the change; with confirm it writes', async () => {
+      const { svc, childUpdate } = setup();
+      jest.spyOn(svc, 'getContract').mockResolvedValue({ id: 77, contractName: 'Office fit-out' } as any);
+      const h = new AutotaskToolHandler(svc, logger);
+      const ask = JSON.parse((await h.callTool('autotask_update_contract_milestone', { id: 913, statusName: 'Ready to Bill' })).content[0].text);
+      expect(ask.data).toMatchObject({ status: 'confirmation_required', preview: { milestone: { title: 'Install', amount: 3120, contract: 'Office fit-out' }, changes: [{ field: 'status', before: 'In Progress', after: 'Ready to Bill' }] } });
+      expect(ask.message).toMatch(/"Install" \(\$3120\.00\) on contract "Office fit-out": status In Progress → Ready to Bill/);
+      expect(childUpdate).not.toHaveBeenCalled();
+      const done = JSON.parse((await h.callTool('autotask_update_contract_milestone', { id: 913, statusName: 'Ready to Bill', confirm: true })).content[0].text);
+      expect(done.data).toMatchObject({ before: { status: 1 }, after: { status: 2 } });
+      expect(childUpdate).toHaveBeenCalledTimes(1);
+    });
+
+    test('through the tool: a refused change says so instead of asking for approval', async () => {
+      const { svc } = setup({ ...ROW, status: 3 });
+      const r = await new AutotaskToolHandler(svc, logger).callTool('autotask_update_contract_milestone', { id: 913, amount: 1 });
+      expect(r.isError).toBe(true);
+      expect(r.content[0].text).toMatch(/already billed/);
+    });
   });
 });
 
@@ -97,6 +177,7 @@ describe('ContractMilestone tools are wired and gated', () => {
   test('create without confirm → confirmation_required (financial), service not called', async () => {
     const service = new AutotaskService(config, logger);
     const spy = jest.spyOn(service, 'createContractMilestone').mockResolvedValue(913 as any);
+    jest.spyOn(service, 'planContractMilestoneCreate').mockRejectedValue(new Error('Autotask is down')); // still asks
     const handler = new AutotaskToolHandler(service, logger);
 
     const result = await handler.callTool('autotask_create_contract_milestone', {
@@ -110,6 +191,7 @@ describe('ContractMilestone tools are wired and gated', () => {
   test('update without confirm → confirmation_required', async () => {
     const service = new AutotaskService(config, logger);
     const spy = jest.spyOn(service, 'updateContractMilestone').mockResolvedValue(undefined as any);
+    jest.spyOn(service, 'planContractMilestoneUpdate').mockRejectedValue(new Error('Autotask is down')); // still asks
     const handler = new AutotaskToolHandler(service, logger);
 
     const result = await handler.callTool('autotask_update_contract_milestone', { id: 913, amount: 3200 });

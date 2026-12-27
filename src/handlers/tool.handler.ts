@@ -10,6 +10,7 @@ import { Logger } from '../utils/logger.js';
 import { formatCompactResponse, detectEntityType, COMPACT_SEARCH_TOOLS, PageMeta } from '../utils/response.formatter.js';
 import { PagedResult } from '../types/autotask.js';
 import { isAutomation, leanReply, toolListMode } from '../utils/connection-mode.js';
+import { changesText, MilestoneRefused } from '../utils/contract-milestone.js';
 import { searchTools } from '../utils/tool-search.js';
 import { MappingService } from '../utils/mapping.service.js';
 import { mapWithConcurrency } from '../utils/concurrency.js';
@@ -88,6 +89,7 @@ import {
   classifyRisk,
   requiresExplicitConfirmation,
   buildConfirmationRequired,
+  type ConfirmationRequired,
 } from '../utils/risk.js';
 import { InMemoryIdempotencyStore, deriveIdempotencyKey, isMutatingTool } from '../utils/idempotency.js';
 import { randomUUID } from 'node:crypto';
@@ -3547,7 +3549,10 @@ export class AutotaskToolHandler {
       }],
       ['autotask_update_contract_milestone', async (a) => {
         const { id, ...rest } = a;
-        await s.updateContractMilestone(id, rest); return { result: undefined, message: `Updated ${await nameOf('contractMilestone', id)}.` };
+        const r = await s.updateContractMilestone(Number(id), rest);
+        const what = `milestone "${r.milestone.title}" on ${await nameOf('contract', r.milestone.contractID)}`;
+        const check = !r.after ? ' It could not be read back: check it on the contract.' : r.notApplied.length ? ` WARNING: read back, ${r.notApplied.join(', ')} does not show the new value.` : '';
+        return { result: { before: r.before, after: r.after, changes: r.changes, ...(r.notApplied.length ? { notApplied: r.notApplied } : {}) }, message: `Updated ${what}: ${changesText(r.changes)}.${check}` };
       }],
 
       ['autotask_list_contract_terms', async (a) => {
@@ -4774,6 +4779,27 @@ export class AutotaskToolHandler {
     return { name: args.toolName, args: { ...(inner as Record<string, any>), ...(args._context !== undefined ? { _context: args._context } : {}) } };
   }
 
+  /**
+   * What a milestone change would do, added to its confirmation request so the user approves real values. A change
+   * that would be refused anyway fails here instead; any other lookup problem leaves the plain request.
+   */
+  private async withMilestonePreview(name: string, args: Record<string, any>, cr: ConfirmationRequired): Promise<ConfirmationRequired> {
+    const update = name === 'autotask_update_contract_milestone';
+    if (!update && name !== 'autotask_create_contract_milestone') return cr;
+    try {
+      const p = update ? await this.autotaskService.planContractMilestoneUpdate(Number(args.id), args) : await this.autotaskService.planContractMilestoneCreate(args);
+      const contract = await this.autotaskService.getContract(p.milestone.contractID).catch(() => null);
+      const m = { ...p.milestone, contract: contract?.contractName ?? null };
+      const where = `"${m.title}" ($${m.amount.toFixed(2)}) on contract ${m.contract ? `"${m.contract}"` : m.contractID}`;
+      const changes = 'changes' in p ? p.changes : undefined;
+      const what = changes ? `Would change milestone ${where}: ${changesText(changes)}.` : `Would create milestone ${where}: due ${m.dateDue}, ${m.status}.`;
+      return { ...cr, message: `${what} Nothing was written. Show this to the user, then call again with confirm: true.`, preview: { milestone: m, ...(changes ? { changes } : {}) } };
+    } catch (e) {
+      if (e instanceof MilestoneRefused) throw e;
+      return cr;
+    }
+  }
+
   private async dispatchToolCall(name: string, args: Record<string, any>, meta?: Record<string, any>): Promise<McpToolResult> {
     // Caller context (who/where/correlation) for audit + future permissions
     // (§3.5/§23). Strip the reserved `_context` key so it never reaches tool logic.
@@ -4865,7 +4891,7 @@ export class AutotaskToolHandler {
       // for them; every other destructive tool still requires confirm as before.
       const isDryRunCall = args.dryRun === true || (DRY_RUN_FIRST_TOOLS.has(name) && args.dryRun !== false);
       if (requiresExplicitConfirmation(risk) && args.confirm !== true && !isDryRunCall) {
-        const cr = buildConfirmationRequired(name, risk);
+        const cr = await this.withMilestonePreview(name, args, buildConfirmationRequired(name, risk));
         this.recordAudit(ctx, { tool: name, outcome: 'confirmation-required', durationMs: Date.now() - startedAt });
         return { content: [{ type: 'text', text: JSON.stringify({ message: cr.message, data: cr }) }] };
       }

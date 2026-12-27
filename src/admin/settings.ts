@@ -79,7 +79,7 @@ export const SETTINGS: SettingDef[] = [
   },
   {
     key: 'tools.shortListClients', group: 'Tools', type: 'lines', label: 'Clients that get the short tool list',
-    description: 'AI clients that load every tool up front spend about 100,000 tokens on the list. Clients named here start with the everyday tools plus a search that finds the rest, and get replies without empty fields; nothing is switched off. One per line: a caller name, an access token name, or part of the client name (user agent) as shown on the Calls page, e.g. openai-mcp. Do not list automations such as n8n: they need the full list. A connection can also ask for it itself with ?tools=short at the end of the MCP address.',
+    description: 'AI clients that load every tool up front spend about 100,000 tokens on the list. Clients named here start with the everyday tools plus a search that finds the rest, and get replies without empty fields; nothing is switched off. Copilot and VS Code always do, because they limit how many tools they take (?tools=full at the end of the address turns that off). One per line: a caller name, an access token name, or part of the client name (user agent) as shown on the Calls page, e.g. openai-mcp. Do not list automations such as n8n: they need the full list. A connection can also ask for it itself with ?tools=short at the end of the MCP address.',
     envDefault: (env) => (env.MCP_SHORT_TOOL_LIST_CLIENTS ?? '').split(',').map((s) => s.trim()).filter(Boolean),
     lineProblem: (l) => (l.length < 3 ? `"${l}" is too short (at least 3 characters)` : l.length > 120 ? 'a line is longer than 120 characters' : null),
   },

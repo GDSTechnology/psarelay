@@ -10,6 +10,7 @@ import { resolveAutotaskApiUrl, resolveAutotaskWebUrl } from '../utils/config';
 import { midPeriod } from '../commerce/model.js';
 import { lastPostedFrom } from '../vendors/contract-context.js';
 import { adjustmentReadBack, updateContractLine, type QueryFn } from '../vendors/contract-io.js';
+import { milestoneChanges, milestoneFields, MilestoneRefused, milestoneView, planMilestoneUpdate, type MilestoneChange, type MilestoneView } from '../utils/contract-milestone.js';
 import type { ReadBack } from '../change-plans/execute.js';
 import { clearCode, codesInUse, productCount, tooFew, type ProductCodeRow } from '../utils/product-billing-code.js';
 import { AutotaskHttpClient, QueryFilter, authBlockStatus, rateLimitCooldownSeconds } from './autotask-http';
@@ -5883,14 +5884,31 @@ export class AutotaskService {
     return http.query('ContractMilestones', filters, { maxRecords: options.pageSize || 500 });
   }
 
+  /** The live milestone statuses, or undefined when they can't be read (the known ones are used then). */
+  private async milestoneStatuses(): Promise<Array<{ value: string; label: string; isActive?: boolean }> | undefined> {
+    try {
+      const values = (await this.getFieldInfo('ContractMilestones')).find((f) => f.name === 'status')?.picklistValues;
+      return values?.map((v) => ({ value: String(v.value), label: String(v.label), ...(v.isActive === false ? { isActive: false } : {}) }));
+    } catch { return undefined; }
+  }
+
+  /** The checked fields of a new milestone, for the confirmation and for the create itself. Writes nothing. */
+  async planContractMilestoneCreate(input: Record<string, any>): Promise<{ contractID: number; fields: Record<string, any>; milestone: Omit<MilestoneView, 'id'> }> {
+    const contractID = Number(input.contractID);
+    if (!(contractID > 0)) throw new MilestoneRefused('contractID is required to create a contract milestone. Nothing was created.');
+    const live = await this.milestoneStatuses();
+    const fields = milestoneFields(input, live);
+    const missing = ['title', 'amount', 'dateDue', 'status', 'isInitialPayment'].filter((k) => fields[k] == null || fields[k] === '');
+    if (missing.length) throw new MilestoneRefused(`Missing for a new milestone: ${missing.map((k) => (k === 'status' ? 'status (or statusName)' : k)).join(', ')}. Nothing was created.`);
+    const { id: _id, ...milestone } = milestoneView({ ...fields, contractID }, live);
+    return { contractID, fields, milestone };
+  }
+
   async createContractMilestone(milestone: Record<string, any>): Promise<number> {
+    const { contractID, fields } = await this.planContractMilestoneCreate(milestone);
     const http = await this.ensureClient();
     try {
-      this.logger.debug('Creating contract milestone:', milestone);
-      if (!milestone.contractID) {
-        throw new Error('contractID is required to create a contract milestone');
-      }
-      const id = await http.create('ContractMilestones', milestone);
+      const id = await http.childCreate('Contracts', contractID, 'Milestones', { contractID, ...fields });
       this.logger.info(`ContractMilestone created with ID: ${id}`);
       return id;
     } catch (error) {
@@ -5899,22 +5917,30 @@ export class AutotaskService {
     }
   }
 
+  /** What an update would change, checked against the milestone as it is now. Writes nothing. */
+  async planContractMilestoneUpdate(id: number, updates: Record<string, any>): Promise<ReturnType<typeof planMilestoneUpdate> & { before: Record<string, any> }> {
+    const before = await this.getContractMilestone(id);
+    if (!before) throw new MilestoneRefused(`Contract milestone ${id} was not found. Nothing was changed.`);
+    return { before, ...planMilestoneUpdate(before, updates, await this.milestoneStatuses()) };
+  }
+
   /**
-   * Update a contract milestone. contractID is readonly in Autotask, so it is
-   * dropped if passed — every other writable field (title, amount, dateDue,
-   * status, isInitialPayment, description, billingCodeID) is forwarded.
+   * Update a contract milestone: only the fields given are sent (PATCH under its contract), and it is read back.
+   * `notApplied` names given fields that don't show the new value afterwards.
    */
-  async updateContractMilestone(id: number, updates: Record<string, any>): Promise<void> {
+  async updateContractMilestone(id: number, updates: Record<string, any>): Promise<{ before: Record<string, any>; after: Record<string, any> | null; milestone: MilestoneView; changes: MilestoneChange[]; notApplied: string[] }> {
+    const { before, fields, milestone, changes } = await this.planContractMilestoneUpdate(id, updates);
     const http = await this.ensureClient();
-    const { contractID, ...writable } = updates;
     try {
-      this.logger.debug(`Updating contract milestone ${id}:`, writable);
-      await http.update('ContractMilestones', id, writable);
+      await http.childUpdate('Contracts', milestone.contractID, 'Milestones', id, fields);
       this.logger.info(`ContractMilestone ${id} updated successfully`);
     } catch (error) {
       this.logger.error(`Failed to update contract milestone ${id}:`, error);
       throw error;
     }
+    // The write is done: a failed read-back must not look like a failed update.
+    const after = await this.getContractMilestone(id).catch(() => null);
+    return { before, after, milestone, changes, notApplied: after ? milestoneChanges(after, fields).map((c) => c.field) : [] };
   }
 
   // =====================================================

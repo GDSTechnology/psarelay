@@ -3,12 +3,15 @@
 //
 // The full list (340+ tools) costs an AI client that loads it whole about 100,000 tokens before the first question.
 // The short list is the everyday tools plus autotask_find_tools / autotask_execute_tool, which reach all the others.
-// It is chosen per connection and never assumed: automations call tools by name and must keep the full list.
+// It is chosen per connection: automations call tools by name and must keep the full list.
 //   1. The address: /mcp?tools=short (or ?tools=full).
+//      Copilot and VS Code get it unless the address says full: they can't take the full list (VS Code: at most 128
+//      tools in a request).
 //   2. Console → Settings → Tools → "Clients that get the short tool list": a caller name, access-token name, or part of the client name (user agent).
 
 import { settingValue } from '../admin/settings.js';
 import { callerName } from '../services/call-log.js';
+import { rememberedClient } from '../services/usage.js';
 import { getRequestAuth, getRequestOrigin } from './request-context.js';
 import type { CallerContext } from '../types/context.js';
 import type { RequestOrigin } from './origin.js';
@@ -21,8 +24,13 @@ export function toolListParam(url: URL): ToolListMode | undefined {
   return v === 'short' || v === 'full' ? v : undefined;
 }
 
-export function toolListMode(origin: RequestOrigin | undefined = getRequestOrigin(), tokenName: string | undefined = getRequestAuth()?.tokenName): ToolListMode {
+/** Clients with a cap on tools: Microsoft 365 Copilot (a "Microsoft 365: name" sign-in), GitHub Copilot, Copilot Studio, VS Code. */
+const TOOL_CAPPED = /^microsoft 365: |copilot|visual studio code|\bvscode\b/i;
+
+export function toolListMode(origin: RequestOrigin | undefined = getRequestOrigin(), tokenName: string | undefined = getRequestAuth()?.tokenName, tokenId: number | undefined = getRequestAuth()?.tokenId): ToolListMode {
   if (origin?.toolList) return origin.toolList;
+  const given = rememberedClient({ address: origin?.forwardedFor ?? origin?.remoteAddr, userAgent: origin?.userAgent, tokenId });
+  if ([tokenName, origin?.userAgent, given].some((n) => n && TOOL_CAPPED.test(n))) return 'short';
   let rules: string[];
   try { rules = settingValue<string[]>('tools.shortListClients'); } catch { return 'full'; }
   if (!rules.length) return 'full';
