@@ -71,6 +71,9 @@ export function writtenRow(path: string, body: unknown, response: unknown): { en
   p = p.replace(/^.*?\/v1\.0(?=\/|$)/i, '');
   const segs = p.split('/').filter(Boolean);
   if (!segs.length || segs[segs.length - 1] === 'query' || segs.includes('query')) return null;
+  // An adjustment changes the contract line it names (a new line is marked once it is found).
+  const line = segs[0] === 'ContractServiceAdjustments' ? Number((body as { contractServiceID?: unknown } | undefined)?.contractServiceID) : NaN;
+  if (line > 0) return { entity: 'ContractServices', id: line };
   const childMap: Record<string, string> = { Contacts: 'Contacts', Services: 'ContractServices', Blocks: 'ContractBlocks', Tasks: 'Tasks', ToDos: 'CompanyToDos' };
   // "Charges" is a child of several parents: /Tickets/1/Charges → TicketCharges, etc.
   const parentChild: Record<string, string> = { 'Tickets/Charges': 'TicketCharges', 'Projects/Charges': 'ProjectCharges', 'Contracts/Charges': 'ContractCharges', 'Tickets/Notes': 'TicketNotes' };

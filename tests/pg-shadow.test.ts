@@ -73,6 +73,9 @@ describe('entities + write detection', () => {
   });
   test('writtenRow: top-level PATCH/POST, by-id DELETE, child-route create; ignores queries and unmirrored entities', () => {
     expect(writtenRow('/Tickets', { id: 7, status: 5 }, {})).toEqual({ entity: 'Tickets', id: 7 });
+    expect(writtenRow('/Contracts/5/Services', { id: 77, unitCost: 1 }, { itemId: 77 })).toEqual({ entity: 'ContractServices', id: 77 });
+    expect(writtenRow('/ContractServiceAdjustments', { contractID: 5, contractServiceID: 77, unitChange: 1 }, {})).toEqual({ entity: 'ContractServices', id: 77 });
+    expect(writtenRow('/ContractServiceAdjustments', { contractID: 5, serviceID: 9, unitChange: 1 }, {})).toBeNull();
     expect(writtenRow('/TimeEntries', { ticketID: 1 }, { itemId: 99 })).toEqual({ entity: 'TimeEntries', id: 99 });
     expect(writtenRow('/TimeEntries/55', undefined, undefined)).toEqual({ entity: 'TimeEntries', id: 55 });
     expect(writtenRow('/Tickets/12/Notes', { title: 'x' }, { itemId: 345 })).toEqual({ entity: 'TicketNotes', id: 345 });
