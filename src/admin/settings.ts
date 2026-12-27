@@ -127,6 +127,11 @@ export const SETTINGS: SettingDef[] = [
     envDefault: (env) => intEnv(env.AUTOTASK_TASK_WORK_TYPE_ID, 0),
   },
   {
+    key: 'billing.accountingResourceId', group: 'Defaults', type: 'integer', min: 0, label: 'Accounting person',
+    description: 'Autotask resource id of the person who runs Approve & Post. When a tool changes a contract in months that are already posted, they get a To-Do on that customer to run Approve & Post again. 0 = no To-Do; the alert "Approve & Post has to run again" (Notifications) and the tool\'s answer still say it.',
+    envDefault: (env) => intEnv(env.MCP_ACCOUNTING_RESOURCE_ID, 0),
+  },
+  {
     key: 'callers.labels', group: 'Diagnostics', type: 'lines', label: 'Caller names',
     description: 'Names for clients that do not say who they are (shown as "unknown"). One rule per line, pattern=name. The pattern matches the IP address exactly, or appears in the client name (user agent). First match wins. Example: 172.19.0.3=n8n, Python-urllib=cron, Go-http-client=ChatGPT.',
     envDefault: (env) => (env.MCP_CALLER_LABELS ?? '').split(',').map((s) => s.trim()).filter(Boolean),

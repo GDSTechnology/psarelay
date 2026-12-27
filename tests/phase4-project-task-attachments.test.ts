@@ -11,13 +11,13 @@ describe('project/task attachments (read)', () => {
     const childQuery = jest.fn().mockResolvedValue([{ id: 1 }]);
     const s = withHttp({ childQuery });
     await s.searchProjectAttachments(152);
-    expect(childQuery).toHaveBeenCalledWith('Projects', 152, 'Attachments', expect.anything(), expect.anything());
+    expect(childQuery).toHaveBeenCalledWith('Projects', 152, 'Attachments');
   });
   test('task attachments query Tasks/Attachments child route', async () => {
     const childQuery = jest.fn().mockResolvedValue([]);
     const s = withHttp({ childQuery });
     await s.searchTaskAttachments(9);
-    expect(childQuery).toHaveBeenCalledWith('Tasks', 9, 'Attachments', expect.anything(), expect.anything());
+    expect(childQuery).toHaveBeenCalledWith('Tasks', 9, 'Attachments');
   });
 });
 

@@ -39,6 +39,8 @@ function mockDataset(entity: string, total: number, opts: { allowOtherEntities?:
     const init = (args[1] || {}) as RequestInit;
     const body = JSON.parse((init.body as string) || '{}');
     calls.push({ url, body });
+    // A child collection is a plain GET that answers all of it.
+    if (init?.method === 'GET' && url.endsWith(`/${entity}`)) return Promise.resolve(res(200, { items: all }));
     if (!new RegExp(`/${entity}/query`).test(url)) {
       // Unrelated entities are a wrong-endpoint bug at the service level, but the
       // tool handler legitimately pre-warms its company/resource name caches, so
@@ -93,7 +95,7 @@ describe('MCP-CORE-001 — pagination contract', () => {
     { name: 'searchBillingItems', entity: 'BillingItems', call: (s, o) => s.searchBillingItems(o) },
     { name: 'searchBillingItemApprovalLevels', entity: 'BillingItemApprovalLevels', call: (s, o) => s.searchBillingItemApprovalLevels(o) },
     { name: 'searchServiceCalls', entity: 'ServiceCalls', call: (s, o) => s.searchServiceCalls(o) },
-    // searchPhases reads a child collection (/Projects/{id}/Phases/query), which
+    // searchPhases reads a child collection (GET /Projects/{id}/Phases), which
     // returns a single page rather than a cursor walk — so it is exercised at
     // sizes well inside that ceiling.
     { name: 'searchPhases', entity: 'Phases', call: (s, o) => s.searchPhases(7, o) },

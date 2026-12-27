@@ -33,6 +33,7 @@ export type NotifyEventType =
   | 'audit.deleted' | 'audit.edited'
   | 'service_change.logged' | 'service_change.due' | 'service_change.release_notes'
   | 'holidays.missing'
+  | 'billing.repost_needed'
   | 'integration.outlook_sync' | 'integration.outlook_sync_ok';
 
 export const NOTIFY_EVENTS: Array<{ type: Exclude<NotifyEventType, 'test'>; label: string; severity: NotifySeverity }> = [
@@ -78,6 +79,7 @@ export const NOTIFY_EVENTS: Array<{ type: Exclude<NotifyEventType, 'test'>; labe
   { type: 'service_change.release_notes', label: 'New Kaseya release notes for the products you watch (possible changes to review)', severity: 'info' },
   { type: 'vendor.notice_due', label: 'A customer price change takes effect within 30 days with no notice recorded', severity: 'warning' },
   { type: 'holidays.missing', label: 'Next year’s holidays are not all in Autotask (monthly from October, weekly in December and January)', severity: 'warning' },
+  { type: 'billing.repost_needed', label: 'A contract was changed in months that are already posted: Approve & Post has to run again', severity: 'warning' },
   { type: 'integration.outlook_sync', label: 'Booking app: Autotask’s Outlook sync stalled, or isn’t reaching someone (calls missing from Outlook)', severity: 'warning' },
   { type: 'integration.outlook_sync_ok', label: 'Booking app: the Outlook sync works again (always sent where the stall alert went)', severity: 'info' },
 ];

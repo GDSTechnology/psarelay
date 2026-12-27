@@ -21,7 +21,7 @@ const CONTRACT_SHELL_PROPERTIES = {
   description: { type: 'string', description: 'Contract description / notes' },
   estimatedCost: { type: 'number', description: 'Estimated cost' },
   estimatedHours: { type: 'number', description: 'Estimated hours' },
-  estimatedRevenue: { type: 'number', description: 'Estimated revenue' },
+  estimatedRevenue: { type: 'number', description: 'Estimated revenue. Autotask can refuse a contract without one, so 0 is sent when it is left out (not on Recurring Service contracts)' },
   setupFee: { type: 'number', description: 'Setup fee amount' },
   overageBillingRate: { type: 'number', description: 'Overage billing rate' },
   serviceLevelAgreementID: { type: 'number', description: 'SLA ID' },
@@ -39,10 +39,10 @@ const CONTRACT_SHELL_PROPERTIES = {
   renewedContractID: { type: 'number', description: 'ID of the contract this renewed' },
   setupFeeBillingCodeID: { type: 'number', description: 'Billing code ID for the setup fee' },
   status: { type: 'number', description: 'Contract status (1=In Effect, 0=Inactive)' },
-  timeReportingRequiresStartAndStopTimes: { type: 'number', description: 'Whether time entries require start/stop times' }
+  timeReportingRequiresStartAndStopTimes: { type: 'number', enum: [0, 1], description: 'Whether time entries on it need a start and stop time: 1 = yes, 0 = no. Autotask requires a value; ask the user when it is not clear' }
 };
 
-const CONTRACT_SHELL_REQUIRED = ['companyID', 'contractName', 'contractType', 'contractCategory', 'startDate', 'endDate'];
+const CONTRACT_SHELL_REQUIRED = ['companyID', 'contractName', 'contractType', 'contractCategory', 'startDate', 'endDate', 'timeReportingRequiresStartAndStopTimes'];
 
 /** Services catalog fields shared by validate / create / update_service (Autotask names). */
 const SERVICE_FIELD_PROPS = {
@@ -215,6 +215,24 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
     description: 'Build (nothing is written) a frozen plan that MOVES contract lines onto another service — Autotask can’t change a contract line’s service, so each move is two rows: (1) an adjustment adding the target service to the same contract with the same units and price (or topping up the line it already has), then (2) an adjustment ending the old line (units → 0), which runs ONLY after row 1 is in, so the customer is never without the service and the bill does not change. source=duplicates (default): every line on an active contract whose service duplicates the STANDARD service for its product + term (after the catalog plan) → the standard service; rebuild the catalog plan afterwards to deactivate the emptied duplicates. source=lines: explicit [{ contractServiceId, toServiceId, reason? }] (e.g. old Dropsuite lines → NinjaOne). Effective the 1st of next month by default; blocked when the contract is not a Recurring Service contract in effect then, the target service is inactive, or the period is already invoiced. Approve both rows of a move, then autotask_change_plan_execute.',
     annotations: { title: 'Plan: move contract lines', readOnlyHint: true },
     inputSchema: { type: 'object', properties: { source: { type: 'string', enum: ['duplicates', 'lines'] }, lines: { type: 'array', items: { type: 'object', properties: { contractServiceId: { type: 'number' }, toServiceId: { type: 'number' }, reason: { type: 'string' } }, required: ['contractServiceId', 'toServiceId'] } }, offeringIds: { type: 'array', items: { type: 'number' }, description: 'duplicates: only these offerings' }, effectiveDate: { type: 'string', description: 'YYYY-MM-DD (default the 1st of next month)' } }, required: [] }
+  },
+  {
+    name: 'autotask_adjust_contract_service_price',
+    description: 'Change the PRICE of a recurring line on a running contract from a date, for every billing period through the end of the contract; the number of units stays the same. Dry run by default: shows each period with its old and new price and answers a dryRunHash. To write, repeat the same input with dryRun:false, confirm:true and that dryRunHash; it is refused when the line changed since. Every period is read back afterwards. effectiveDate must be the first day of a billing period, or "next_open" for the first one not posted. A period that is already posted: postedPeriods "block" (default) refuses and names the invoice; "correct" changes the price from that date anyway and says what the difference is, the invoice stays as it is. It is NOT proven that Autotask bills that difference for a price change, so tell the user to check Approve & Post and to bill it separately when it is not there. For a service across customers use autotask_bulk_adjust_service_price. FINANCIAL.',
+    annotations: { title: 'Change a contract line price', readOnlyHint: false, destructiveHint: false },
+    inputSchema: { type: 'object', properties: { contractServiceID: { type: 'number', description: 'The contract line (autotask_search_contract_services)' }, newUnitPrice: { type: 'number', description: 'New price per unit and billing period. Give this or percent' }, percent: { type: 'number', description: 'Change in percent of the current price, e.g. 5 (rounded to cents)' }, newUnitCost: { type: 'number', description: 'New cost per unit (optional; left as it is when not given)' }, effectiveDate: { type: 'string', description: 'YYYY-MM-DD (first day of a billing period) or "next_open"' }, postedPeriods: { type: 'string', enum: ['block', 'correct'], description: 'When the date falls in a posted period (default block)' }, dryRun: { type: 'boolean', description: 'Default true: nothing is written' }, dryRunHash: { type: 'string', description: 'For the write: the dryRunHash of the dry run the user approved' }, confirm: { type: 'boolean', description: 'Must be true to write, only after the user approved the dry run' } }, required: ['contractServiceID', 'effectiveDate'] }
+  },
+  {
+    name: 'autotask_bulk_adjust_service_price',
+    description: 'Build (nothing is written) a plan that changes the PRICE of one or more services on every active contract that has them, e.g. to pass on a supplier increase. Numbered rows: customer, contract, line, units, old and new price, effective date, posted or not, and the difference for posted periods. Each row covers every period through the end of its contract. A customer with the same service on two active contracts is flagged as a possible duplicate. linePrices sets another price for single lines. Approve all rows or some with autotask_change_plan_review, then autotask_change_plan_execute (rows="1" first as a pilot); a line that changed since is skipped as stale.',
+    annotations: { title: 'Plan: change a service price for all customers', readOnlyHint: true },
+    inputSchema: { type: 'object', properties: { serviceIDs: { type: 'array', items: { type: 'number' }, description: 'Service catalog ids' }, percent: { type: 'number', description: 'Change in percent of each line’s current price, e.g. 5 (rounded to cents). Give this or newUnitPrice' }, newUnitPrice: { type: 'number', description: 'One new price for every line' }, linePrices: { type: 'array', items: { type: 'object', properties: { contractServiceID: { type: 'number' }, newUnitPrice: { type: 'number' } }, required: ['contractServiceID', 'newUnitPrice'] }, description: 'Own price for these lines. Without percent and newUnitPrice only these lines are changed' }, effectiveDate: { type: 'string', description: 'YYYY-MM-DD (first day of a billing period) or "next_open": each line’s first period not posted' }, postedPeriods: { type: 'string', enum: ['block', 'correct'], description: 'block (default): rows that hit a posted period are blocked and name the invoice. correct: they are changed anyway; check Approve & Post for the difference, Autotask may not bill it for a price change' }, excludeContractIDs: { type: 'array', items: { type: 'number' }, description: 'Contracts to leave out' } }, required: ['serviceIDs', 'effectiveDate'] }
+  },
+  {
+    name: 'autotask_contract_plan_quantity',
+    description: 'Build (nothing is written) a plan that changes the QUANTITY of a recurring line on a contract from a date, at the same price. More units inside a billing period are prorated by Autotask: refused with the amount until prorate:true. Fewer units start with the next period that has not begun and is not posted, so nothing is credited; units still in a term need termCharge, asked every time: "monthly" (they keep billing until the contract ends) or "final_charge" (one charge for the rest). newUnits 0 ends the line. Approve with autotask_change_plan_review, run with autotask_change_plan_execute.',
+    annotations: { title: 'Plan: change a contract line quantity', readOnlyHint: true },
+    inputSchema: { type: 'object', properties: { contractServiceID: { type: 'number', description: 'The contract line (autotask_search_contract_services)' }, newUnits: { type: 'number', description: 'The new total quantity (not the difference); 0 ends the line' }, effectiveDate: { type: 'string', description: 'YYYY-MM-DD or "next_open" for the first period not posted' }, prorate: { type: 'boolean', description: 'true = the user accepts a part charge for more units inside a billing period' }, termCharge: { type: 'string', enum: ['monthly', 'final_charge'], description: 'Fewer units inside a term: ask the user which' }, billingCodeId: { type: 'number', description: 'final_charge: a material cost code, when none can be worked out' } }, required: ['contractServiceID', 'newUnits', 'effectiveDate'] }
   },
   {
     name: 'autotask_contract_plan_wording',
@@ -4796,7 +4814,7 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
   },
   {
     name: 'autotask_create_configuration_item',
-    description: 'Create a configuration item (managed asset) for a company. Created through the Companies/{companyID}/ConfigurationItems child route because companyID is read-only on the entity: it is fixed at creation and a CI can never be moved between companies afterwards. productID is required by Autotask. Validates that a referenced contract or parent CI belongs to the same company, since Autotask does not, and a CI covered by another company contract reports false entitlement. Fields Autotask does not accept (the rmm*/ssl* audit surface it populates itself) are dropped with a warning rather than failing the write.',
+    description: 'Create a configuration item (managed asset) for a company. companyID is fixed at creation: a CI can never be moved between companies afterwards. productID is required by Autotask. Validates that a referenced contract or parent CI belongs to the same company, since Autotask does not, and a CI covered by another company contract reports false entitlement. Fields Autotask does not accept (the rmm*/ssl* audit surface it populates itself) are dropped with a warning rather than failing the write.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -6952,18 +6970,18 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
   },
   {
     name: 'autotask_update_contract_service',
-    description: 'Update an existing ContractService line on a Contract. Pass only fields you want to change. Writable in Autotask: unitCost, invoiceDescription, internalDescription. unitPrice / internalCurrencyUnitPrice / adjustedPrice and serviceID are READ-ONLY on ContractServices (Autotask ignores them) — change a customer price or quantity with a ContractServiceAdjustment via autotask_pricing_build_change_plan.',
+    description: 'Update an existing ContractService line on a Contract. Pass only fields you want to change. Writable in Autotask: unitCost, invoiceDescription, internalDescription. unitPrice / internalCurrencyUnitPrice / adjustedPrice and serviceID are READ-ONLY on ContractServices (Autotask ignores them) — change a customer price with autotask_adjust_contract_service_price and a quantity with autotask_contract_plan_quantity.',
     inputSchema: {
       type: 'object',
       properties: {
         id: { type: 'number', description: 'ContractService record ID to update' },
         contractID: { type: 'number', description: 'Parent Contract ID' },
         serviceID: { type: 'number', description: 'Read-only in Autotask (ignored)' },
-        unitPrice: { type: 'number', description: 'Read-only in Autotask (ignored) — use autotask_pricing_build_change_plan' },
+        unitPrice: { type: 'number', description: 'Read-only in Autotask (ignored): use autotask_adjust_contract_service_price' },
         unitCost: { type: 'number', description: 'Unit cost for the service line (writable)' },
         quoteItemID: { type: 'number', description: 'Read-only in Autotask (ignored)' },
         internalCurrencyUnitPrice: { type: 'number', description: 'Read-only in Autotask (ignored)' },
-        adjustedPrice: { type: 'number', description: 'Read-only in Autotask (ignored) — use autotask_pricing_build_change_plan' },
+        adjustedPrice: { type: 'number', description: 'Read-only in Autotask (ignored): use autotask_adjust_contract_service_price' },
         invoiceDescription: { type: 'string', description: 'Override invoice description for this line' }
       },
       required: ['id', 'contractID']
@@ -7356,7 +7374,7 @@ export const EVERYDAY_TOOLS = [
 export const TOOL_CATEGORIES: Record<string, { description: string; tools: string[] }> = {
   vendor_billing: {
     description: 'Vendor purchasing & billing reconciliation (Pax8 first): import every invoice line, map vendor customers and SKUs to Autotask companies and manufacturer offerings',
-    tools: ['autotask_vendor_list_sources', 'autotask_vendor_import_invoice', 'autotask_vendor_get_lines', 'autotask_reconcile_resolve_mapping', 'autotask_vendor_prices', 'autotask_catalog_plan_standardize', 'autotask_change_plan_review', 'autotask_change_plan_execute', 'autotask_reconcile_vendor_to_autotask', 'autotask_reconcile_get_exceptions', 'autotask_vendor_pricing_policy', 'autotask_reconcile_export_workbook', 'autotask_pricing_build_change_plan', 'autotask_reconcile_check_sync_drift', 'autotask_vendor_sync', 'autotask_contract_plan_move_lines', 'autotask_contract_plan_wording', 'autotask_change_plan_revert', 'autotask_vendor_monitor', 'autotask_billing_preinvoice_check', 'autotask_pricing_customer_notices']
+    tools: ['autotask_vendor_list_sources', 'autotask_vendor_import_invoice', 'autotask_vendor_get_lines', 'autotask_reconcile_resolve_mapping', 'autotask_vendor_prices', 'autotask_catalog_plan_standardize', 'autotask_change_plan_review', 'autotask_change_plan_execute', 'autotask_reconcile_vendor_to_autotask', 'autotask_reconcile_get_exceptions', 'autotask_vendor_pricing_policy', 'autotask_reconcile_export_workbook', 'autotask_pricing_build_change_plan', 'autotask_reconcile_check_sync_drift', 'autotask_vendor_sync', 'autotask_contract_plan_move_lines', 'autotask_contract_plan_wording', 'autotask_bulk_adjust_service_price', 'autotask_contract_plan_quantity', 'autotask_change_plan_revert', 'autotask_vendor_monitor', 'autotask_billing_preinvoice_check', 'autotask_pricing_customer_notices']
   },
   utility: {
     description: 'Connection testing and field/picklist discovery',
@@ -7384,7 +7402,7 @@ export const TOOL_CATEGORIES: Record<string, { description: string; tools: strin
   },
   financial: {
     description: 'Quotes, quote items, opportunities, invoices, and contracts',
-    tools: ['autotask_get_quote', 'autotask_search_quotes', 'autotask_create_quote', 'autotask_get_quote_item', 'autotask_search_quote_items', 'autotask_create_quote_item', 'autotask_update_quote_item', 'autotask_delete_quote_item', 'autotask_get_opportunity', 'autotask_search_opportunities', 'autotask_create_opportunity', 'autotask_update_opportunity', 'autotask_close_opportunity', 'autotask_report_sales_cycle', 'autotask_link_to_opportunity', 'autotask_search_invoices', 'autotask_get_invoice_details', 'autotask_search_contracts', 'autotask_get_contract', 'autotask_list_expiring_contracts', 'autotask_create_contract', 'autotask_create_contracts_bulk', 'autotask_update_contract', 'autotask_create_contract_service', 'autotask_update_contract_service', 'autotask_get_contract_service', 'autotask_search_contract_services', 'autotask_get_contract_billed_units', 'autotask_report_contract_recurring_revenue', 'autotask_report_contract_labour_basis', 'autotask_get_contract_milestone', 'autotask_search_contract_milestones', 'autotask_create_contract_milestone', 'autotask_update_contract_milestone', 'autotask_list_contract_terms', 'autotask_create_contract_term', 'autotask_update_contract_term', 'autotask_delete_contract_term', 'autotask_report_contract_labour', 'autotask_report_block_hour_usage', 'autotask_report_ticket_charges', 'autotask_report_unbilled', 'autotask_report_project_pl', 'autotask_report_sla_compliance', 'autotask_generate_sla_framework', 'autotask_report_sla_coverage', 'autotask_assign_contract_sla', 'autotask_analyze_ticket_billing_gaps', 'autotask_report_ticket_billing_gaps']
+    tools: ['autotask_get_quote', 'autotask_search_quotes', 'autotask_create_quote', 'autotask_get_quote_item', 'autotask_search_quote_items', 'autotask_create_quote_item', 'autotask_update_quote_item', 'autotask_delete_quote_item', 'autotask_get_opportunity', 'autotask_search_opportunities', 'autotask_create_opportunity', 'autotask_update_opportunity', 'autotask_close_opportunity', 'autotask_report_sales_cycle', 'autotask_link_to_opportunity', 'autotask_search_invoices', 'autotask_get_invoice_details', 'autotask_search_contracts', 'autotask_get_contract', 'autotask_list_expiring_contracts', 'autotask_create_contract', 'autotask_create_contracts_bulk', 'autotask_update_contract', 'autotask_create_contract_service', 'autotask_update_contract_service', 'autotask_adjust_contract_service_price', 'autotask_get_contract_service', 'autotask_search_contract_services', 'autotask_get_contract_billed_units', 'autotask_report_contract_recurring_revenue', 'autotask_report_contract_labour_basis', 'autotask_get_contract_milestone', 'autotask_search_contract_milestones', 'autotask_create_contract_milestone', 'autotask_update_contract_milestone', 'autotask_list_contract_terms', 'autotask_create_contract_term', 'autotask_update_contract_term', 'autotask_delete_contract_term', 'autotask_report_contract_labour', 'autotask_report_block_hour_usage', 'autotask_report_ticket_charges', 'autotask_report_unbilled', 'autotask_report_project_pl', 'autotask_report_sla_compliance', 'autotask_generate_sla_framework', 'autotask_report_sla_coverage', 'autotask_assign_contract_sla', 'autotask_analyze_ticket_billing_gaps', 'autotask_report_ticket_billing_gaps']
   },
   products_and_services: {
     description: 'Products, services, and service bundles catalog',

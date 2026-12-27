@@ -27,6 +27,7 @@ export function buildRevertRows(plan: Plan, o: { effectiveDate: string; rowNos?:
     if (r.status !== 'applied') { if (r.action !== 'info') skipped.push({ row: r.rowNo, why: r.status === 'skipped' ? 'already as planned — nothing was written' : `not applied (${r.status})` }); continue; }
     const meta = { revertsPlan: plan.id, revertsRow: r.rowNo };
     const lineField = ADJ[r.entity];
+    if (r.meta?.priceChange) { skipped.push({ row: r.rowNo, why: `a price change through the end of the contract: set the old price of ${String(r.before?.unitPrice ?? '?')} on line ${String(r.after?.contractServiceID)} with autotask_adjust_contract_service_price` }); continue; }
     if (lineField) {
       const a = r.after ?? {};
       const lineId = num(a[lineField]) ?? num(r.result?.lineId);

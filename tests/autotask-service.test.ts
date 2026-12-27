@@ -954,8 +954,8 @@ describe('AutotaskService', () => {
 
       const service = new AutotaskService(configWithUrl, mockLogger);
       const results = await service.createContracts([
-        { companyID: 1, contractName: 'A', contractType: 7, contractCategory: 3, startDate: '2026-01-01', endDate: '2026-12-31' },
-        { companyID: 2, contractName: 'B', contractType: 7, contractCategory: 3, startDate: '2026-01-01', endDate: '2026-12-31' },
+        { companyID: 1, contractName: 'A', contractType: 7, contractCategory: 3, startDate: '2026-01-01', endDate: '2026-12-31', timeReportingRequiresStartAndStopTimes: 0 } as any,
+        { companyID: 2, contractName: 'B', contractType: 7, contractCategory: 3, startDate: '2026-01-01', endDate: '2026-12-31', timeReportingRequiresStartAndStopTimes: 0 } as any,
       ]);
 
       expect(results).toHaveLength(2);

@@ -69,6 +69,7 @@ const DRY_RUN_FIRST_TOOLS = new Set<string>([
   'autotask_create_contract_term',
   'autotask_update_contract_term',
   'autotask_delete_contract_term',
+  'autotask_adjust_contract_service_price',
 ]);
 import { applyBillingTreatment } from '../utils/billing-treatment.js';
 import { defaultTimeZone, durationHours, normalizeTimestamp, validTimeZone } from '../utils/timezone.js';
@@ -94,6 +95,7 @@ import {
 import { InMemoryIdempotencyStore, deriveIdempotencyKey, isMutatingTool } from '../utils/idempotency.js';
 import { randomUUID } from 'node:crypto';
 import { runInOperation, type OperationScope } from '../utils/operation-context.js';
+import { flagPostedChanges } from '../vendors/repost.js';
 import { argsDigest, mayWrite, operationClaimResult, operationSummary, withOperation } from '../utils/operations.js';
 import { OperationStore, type ClaimResult, type OperationInput } from '../db/operation-store.js';
 import { getPool } from '../db/pool.js';
@@ -112,6 +114,7 @@ import { captureGap, gapToolHandlers } from '../gaps/tools.js';
 import { integrationAlertHandlers } from '../services/integration-alerts.js';
 import { pax8ToolHandlers } from '../vendors/pax8-tools.js';
 import { contractToolHandlers } from '../vendors/contract-tools.js';
+import { priceToolHandlers } from '../vendors/price-tools.js';
 import {
   FunctionalRole,
   parseRoleMap,
@@ -1547,6 +1550,7 @@ export class AutotaskToolHandler {
       ...reconToolHandlers(s, () => getPool(this.logger)),
       ...pax8ToolHandlers(() => getPool(this.logger)),
       ...contractToolHandlers(s, () => getPool(this.logger)),
+      ...priceToolHandlers(s, () => getPool(this.logger)),
       ...processToolHandlers(s, () => getPool(this.logger)),
       // Safe company / contact merges (ID-only work lists of Autotask UI steps; read-only toward Autotask).
       ...mergeToolHandlers(s, () => getPool(this.logger)),
@@ -4726,6 +4730,37 @@ export class AutotaskToolHandler {
     });
   }
 
+  /**
+   * Run a tool and, when it changed a contract in months that are already posted, tell accounting to run Approve & Post
+   * again (src/vendors/repost.ts). Also when the tool failed afterwards: what it wrote is in Autotask.
+   */
+  private async withAccountingFlag<T extends { result: any; message: string }>(scope: OperationScope, run: () => Promise<T>): Promise<T> {
+    const flag = async () => {
+      if (!scope.adjustments?.length) return null;
+      try {
+        const http = await this.autotaskService.httpClient();
+        return await flagPostedChanges({
+          q: (entity, filters, o) => http.query(entity, filters as never, o), notify, timeZone: defaultTimeZone(),
+          accountingResourceId: Number(settingValue<number>('billing.accountingResourceId')) || 0,
+          createTodo: (t) => this.autotaskService.createCompanyToDo(t),
+        }, scope.adjustments);
+      } catch (err) {
+        this.logger.warn('accounting flag: could not check for posted months (continuing)', err);
+        return { flags: [], text: 'Whether this reached months that are already posted could not be checked: tell the user to look in Approve & Post.' };
+      }
+    };
+    let out: T;
+    try { out = await run(); } catch (error) {
+      const f = await flag();
+      if (f && error instanceof Error) error.message = `${error.message}. ${f.text}`;
+      throw error;
+    }
+    const f = await flag();
+    if (!f) return out;
+    const result = out.result && typeof out.result === 'object' && !Array.isArray(out.result) ? { ...out.result, accounting: f.flags } : out.result;
+    return { ...out, result, message: `${out.message} ${f.text}` };
+  }
+
   /** Record an operation's outcome — best effort, never fails the call. */
   private async finishOperation(op: OperationInput, out: Parameters<OperationStore['finish']>[1]): Promise<void> {
     // A write that failed after writing needs a person: notify (console → Notifications).
@@ -4975,7 +5010,9 @@ export class AutotaskToolHandler {
         }
         opClaimed = claim?.status === 'claimed';
       }
-      const idempotencyKey = !opClaimed && isMutatingTool(name) ? deriveIdempotencyKey(ctx, name, args) : undefined;
+      // A dry run writes nothing: repeating it must look again, not answer yesterday's numbers.
+      const dryRunOnly = DRY_RUN_FIRST_TOOLS.has(name) && args.dryRun !== false;
+      const idempotencyKey = !opClaimed && !dryRunOnly && isMutatingTool(name) ? deriveIdempotencyKey(ctx, name, args) : undefined;
       if (idempotencyKey) {
         const cached = this.idempotencyStore.get(idempotencyKey);
         if (cached) {
@@ -5036,7 +5073,7 @@ export class AutotaskToolHandler {
           // Tools that ask who is signed in (setup check, integration alerts, parts from "my van") read it from here.
           ...(auth ? { auth } : {}),
         },
-        () => runInOperation(opScope, () => handler(args, ctx))
+        () => runInOperation(opScope, () => this.withAccountingFlag(opScope, () => handler(args, ctx)))
       );
 
       // Check for empty/not-found results and return explicit error to prevent hallucination

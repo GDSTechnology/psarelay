@@ -17,7 +17,7 @@ export type ReadBack = { record: Record<string, unknown>; expect: Record<string,
 export interface EntityIO {
   get(entity: string, id: number): Promise<Record<string, unknown> | null>;
   update(entity: string, id: number, fields: Record<string, unknown>): Promise<void>;
-  create(entity: string, fields: Record<string, unknown>): Promise<number>;
+  create(entity: string, fields: Record<string, unknown>, row?: PlanRow): Promise<number>;
   /** For creates: an existing record that already IS this row (e.g. same Service name) — makes a re-run safe. */
   findExisting(entity: string, fields: Record<string, unknown>, snapshot?: Record<string, unknown> | null, row?: PlanRow): Promise<number | null>;
   /**
@@ -115,7 +115,7 @@ export async function executePlan(plans: PlanStore, plan: Plan, io: EntityIO, o:
         }
         const existing = await io.findExisting(r.entity, r.after ?? {}, snap, r);
         if (existing != null) { await done('skipped', { existingId: existing }, `already in place (${existing})`, existing); if (o.onApplied) await o.onApplied(r, existing); continue; }
-        const id = await io.create(r.entity, r.after ?? {});
+        const id = await io.create(r.entity, r.after ?? {}, r);
         const rb = io.readBack ? await io.readBack(r, id, snap) : null;
         if (rb && 'unverifiable' in rb) { await done('applied', { id, verified: false, note: rb.unverifiable }, `created ${id}; not verifiable yet — ${rb.unverifiable}`, id); if (o.onApplied) await o.onApplied(r, id); continue; }
         const back = rb ? rb.record : await io.get(r.entity, id);

@@ -18,7 +18,7 @@ describe('task notes', () => {
     const childQuery = jest.fn().mockResolvedValue([{ id: 1, description: 'hi' }]);
     const svc = withHttp({ childQuery });
     const r = await svc.searchTaskNotes(42);
-    expect(childQuery).toHaveBeenCalledWith('Tasks', 42, 'Notes', expect.anything(), expect.anything());
+    expect(childQuery).toHaveBeenCalledWith('Tasks', 42, 'Notes');
     expect(r).toHaveLength(1);
   });
 

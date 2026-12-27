@@ -26,7 +26,7 @@ import { inChunks } from './contract-context.js';
 import type { Logger } from '../utils/logger.js';
 
 export const STALE_IMPORT_DAYS = 35, RENEWAL_DAYS = 30, CONTRACT_END_DAYS = 45, NOTICE_DAYS = 30;
-export const PLAN_KINDS_WITH_WRITES = ['catalog_standardize', 'contract_pricing', 'contract_moves', 'contract_wording', 'revert'];
+export const PLAN_KINDS_WITH_WRITES = ['catalog_standardize', 'contract_pricing', 'contract_moves', 'contract_wording', 'contract_price_change', 'contract_quantity', 'revert'];
 
 const addDays = (d: string, n: number) => { const x = new Date(`${d}T00:00:00Z`); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
 const daysBetween = (a: string, b: string) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);

@@ -5109,9 +5109,8 @@ export class AutotaskService {
    * Create a configuration item (MCP-CI-001). CI reads — search, entitlement,
    * coverage gaps — already existed; the lifecycle WRITE path did not.
    *
-   * Created through the company child route, because `companyID` is read-only on
-   * the entity: it is fixed by the route at creation and cannot be changed
-   * later. Same shape as `createContact` (§4.2).
+   * `companyID` is given at creation and can't be changed later (Autotask
+   * ignores it on update), so it is not in the writable field list.
    *
    * Guards before writing, since Autotask enforces none of these and each one
    * silently produces a CI that misreports entitlement:
@@ -5124,9 +5123,7 @@ export class AutotaskService {
     const companyID = data.companyID ?? data.companyId;
     if (companyID === undefined || companyID === null) {
       throw new Error(
-        'Cannot create configuration item: companyID is required (configuration items are ' +
-        'created via the Companies/{companyID}/ConfigurationItems child route, and companyID ' +
-        'is read-only afterwards).'
+        'Cannot create configuration item: companyID is required, and can not be changed afterwards.'
       );
     }
     if (data.productID === undefined || data.productID === null) {
@@ -5164,7 +5161,8 @@ export class AutotaskService {
     }
 
     try {
-      const id = await http.childCreate('Companies', companyID, 'ConfigurationItems', payload);
+      // POST /ConfigurationItems with the company in the body: there is no route under Companies (HTML 404, live).
+      const id = await http.create('ConfigurationItems', { ...payload, companyID });
       this.logger.info(`Configuration item created with ID: ${id} (company ${companyID})`);
       return id;
     } catch (error) {
@@ -5485,8 +5483,12 @@ export class AutotaskService {
     const http = await this.ensureClient();
     try {
       this.logger.debug('Creating contract:', contract);
+      // Autotask refuses a contract without it (live 2026-12-27), and tenants use both values: never guessed.
+      if ((contract as Record<string, unknown>).timeReportingRequiresStartAndStopTimes == null) throw new Error('timeReportingRequiresStartAndStopTimes is required: 1 = time entries need a start and stop time, 0 = they don\'t. Nothing was created');
       // Autotask refuses a Recurring Service contract (type 7) without a setup fee, even a zero one.
-      const body = Number(contract.contractType) === 7 && (contract as Record<string, unknown>).setupFee == null ? { ...contract, setupFee: 0 } : contract;
+      // Other types can be refused without an estimated revenue (live: type 1); 0 is what Autotask keeps for "not estimated".
+      const need = Number(contract.contractType) === 7 ? 'setupFee' : 'estimatedRevenue';
+      const body = (contract as Record<string, unknown>)[need] == null ? { ...contract, [need]: 0 } : contract;
       const id = await http.create('Contracts', body);
       this.logger.info(`Contract created with ID: ${id}`);
       return id;
@@ -5545,8 +5547,8 @@ export class AutotaskService {
     }
   }
 
-  /** Pause between the looks for a contract line that was just added. */
-  private lineReadDelayMs = 1500;
+  /** Pause between the looks for a contract line that was just added or changed. */
+  readonly lineReadDelayMs: number = 1500;
 
   /**
    * Add a service line to a contract. POST /ContractServices does not exist (HTML 404, live 2026-12-26): a line is
@@ -5578,7 +5580,7 @@ export class AutotaskService {
 
     const lines = await fresh<{ id: number; serviceID: number }>('ContractServices', [{ op: 'eq', field: 'contractID', value: contractID }], { maxRecords: 500, includeFields: ['id', 'serviceID'] });
     const existing = lines.find((l) => Number(l.serviceID) === serviceID);
-    if (existing) throw new Error(`Service ${serviceID} is already on contract ${contractID} (line ${existing.id}); change its price or units with autotask_pricing_build_change_plan`);
+    if (existing) throw new Error(`Service ${serviceID} is already on contract ${contractID} (line ${existing.id}); change its price with autotask_adjust_contract_service_price or its quantity with autotask_contract_plan_quantity`);
     const invoiced = [...(await lastPostedFrom(fresh, lines.map((l) => Number(l.id)), [], effectiveDate)).service.values()].sort().pop();
     if (invoiced) throw new Error(`${name} is already invoiced through ${invoiced.slice(0, 10)}: pick a later effectiveDate, and bill earlier months as a separate charge. Nothing was added`);
 
@@ -5587,7 +5589,8 @@ export class AutotaskService {
       throw new Error(`${effectiveDate} is in the middle of a billing month of ${name} (${mid.start} to ${mid.end}), so Autotask prorates the first bill: ${mid.daysLeft} of ${mid.daysTotal} days, about ${(units * unitPrice * mid.daysLeft / mid.daysTotal).toFixed(2)} for a monthly service. Nothing was added. Ask the user: pass prorate:true to go ahead, or effectiveDate ${mid.next} to start with a full month`);
     }
 
-    const after = { contractID, serviceID, unitChange: units, adjustedUnitPrice: unitPrice, effectiveDate };
+    // The cost goes with the adjustment: set on the line only, the billing periods keep the catalog's cost (live 2026-12-27).
+    const after = { contractID, serviceID, unitChange: units, adjustedUnitPrice: unitPrice, ...(cs.unitCost != null ? { adjustedUnitCost: Number(cs.unitCost) } : {}), effectiveDate };
     await http.createWithoutId('ContractServiceAdjustments', after);
 
     // A new record can take a moment to be readable.
@@ -6846,12 +6849,12 @@ export class AutotaskService {
     const http = await this.ensureClient();
     try {
       this.logger.debug(`Searching phases for project ${projectID}:`, options);
-      // childQuery does not walk nextPageUrl, so paging here is bounded by the
+      // childQuery reads one page, so paging here is bounded by the
       // single 500-record page Autotask returns. Ample for phases on a project;
       // a project that ever exceeded it would need the cursor walk.
       return await this.paginate<AutotaskPhase>(
         `phases for project ${projectID}`,
-        (limit) => http.childQuery<AutotaskPhase>('Projects', projectID, 'Phases', MATCH_ALL, { maxRecords: limit }),
+        () => http.childQuery<AutotaskPhase>('Projects', projectID, 'Phases'),
         options,
         { maxPageSize: 100 }
       );
@@ -6921,9 +6924,7 @@ export class AutotaskService {
       const notes = await http.childQuery<any>(
         parent,
         parentId,
-        'Notes',
-        MATCH_ALL,
-        { maxRecords: options.pageSize || 25 }
+        'Notes'
       );
       this.logger.info(`Retrieved ${notes.length} notes for ${parentField}=${parentId}`);
       return notes;
@@ -7015,14 +7016,14 @@ export class AutotaskService {
   }
 
   /** List attachment metadata on a project (§5.7 read). Binary upload/download is a follow-up. */
-  async searchProjectAttachments(projectId: number, options: AutotaskQueryOptionsExtended = {}): Promise<any[]> {
+  async searchProjectAttachments(projectId: number, _options: AutotaskQueryOptionsExtended = {}): Promise<any[]> {
     const http = await this.ensureClient();
-    return http.childQuery<any>('Projects', projectId, 'Attachments', MATCH_ALL, { maxRecords: options.pageSize || 25 });
+    return http.childQuery<any>('Projects', projectId, 'Attachments');
   }
   /** List attachment metadata on a project task (§5.7 read). */
-  async searchTaskAttachments(taskId: number, options: AutotaskQueryOptionsExtended = {}): Promise<any[]> {
+  async searchTaskAttachments(taskId: number, _options: AutotaskQueryOptionsExtended = {}): Promise<any[]> {
     const http = await this.ensureClient();
-    return http.childQuery<any>('Tasks', taskId, 'Attachments', MATCH_ALL, { maxRecords: options.pageSize || 25 });
+    return http.childQuery<any>('Tasks', taskId, 'Attachments');
   }
 
   async getTaskNote(taskId: number, noteId: number): Promise<any> {
@@ -7046,9 +7047,7 @@ export class AutotaskService {
       const items = await http.childQuery<AutotaskTicketChecklistItem>(
         'Tickets',
         ticketId,
-        'ChecklistItems',
-        MATCH_ALL,
-        { maxRecords: 500 }
+        'ChecklistItems'
       );
       this.logger.info(`Retrieved ${items.length} checklist items for ticket ${ticketId}`);
       return items;
@@ -7668,9 +7667,7 @@ export class AutotaskService {
       const attachments = await http.childQuery<AutotaskTicketAttachment>(
         'Tickets',
         ticketId,
-        'Attachments',
-        MATCH_ALL,
-        { maxRecords: options.pageSize || 10 }
+        'Attachments'
       );
       this.logger.info(`Retrieved ${attachments.length} ticket attachments`);
       return attachments;

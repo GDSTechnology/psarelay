@@ -89,45 +89,45 @@ describe('maintenance orchestrator still honors the envelope after extraction', 
 // ---------------------------------------------------------------------------
 
 describe('createConfigurationItem (MCP-CI-001)', () => {
-  const childCreate = () => jest.fn().mockResolvedValue(555);
+  const created = () => jest.fn().mockResolvedValue(555);
 
-  test('creates through the company child route, not POST /ConfigurationItems', async () => {
-    const cc = childCreate();
-    const svc = withHttp({ childCreate: cc, create: jest.fn() });
+  test('POSTs /ConfigurationItems with the company in the body (there is no route under Companies)', async () => {
+    const cc = created();
+    const svc = withHttp({ create: cc });
     const id = await svc.createConfigurationItem({ companyID: 7, productID: 42, serialNumber: 'SN1' });
     expect(id).toBe(555);
-    expect(cc).toHaveBeenCalledWith('Companies', 7, 'ConfigurationItems', expect.objectContaining({ productID: 42, serialNumber: 'SN1' }));
+    expect(cc).toHaveBeenCalledWith('ConfigurationItems', expect.objectContaining({ companyID: 7, productID: 42, serialNumber: 'SN1' }));
   });
 
   test('defaults isActive true so a new CI is not born retired', async () => {
-    const cc = childCreate();
-    await withHttp({ childCreate: cc }).createConfigurationItem({ companyID: 7, productID: 42 });
-    expect(cc.mock.calls[0][3]).toMatchObject({ isActive: true });
+    const cc = created();
+    await withHttp({ create: cc }).createConfigurationItem({ companyID: 7, productID: 42 });
+    expect(cc.mock.calls[0][1]).toMatchObject({ isActive: true });
   });
 
   test('an explicit isActive is respected', async () => {
-    const cc = childCreate();
-    await withHttp({ childCreate: cc }).createConfigurationItem({ companyID: 7, productID: 42, isActive: false });
-    expect(cc.mock.calls[0][3]).toMatchObject({ isActive: false });
+    const cc = created();
+    await withHttp({ create: cc }).createConfigurationItem({ companyID: 7, productID: 42, isActive: false });
+    expect(cc.mock.calls[0][1]).toMatchObject({ isActive: false });
   });
 
   test('companyID is required and the error says why', async () => {
-    await expect(withHttp({ childCreate: childCreate() }).createConfigurationItem({ productID: 42 }))
+    await expect(withHttp({ create: created() }).createConfigurationItem({ productID: 42 }))
       .rejects.toThrow(/companyID is required/);
   });
 
   test('productID is required — Autotask rejects the create without it', async () => {
-    await expect(withHttp({ childCreate: childCreate() }).createConfigurationItem({ companyID: 7 }))
+    await expect(withHttp({ create: created() }).createConfigurationItem({ companyID: 7 }))
       .rejects.toThrow(/productID is required/);
   });
 
   test('read-only rmm/ssl audit fields are dropped instead of failing the write', async () => {
-    const cc = childCreate();
-    await withHttp({ childCreate: cc }).createConfigurationItem({
+    const cc = created();
+    await withHttp({ create: cc }).createConfigurationItem({
       companyID: 7, productID: 42,
       rmmDeviceAuditHostname: 'HOST1', sslCommonName: 'x.example', id: 999, madeUpField: 1,
     });
-    const body = cc.mock.calls[0][3];
+    const body = cc.mock.calls[0][1];
     expect(body).not.toHaveProperty('rmmDeviceAuditHostname');
     expect(body).not.toHaveProperty('sslCommonName');
     expect(body).not.toHaveProperty('madeUpField');
@@ -136,29 +136,29 @@ describe('createConfigurationItem (MCP-CI-001)', () => {
   });
 
   test('refuses a contract owned by a different company', async () => {
-    const svc = withHttp({ childCreate: childCreate() });
+    const svc = withHttp({ create: created() });
     jest.spyOn(svc, 'getContract').mockResolvedValue({ id: 10, companyID: 99 } as any);
     await expect(svc.createConfigurationItem({ companyID: 7, productID: 42, contractID: 10 }))
       .rejects.toThrow(/belongs to company 99, not 7/);
   });
 
   test('accepts a contract owned by the same company', async () => {
-    const cc = childCreate();
-    const svc = withHttp({ childCreate: cc });
+    const cc = created();
+    const svc = withHttp({ create: cc });
     jest.spyOn(svc, 'getContract').mockResolvedValue({ id: 10, companyID: 7 } as any);
     await expect(svc.createConfigurationItem({ companyID: 7, productID: 42, contractID: 10 })).resolves.toBe(555);
-    expect(cc.mock.calls[0][3]).toMatchObject({ contractID: 10 });
+    expect(cc.mock.calls[0][1]).toMatchObject({ contractID: 10 });
   });
 
   test('refuses a parent CI owned by a different company', async () => {
-    const svc = withHttp({ childCreate: childCreate() });
+    const svc = withHttp({ create: created() });
     jest.spyOn(svc, 'getConfigurationItem').mockResolvedValue({ id: 5, companyID: 99 } as any);
     await expect(svc.createConfigurationItem({ companyID: 7, productID: 42, parentConfigurationItemID: 5 }))
       .rejects.toThrow(/belongs to company 99, not 7/);
   });
 
   test('refuses a missing contract rather than creating an unlinked CI', async () => {
-    const svc = withHttp({ childCreate: childCreate() });
+    const svc = withHttp({ create: created() });
     jest.spyOn(svc, 'getContract').mockResolvedValue(null);
     await expect(svc.createConfigurationItem({ companyID: 7, productID: 42, contractID: 10 }))
       .rejects.toThrow(/contract 10 not found/);

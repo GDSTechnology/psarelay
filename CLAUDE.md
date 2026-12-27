@@ -4,6 +4,26 @@ Task management: Task Master (`task-master` CLI; config in `.taskmaster/`).
 Workflow defaults (commits, changelog, memory) come from the global `~/.claude/CLAUDE.md`.
 
 ## Learnings
+## Learnings - 2026-12-27
+
+- **A query's `IncludeFields` must have `id`**: Autotask builds `nextPageUrl` from the page's ids, so without it page 1 repeats until the
+  cap (block hours counted 10 times). `http.query` adds it. The mirror always keeps `id`, so it hides the mistake.
+- **No child collection has a `/query` route** (Swagger): `childQuery` is a plain `GET /{Parent}/{id}/{Child}`, no filter or page size.
+- **ConfigurationItems are created with `POST /ConfigurationItems`** and `companyID` in the body; nothing under Companies.
+- **An adjustment sets the price of every open period from its date to the contract end** (live, test contract): `unitChange: 0` is a
+  price-only change, later periods with another price are overwritten, and periods added by extending the contract take it. So a
+  correction as +1 at the new price then -1 at the old one leaves later months at the OLD price: use one adjustment. A date inside a
+  period changes only the periods after it. A POSTED period keeps its record after a price change
+  (live). Quantity changes get one correction item (BillingItems subType 14) per posted period, visible in the API only after the next
+  Approve & Post; for a price alone none has been seen yet. The API can't post: Approve & Post is website only.
+- **Every adjustment write must reach accounting when it touches posted periods** (user, 2026-12-27): `withAccountingFlag` in the
+  tool handler does it for any tool, from the adjustments noted in the operation scope (vendors/repost.ts). Writes made outside a
+  tool call (background jobs) are NOT covered: call `flagPostedChanges` there.
+- `ContractServiceUnits.price` / `cost` are period TOTALS; yearly lines end in a part period, by days. Period cost follows only
+  `adjustedUnitCost`; PATCHing the line's `unitCost` leaves it at the catalog cost.
+- `Contracts` require `timeReportingRequiresStartAndStopTimes` (0 / 1, both in use: ask). Setting a contract inactive keeps its periods.
+- A dry run of a `DRY_RUN_FIRST_TOOLS` tool must never be answered from the replay store: it would show old numbers for a day.
+
 ## Learnings - 2026-12-26
 
 - **Milestones are written only under their contract**: `POST` / `PATCH /Contracts/{id}/Milestones` (Swagger; top-level PUT is a 405 live).

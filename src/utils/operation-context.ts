@@ -18,9 +18,13 @@ export interface OperationWrite {
   parentId: number | null;
 }
 
+/** A contract adjustment as it was sent. Autotask gives it no id and it can't be read back, so its fields are kept here. */
+export interface OperationAdjustment { entity: string; fields: Record<string, unknown> }
+
 export interface OperationScope {
   operationId: string;
   writes: OperationWrite[];
+  adjustments?: OperationAdjustment[];
 }
 
 const als = new AsyncLocalStorage<OperationScope>();
@@ -76,5 +80,13 @@ export function parseWrite(method: string, path: string, body: unknown, response
 export function noteOperationWrite(method: string, path: string, body: unknown, response: unknown): void {
   const s = als.getStore();
   if (!s) return;
-  try { s.writes.push(parseWrite(method, path, body, response)); } catch { /* never fail a write over bookkeeping */ }
+  try {
+    const w = parseWrite(method, path, body, response);
+    s.writes.push(w);
+    // Also created under its contract: /Contracts/{id}/ServiceAdjustments.
+    const m = /^\/(?:ContractService(Bundle)?Adjustments|Contracts\/(\d+)\/Service(Bundle)?Adjustments)$/i.exec(w.path);
+    if (m && w.method === 'POST' && body && typeof body === 'object') {
+      (s.adjustments ??= []).push({ entity: m[1] || m[3] ? 'ContractServiceBundleAdjustments' : 'ContractServiceAdjustments', fields: { ...(body as Record<string, unknown>), ...(m[2] ? { contractID: Number(m[2]) } : {}) } });
+    }
+  } catch { /* never fail a write over bookkeeping */ }
 }
