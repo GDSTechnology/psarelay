@@ -149,7 +149,7 @@ describe('tracking an order to invoice and payment', () => {
 
 describe('subscription changes', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { buildChangePlan, periodOf, nextPeriodStart } = require('../src/commerce/model');
+  const { buildChangePlan, periodOf, nextPeriodStart, reductionDate, termRest } = require('../src/commerce/model');
   test('monthly periods from the contract start, month ends handled', () => {
     expect(periodOf('2026-01-31', '2026-03-05')).toEqual({ start: '2026-02-28', end: '2026-03-30' });
     expect(periodOf('2026-11-01', '2026-11-15')).toEqual({ start: '2026-11-01', end: '2026-11-30' });
@@ -169,6 +169,47 @@ describe('subscription changes', () => {
     expect(r.rows[1]!.after).not.toHaveProperty('contractServiceID');
     expect(r.modules).toEqual(['core', 'reports', 'vendor']);
     expect(r.recurringAfter).toBe(5 * 22 + 99);
+  });
+  test('a cancellation never gives a part credit, whatever date is asked for; an increase keeps its date', () => {
+    expect(reductionDate('2026-11-01', '2026-11-16')).toBe('2026-12-01');
+    expect(reductionDate('2026-11-01', '2026-11-16', '2026-11-20')).toBe('2026-12-01'); // inside this month
+    expect(reductionDate('2026-11-01', '2026-11-16', '2026-11-01')).toBe('2026-12-01'); // back to the start of a month already begun
+    expect(reductionDate('2026-11-01', '2026-11-16', '2027-01-10')).toBe('2027-02-01');
+    expect(reductionDate('2026-11-01', '2026-11-16', '2027-01-01')).toBe('2027-01-01');
+    const r = buildChangePlan({ ...base, effectiveDate: '2026-11-20', targets: [{ offering: 'psarelay-pro', quantity: 0 }, { offering: 'addon-vendor' }] });
+    expect(r.lines.map((l: any) => [l.kind, l.effectiveDate])).toEqual([['remove', '2026-12-01'], ['add', '2026-11-20']]);
+  });
+  describe('cancelling while still in a term', () => {
+    const term = { ...base, contractEnd: '2027-10-31', soldAs: () => ({ monthToMonth: false, billedMonthly: true }), chargeCode: () => 800, targets: [{ offering: 'psarelay-pro', quantity: 1 }] };
+    test('nothing is planned until someone picks; both amounts are given', () => {
+      const r = buildChangePlan(term);
+      expect(r.rows).toEqual([]);
+      expect(r.termChoices).toEqual([{ offering: 'psarelay-pro', name: 'PSArelay Pro', end: '2027-10-31', months: 11, quantity: 22, amount: 484 }]); // 2 × 11 × 22
+      expect(r.problems[0]).toMatch(/until 2027-10-31: 11 billing month\(s\).*keeps billing 44 a month.*one charge of 484.*stops on 2026-12-01/);
+    });
+    test('monthly: nothing is written, the line stays', () => {
+      const r = buildChangePlan({ ...term, termCharge: 'monthly' });
+      expect(r).toMatchObject({ rows: [], problems: [], kept: [{ name: 'PSArelay Pro', units: 2, until: '2027-10-31' }], finalCharge: 0 });
+    });
+    test('final charge: the charge comes first and the reduction waits for it', () => {
+      const r = buildChangePlan({ ...term, termCharge: 'final_charge' });
+      expect(r.rows.map((x: any) => x.entity)).toEqual(['ContractCharges', 'ContractServiceAdjustments']);
+      expect(r.rows[0]!.after).toMatchObject({ contractID: 4, contractServiceID: 61, unitQuantity: 22, unitPrice: 22, billingCodeID: 800, datePurchased: '2026-11-30', isBillableToCompany: true });
+      expect(r.rows[0]!.after!.name).toBe('PSArelay Pro — rest of term 2026-12-01 to 2027-10-31 (3 → 1)');
+      expect(r.rows[1]).toMatchObject({ meta: { dependsOn: [1] }, after: { unitChange: -2, effectiveDate: '2026-12-01' } });
+      expect(r.finalCharge).toBe(484);
+    });
+    test('month-to-month lines just stop; not billed monthly or no code is refused; a contract ending first needs nothing', () => {
+      expect(buildChangePlan({ ...term, soldAs: () => ({ monthToMonth: true, billedMonthly: true }) }).rows).toHaveLength(1);
+      expect(buildChangePlan({ ...term, termCharge: 'final_charge', soldAs: () => ({ monthToMonth: false, billedMonthly: false }) }).problems[0]).toMatch(/by hand/);
+      expect(buildChangePlan({ ...term, termCharge: 'final_charge', chargeCode: () => null }).problems[0]).toMatch(/billingCodeId/);
+      expect(buildChangePlan({ ...term, contractEnd: '2026-11-30' })).toMatchObject({ rows: [], problems: [], kept: [{ until: '2026-11-30' }] });
+    });
+    test('a term ending inside a billing month counts the part month', () => {
+      expect(termRest('2026-01-01', '2027-01-15', '2026-12-01', 1, 31)).toMatchObject({ months: 1.48, amount: 45.88 });
+      expect(termRest('2026-01-01', '2026-12-31', '2027-01-01', 1, 31)).toBeNull();
+      expect(termRest('2026-01-01', null, '2026-12-01', 1, 31)).toBeNull();
+    });
   });
   test('decrease and remove wait for the next period (no mid-period credit); nothing-to-do and archived adds are refused', () => {
     const r = buildChangePlan({ ...base, targets: [{ offering: 'psarelay-pro', quantity: 0 }] });

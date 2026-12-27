@@ -129,6 +129,30 @@ describe('contract plan rows', () => {
     expect(q.label).toMatch(/no longer charges/);
   });
 
+  test('a mid-month date: an increase says it is prorated, a reduction or line end is blocked (no part credit); the 1st is neither', () => {
+    const row = (quantity: number, effectiveDate: string) => buildContractPlan({ ...base, effectiveDate, rows: reconcile(input({ lines: [line({ quantity, costTotal: 14 * quantity })] })).rows, include: ['quantity'] }).rows.find((r) => r.label.startsWith('QUANTITY'))!;
+    expect(row(6, '2026-11-16')).toMatchObject({ blocked: null, label: expect.stringMatching(/part charge for 15 of 30 days/) });
+    expect(row(3, '2026-11-16').blocked).toMatch(/effectiveDate 2026-12-01 \(the customer pays through 2026-11-30\)/);
+    expect(row(3, '2026-11-01')).toMatchObject({ blocked: null, label: expect.not.stringMatching(/prorates/) });
+  });
+
+  test('fewer units while the customer is in a term: blocked with both amounts until someone picks', () => {
+    // The same line, sold on an annual commitment billed monthly; the contract ends 2026-12-31.
+    const rows = reconcile(input({ lines: [line({ cadence: 'AM', quantity: 3, costTotal: 42 })], links: [link(297, 7, 'AM')] })).rows;
+    const build = (o: Record<string, unknown> = {}) => buildContractPlan({ ...base, rows, include: ['quantity'], billingCode: () => 800, ...o });
+    const price = rows.find((r) => r.contractServiceId === 10)!.currentPrice!;
+    expect(build().rows[0]).toMatchObject({ entity: 'ContractServiceAdjustments', blocked: expect.stringMatching(/in a term until 2026-12-31: 2 billing month\(s\).*monthly.*final_charge/) });
+    const kept = build({ termCharge: 'monthly' });
+    expect(kept.rows).toHaveLength(1);
+    expect(kept.rows[0]).toMatchObject({ action: 'info', blocked: null, label: expect.stringMatching(/^KEPT .*2026-12-31/) });
+    const final = build({ termCharge: 'final_charge' }).rows;
+    expect(final[0]).toMatchObject({ entity: 'ContractCharges', blocked: null, after: { contractID: 1, contractServiceID: 10, unitQuantity: 2, unitPrice: price, billingCodeID: 800, datePurchased: '2026-10-31' } });
+    expect(final[1]).toMatchObject({ entity: 'ContractServiceAdjustments', blocked: null, after: { unitChange: -1 }, meta: expect.objectContaining({ dependsOn: [1] }) });
+    expect(build({ termCharge: 'final_charge', billingCode: () => null }).rows).toEqual([expect.objectContaining({ blocked: expect.stringMatching(/material cost code/) })]);
+    // Sold month to month: free to go.
+    expect(buildContractPlan({ ...base, rows: reconcile(input({ lines: [line({ quantity: 3, costTotal: 42 })] })).rows, include: ['quantity'] }).rows[0]!.blocked).toBeNull();
+  });
+
   test('term move: add the line on the vendor term, then end the old one — the second row depends on the first', () => {
     const rows = reconcile(input({ lines: [line({ cadence: 'AM', commitmentTerm: '1-Year', quantity: 5, costTotal: 63, unitCost: 12.6, vendorSuggestedUnitPrice: 15 })] })).rows;
     const plan = buildContractPlan({ ...base, rows, include: ['term', 'quantity'] }).rows;

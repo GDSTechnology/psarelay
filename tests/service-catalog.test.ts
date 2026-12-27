@@ -78,6 +78,14 @@ describe('service catalog — pure checks', () => {
     expect(findServiceDuplicates(CATALOG as any, { name: 'Managed', sku: 'BK' })).toEqual([]); // exact only
   });
 
+  test('a field that is required AND read-only (live periodType) is set once: allowed and required on create, refused on update', () => {
+    const live = FIELDS.map((f) => (f.name === 'periodType' ? { ...f, isReadOnly: true } : f));
+    const base = { name: 'X', unitPrice: 190, unitCost: 140, billingCodeID: 700 };
+    expect(checkServiceInput(live, { ...base, periodType: 1 }, 'create').errors).toEqual([]);
+    expect(checkServiceInput(live, base, 'create').errors.map((e) => e.message)).toEqual(['periodType is required to create a Service']);
+    expect(checkServiceInput(live, { periodType: 1 }, 'update').errors[0]!.message).toMatch(/periodType is read-only.*set once/);
+  });
+
   test('field checks: unknown / read-only / required; 0 is a value; negative and non-numbers refused', () => {
     const ok = checkServiceInput(FIELDS, { name: 'X', unitPrice: 0, unitCost: 0, periodType: 1, billingCodeID: 700 }, 'create');
     expect(ok.errors).toEqual([]);

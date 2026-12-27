@@ -9,7 +9,9 @@ import { PlanStore, type Plan } from '../change-plans/store.js';
 import { rowId } from '../change-plans/execute.js';
 import { notify } from '../services/notifier.js';
 import type { Logger } from '../utils/logger.js';
-import { buildChangePlan, buildOrderPlan, offeringProblems, orderProblems, quoteOrder, type CurrentLine, type Offering, type OrderInput, type OrderLineInput } from './model.js';
+import { serviceCadence } from '../vendors/offerings.js';
+import { materialCodes } from '../vendors/material-code.js';
+import { TERM_CHARGES, isMonthToMonth, buildChangePlan, buildOrderPlan, offeringProblems, orderProblems, quoteOrder, type CurrentLine, type Offering, type OrderInput, type OrderLineInput } from './model.js';
 import { dayBefore, unitsOn, type QueryFn } from '../vendors/contract-io.js';
 import { OfferingStore, OrderStore, type Order, type OrderStatus, type Payment } from './store.js';
 
@@ -51,7 +53,7 @@ export async function trackOrder(s: AutotaskService, plans: PlanStore, orders: O
     const some = rows.some((r) => r.status === 'applied' || r.status === 'skipped');
     if (['planned', 'provisioning', 'failed'].includes(status)) status = bad ? 'failed' : done ? 'provisioned' : some ? 'provisioning' : 'planned';
     // A change that only reduces or removes lines has nothing to invoice: it is complete once it is in.
-    if (status === 'provisioned' && isChange(o) && !o.lines.some((l) => Number((l as { delta?: number }).delta) > 0)) status = 'complete';
+    if (status === 'provisioned' && isChange(o) && !o.lines.some((l) => Number((l as { delta?: number }).delta) > 0) && !(Number((o.totals as { finalCharge?: number } | null)?.finalCharge) > 0)) status = 'complete';
   }
   let payment: Payment = o.payment;
   if (['provisioned', 'invoiced'].includes(status) && payment.status !== 'paid') {
@@ -201,12 +203,23 @@ export function commerceToolHandlers(s: AutotaskService, getPool: () => Pool | n
         const targets: OrderLineInput[] = action === 'cancel_subscription'
           ? current.filter((c) => c.units > 0).map((c) => [...catalog.values()].find((x) => x.autotaskServiceId === c.serviceId && x.kind === 'recurring')).filter((x): x is Offering => !!x).map((x) => ({ offering: x.code, quantity: 0 }))
           : (Array.isArray(a.lines) ? a.lines : []);
-        const plan = buildChangePlan({ contractId, contractStart: String(contract.startDate).slice(0, 10), today: t, ...(a.effectiveDate ? { effectiveDate: String(a.effectiveDate).slice(0, 10) } : {}), current, targets, catalog,
+        if (a.termCharge != null && !(TERM_CHARGES as string[]).includes(String(a.termCharge))) return { result: { status: 'invalid_value', field: 'termCharge' }, message: `termCharge: ${TERM_CHARGES.join(' | ')}.` };
+        const termCharge = a.termCharge as (typeof TERM_CHARGES)[number] | undefined;
+        const svcIds = [...new Set(current.map((c) => c.serviceId))];
+        const svcs = new Map((svcIds.length ? await q<Record<string, any>>('Services', [{ op: 'in', field: 'id', value: svcIds }], { maxRecords: 500, includeFields: ['id', 'name', 'periodType', 'billingCodeID'] }) : []).map((x) => [Number(x.id), x]));
+        const soldAs = (id: number) => { const x = svcs.get(id); const c = serviceCadence(String(x?.name ?? ''), x?.periodType == null ? null : Number(x.periodType)); return { monthToMonth: isMonthToMonth(c), billedMonthly: c === 'AM' || Number(x?.periodType) === 2 }; };
+        const codes = termCharge === 'final_charge' ? await materialCodes(q, new Map([...svcs].map(([id, x]) => [id, x.billingCodeID == null ? null : Number(x.billingCodeID)])), a.billingCodeId != null ? Number(a.billingCodeId) : null) : null;
+        const plan = buildChangePlan({ contractEnd: contract.endDate ? String(contract.endDate).slice(0, 10) : null, soldAs, ...(termCharge ? { termCharge } : {}), chargeCode: (id) => codes?.get(id) ?? null, contractId, contractStart: String(contract.startDate).slice(0, 10), today: t, ...(a.effectiveDate ? { effectiveDate: String(a.effectiveDate).slice(0, 10) } : {}), current, targets, catalog,
           servicePrice: await servicePrices(catalog, targets.map((x) => x.offering)) });
-        if (plan.problems.length) return { result: { status: 'invalid', problems: plan.problems, current }, message: `Not placed: ${plan.problems.join(' ')}` };
+        if (plan.problems.length) return { result: { status: plan.termChoices.length ? 'term_choice_needed' : 'invalid', problems: plan.problems, ...(plan.termChoices.length ? { termChoices: plan.termChoices } : {}), current }, message: `Not placed: ${plan.problems.join(' ')}` };
+        const keptText = plan.kept.length ? ` Kept until the contract ends: ${plan.kept.map((k) => `${k.name} (${k.units}) to ${k.until}`).join('; ')} — leave them off the renewal.` : '';
+        if (!plan.rows.length) return { result: { status: 'term_kept', kept: plan.kept }, message: `Nothing to change in Autotask, no order placed.${keptText}` };
+        // Ending the contract would also stop lines this order doesn't handle, their term included.
+        const unhandled = current.filter((c) => c.units > 0 && ![...catalog.values()].some((x) => x.autotaskServiceId === c.serviceId));
+        if (action === 'cancel_subscription' && a.endContract === true && unhandled.length) return { result: { status: 'invalid', otherLines: unhandled }, message: `Not placed: the contract also bills ${unhandled.map((c) => String(svcs.get(c.serviceId)?.name ?? 'a service')).join(', ')}, not in the offering catalog — ending it would stop them too, without charging their term. Leave endContract out, or add them as offerings first.` };
         const rows = [...plan.rows];
         // Cancelling: optionally end the contract the day before the last line stops.
-        if (action === 'cancel_subscription' && a.endContract === true && plan.lines.length) {
+        if (action === 'cancel_subscription' && a.endContract === true && plan.lines.length && !plan.kept.length) { // lines still in their term need the contract
           const last = plan.lines.map((l) => l.effectiveDate).sort().slice(-1)[0]!;
           rows.push({ action: 'update', entity: 'Contracts', targetId: contractId, label: `End contract ${contractId} on ${dayBefore(last)}`, before: { endDate: contract.endDate }, after: { endDate: dayBefore(last) }, reason: 'subscription cancelled', blocked: null, meta: { step: 'contract_end' } });
         }
@@ -214,10 +227,10 @@ export function commerceToolHandlers(s: AutotaskService, getPool: () => Pool | n
         const p = await st.plans.create({ kind: 'commerce_change', title: `${kindTitle}: contract ${contractId} — ${plan.lines.map((l) => `${l.name} ${l.from}→${l.to}`).join(', ')}`.slice(0, 200), params: { contractId, lines: plan.lines }, rows, by: who(ctx), supersedeKind: false });
         const prorated = Math.round(plan.lines.reduce((x, l) => x + (l.prorated ?? 0), 0) * 100) / 100;
         const order = await st.orders.create({ customer: { companyId: Number(contract.companyID) }, contacts: [], lines: plan.lines as unknown as Array<Record<string, unknown>>,
-          totals: { kind: action === 'cancel_subscription' ? 'cancel' : 'change', proratedNow: prorated, recurringAfter: plan.recurringAfter, modules: plan.modules },
+          totals: { kind: action === 'cancel_subscription' ? 'cancel' : 'change', proratedNow: prorated, ...(plan.finalCharge ? { finalCharge: plan.finalCharge } : {}), recurringAfter: plan.recurringAfter, modules: plan.modules },
           startDate: plan.lines.map((l) => l.effectiveDate).sort()[0]!, planId: p.id, notes: a.notes ? String(a.notes) : null, by: who(ctx), companyId: Number(contract.companyID), contractId });
-        return { result: { order: orderView(order, p), lines: plan.lines, proratedNow: prorated, recurringAfter: plan.recurringAfter, modulesAfter: plan.modules, otherLines: current.filter((c) => ![...catalog.values()].some((x) => x.autotaskServiceId === c.serviceId)) },
-          message: `${kindTitle} placed as order ${order.id}: ${plan.lines.map((l) => `${l.name} ${l.from}→${l.to} from ${l.effectiveDate}`).join('; ')}.${prorated ? ` About ${prorated} prorated for this period (Autotask calculates the exact amount).` : ''} Recurring after: ${plan.recurringAfter}. Modules after: ${plan.modules.join(', ') || 'none'}. Approve plan ${p.id} (hash ${p.hash}) and run it like any other plan.` };
+        return { result: { order: orderView(order, p), lines: plan.lines, ...(plan.kept.length ? { kept: plan.kept } : {}), ...(plan.finalCharge ? { finalCharge: plan.finalCharge } : {}), proratedNow: prorated, recurringAfter: plan.recurringAfter, modulesAfter: plan.modules, otherLines: current.filter((c) => ![...catalog.values()].some((x) => x.autotaskServiceId === c.serviceId)) },
+          message: `${kindTitle} placed as order ${order.id}: ${plan.lines.map((l) => `${l.name} ${l.from}→${l.to} from ${l.effectiveDate}`).join('; ')}.${prorated ? ` About ${prorated} prorated for this period (Autotask calculates the exact amount).` : ''}${a.effectiveDate && plan.lines.some((l) => l.delta < 0 && l.effectiveDate !== String(a.effectiveDate).slice(0, 10)) ? ` The reduction starts with the next billing month, not on ${String(a.effectiveDate).slice(0, 10)}: no part credit.` : ''}${plan.finalCharge ? ` Final charge for the rest of the term: ${plan.finalCharge}.` : ''}${keptText} Recurring after: ${plan.recurringAfter}. Modules after: ${plan.modules.join(', ') || 'none'}. Approve plan ${p.id} (hash ${p.hash}) and run it like any other plan.` };
       }
 
       const o = a.orderId ? await st.orders.get(String(a.orderId)) : null;

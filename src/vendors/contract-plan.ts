@@ -20,6 +20,7 @@
 // Vendor cost going up NEVER raises a customer price by itself — the price row
 // is a separate proposal a person approves.
 
+import { finalCharge, isMonthToMonth, midPeriod, termQuestion, termRest, type TermCharge } from '../commerce/model.js';
 import type { ReconRow } from './reconcile.js';
 import type { PlanRowInput } from '../change-plans/store.js';
 
@@ -58,6 +59,8 @@ export interface ContractPlanInput {
   lastPostedFrom?: Map<number, string>;
   /** The MATERIAL COST billing code for a back-bill charge of this service (a contract charge refuses a recurring-service code). */
   billingCode?: (serviceId: number) => number | null;
+  /** How the rest of a term is charged when a line still in one is reduced or ended. Not given = such rows are blocked with both amounts. */
+  termCharge?: TermCharge;
 }
 
 const r4 = (n: number) => Math.round(n * 10000) / 10000;
@@ -133,7 +136,62 @@ export function buildContractPlan(i: ContractPlanInput): { rows: PlanRowInput[];
   const nameOf = (sid: number | null) => (sid == null ? '?' : i.serviceName?.(sid) ?? `service ${sid}`);
   const lineOf = (contractId: number | null, serviceId: number | null) => (contractId != null && serviceId != null ? i.contractLines?.get(contractId)?.get(serviceId) ?? null : null);
   // Every row carries its kind (the customer-notice list and the execution gate read it).
-  const push = (kind: keyof typeof sum, row: PlanRowInput) => { sum[kind] = (sum[kind] ?? 0) + 1; if (row.blocked) sum.blocked++; out.push({ ...row, meta: { ...(row.meta ?? {}), kind } }); };
+  const push = (kind: keyof typeof sum, given: PlanRowInput, r?: ReconRow) => {
+    const row = { ...given, blocked: given.blocked ?? partCredit(given), meta: { ...(given.meta ?? {}) } as Record<string, unknown> };
+    const n = -Number(row.after?.unitChange ?? 0), rest = r && n > 0 ? restOfTerm(r, n) : null;
+    if (r && rest && !row.blocked) {
+      const price = r.serviceBasis === 'year' ? null : nativeOf(r, r.currentPrice), name = r.serviceName ?? nameOf(r.serviceId), from = r.contractQuantity ?? n;
+      if (!i.termCharge) row.blocked = termQuestion(name, rest, n, price, i.effectiveDate);
+      else if (i.termCharge === 'monthly') {
+        sum.term_kept = (sum.term_kept ?? 0) + 1;
+        out.push({ meta: { ...row.meta, kind: 'term_kept' }, action: 'info', entity: 'ContractServices', targetId: r.contractServiceId, label: `KEPT ${r.customerName} / ${r.autotaskContract} / ${name}: ${n} unit(s) keep billing until the term ends on ${rest.end}`, before: null, after: null, reason: `${row.reason} The customer is in a term: nothing changes now, leave the unit(s) off the renewal.`, blocked: null });
+        return;
+      } else {
+        const code = r.serviceId != null ? i.billingCode?.(r.serviceId) ?? null : null;
+        if (price == null || rest.amount == null) row.blocked = 'not billed monthly (or no price known), so what is left of the term may be paid already — work out the final charge by hand, or use termCharge "monthly"';
+        else if (code == null) row.blocked = 'no material cost code for the final charge — pass backbillBillingCodeId (a BillingCodes id with useType 4, e.g. Software)';
+        else if (rest.amount > 0) {
+          // The charge first: the line only drops once the rest of the term is charged.
+          sum.term_charge = (sum.term_charge ?? 0) + 1;
+          out.push({ meta: { ...row.meta, kind: 'term_charge' }, action: 'create', entity: 'ContractCharges', targetId: null,
+            label: `FINAL CHARGE ${r.customerName} / ${r.autotaskContract} / ${name}: rest of the term to ${rest.end}, ${n} × ${rest.months} month(s) × ${price} = ${rest.amount}`, before: null,
+            after: finalCharge({ contractStart: i.contracts.get(r.contractId!)?.startDate, contractId: r.contractId!, contractServiceId: r.contractServiceId, name, fromUnits: from, toUnits: r4(from - n), from: i.effectiveDate, rest, unitPrice: price, billingCodeId: code }),
+            reason: 'Reduced within the term: the rest of it is charged at the contract price.', blocked: null });
+          row.meta.dependsOn = [out.length];
+        }
+      }
+    }
+    sum[kind] = (sum[kind] ?? 0) + 1;
+    if (row.blocked) sum.blocked++;
+    out.push({ ...row, label: row.label + prorated(row), meta: { ...row.meta, kind } });
+  };
+  /** What is left of the term for units taken off a line; null when it is sold month to month or the contract has no end. */
+  const restOfTerm = (r: ReconRow, units: number) => {
+    const c = r.contractId != null ? i.contracts.get(r.contractId) : undefined;
+    return !c || isMonthToMonth(r.contractCadence) ? null : termRest(c.startDate, c.endDate, i.effectiveDate, units, r.serviceBasis === 'year' ? null : nativeOf(r, r.currentPrice));
+  };
+  const midMonth = (row: PlanRowInput) => {
+    const a = row.after ?? {};
+    return /^ContractService(Bundle)?Adjustments$/.test(row.entity) && a.effectiveDate ? midPeriod(i.contracts.get(Number(a.contractID))?.startDate, String(a.effectiveDate)) : null;
+  };
+  /** The customer's bill goes down: fewer units, or a lower price that more units don't make up for. */
+  const billsLess = (row: PlanRowInput): boolean => {
+    const a = row.after ?? {}, b = row.before ?? {}, change = Number(a.unitChange ?? 0);
+    if (b.units == null || b.unitPrice == null) return change < 0;
+    const units = Number(b.units), price = Number(b.unitPrice);
+    return (units + change) * Number(a.adjustedUnitPrice ?? price) < units * price - 0.005;
+  };
+  // A reduction inside a billing month would make Autotask credit the rest of it. That money is not given back: the
+  // customer pays the month out and the reduction starts with the next one.
+  const partCredit = (row: PlanRowInput): string | null => {
+    const mid = midMonth(row);
+    return mid && billsLess(row) ? `a reduction in the middle of a billing month would credit the rest of it — rebuild with effectiveDate ${mid.next} (the customer pays through ${mid.end})` : null;
+  };
+  // Said on the row itself, so whoever approves the plan sees it.
+  const prorated = (row: PlanRowInput): string => {
+    const mid = midMonth(row);
+    return mid && !billsLess(row) ? ` [mid-month: Autotask prorates a part charge for ${mid.daysLeft} of ${mid.daysTotal} days]` : '';
+  };
 
   const dateBlock = (lineId: number | null, contractId: number | null, bundle = false): string | null => {
     const c = contractId != null ? i.contracts.get(contractId) : undefined;
@@ -179,7 +237,8 @@ export function buildContractPlan(i: ContractPlanInput): { rows: PlanRowInput[];
           contractId: r.contractId, label: `term ${r.contractCadence} → ${r.cadence}`, customer: r.customerName, contractName: c?.contractName ?? r.autotaskContract ?? String(r.contractId),
           fromLineId: r.contractServiceId!, fromName: r.serviceName ?? nameOf(r.serviceId), units: r.contractQuantity, oldUnitPrice: nativeOf(r, r.currentPrice),
           toServiceId: std, toName: nameOf(std), toLineId: lineOf(r.contractId, std), newUnits, unitPrice: r.priceShouldBe != null ? r4(r.priceShouldBe) : null, unitCost: r.landedCost != null ? r4(r.landedCost) : null,
-          effectiveDate: i.effectiveDate, blocked: r.exceptions.includes('negotiated') ? 'a negotiated price applies — agree the new term price first' : dateBlock(r.contractServiceId, r.contractId),
+          effectiveDate: i.effectiveDate, blocked: r.exceptions.includes('negotiated') ? 'a negotiated price applies — agree the new term price first'
+            : newUnits < r.contractQuantity && restOfTerm(r, r.contractQuantity - newUnits) ? 'fewer units while the customer is in a term — settle the units first (include=["quantity"] with termCharge), then move the line' : dateBlock(r.contractServiceId, r.contractId),
           reason: `The vendor sells this as ${r.cadence}; the customer is on ${r.contractCadence} — this changes the customer's commitment, so it needs the customer's agreement.${quantityFolded ? ` The new line carries the vendor quantity (${r.quantity}).` : ''}`,
           meta,
         }, out.length + 1);
@@ -205,7 +264,9 @@ export function buildContractPlan(i: ContractPlanInput): { rows: PlanRowInput[];
       const pct = r.currentPrice > 0 ? Math.round(((r.priceShouldBe - r.currentPrice) / r.currentPrice) * 1000) / 10 : null;
       const bundle = isBundlePriceRow(r);
       const blocked = dateBlock(bundle ? r.contractServiceBundleId : r.contractServiceId, r.contractId, bundle);
-      const withQty = !bundle && qtyWanted && lineChange !== 0;
+      // Units that stay until the term ends don't hold up the price.
+      const staysInTerm = lineChange < 0 && i.termCharge === 'monthly' && restOfTerm(r, -lineChange) != null;
+      const withQty = !bundle && qtyWanted && lineChange !== 0 && !staysInTerm;
       if (withQty) { quantityDone = true; sum.quantity++; }
       push('price', {
         meta, action: 'create', entity: bundle ? 'ContractServiceBundleAdjustments' : 'ContractServiceAdjustments', targetId: null,
@@ -215,7 +276,7 @@ export function buildContractPlan(i: ContractPlanInput): { rows: PlanRowInput[];
           ? { contractID: r.contractId, contractServiceBundleID: r.contractServiceBundleId, serviceBundleID: r.serviceBundleId, effectiveDate: i.effectiveDate, unitChange: 0, adjustedUnitPrice: nativeOf(r, r.priceShouldBe) }
           : { contractID: r.contractId, contractServiceID: r.contractServiceId, serviceID: r.serviceId, effectiveDate: i.effectiveDate, unitChange: withQty ? lineChange : 0, adjustedUnitPrice: nativeOf(r, r.priceShouldBe), ...(r.landedCost != null ? { adjustedUnitCost: nativeOf(r, r.landedCost) } : {}) },
         reason: `${r.exceptions.join(', ')}: ${r.reason}. Target ${r.priceRule}. Monthly exposure ${r.monthlyExposure}.${withQty ? ` Quantity follows the vendor (${r.quantity}) in the same adjustment — build with include=["quantity"] for the quantity alone at the current price.` : ''}`, blocked,
-      });
+      }, r);
     }
 
     // Quantity: the primary line follows the vendor's quantity (up or down).
@@ -228,7 +289,7 @@ export function buildContractPlan(i: ContractPlanInput): { rows: PlanRowInput[];
           before: lineBefore(),
           after: { contractID: r.contractId, contractServiceID: r.contractServiceId, serviceID: r.serviceId, effectiveDate: i.effectiveDate, unitChange: change, ...(r.currentPrice != null ? { adjustedUnitPrice: nativeOf(r, r.currentPrice) } : {}), ...(r.currentCost != null ? { adjustedUnitCost: nativeOf(r, r.currentCost) } : {}) },
           reason: `The vendor bills ${r.quantity}; the contract line(s) bill ${r.contractQuantityTotal ?? r.contractQuantity} (${r.sourceInvoice}). Price unchanged.`, blocked: dateBlock(r.contractServiceId, r.contractId),
-        });
+        }, r);
       } else if (delta > 0) {
         // Beyond the bundle's units: the extra seats go on a standalone line next to the bundle.
         const std = r.offeringId != null ? i.standardService(r.offeringId, r.cadence) : null;
@@ -240,7 +301,7 @@ export function buildContractPlan(i: ContractPlanInput): { rows: PlanRowInput[];
           after: { contractID: r.contractId, ...(existing ? { contractServiceID: existing } : {}), serviceID: std, effectiveDate: i.effectiveDate, unitChange: delta, ...(r.priceShouldBe != null ? { adjustedUnitPrice: r4(r.priceShouldBe) } : {}), ...(r.landedCost != null ? { adjustedUnitCost: r4(r.landedCost) } : {}) },
           reason: `The vendor bills ${r.quantity}; the bundle covers ${r.contractQuantityTotal}. Raising the bundle's units would add every other part of it too, so the extra seats are billed standalone.`,
           blocked: std == null ? `no standard ${r.cadence} service for ${r.offering} — run the catalog plan first` : dateBlock(existing, r.contractId),
-        });
+        }, r);
       } else {
         out.push({ meta, action: 'info', entity: 'ContractServiceBundles', targetId: r.contractServiceBundleId, label: `QUANTITY ${where}: bundle has ${r.contractQuantityTotal}, vendor ${r.quantity}`, before: null, after: null,
           reason: 'Fewer vendor seats than bundle units.', blocked: 'reducing a bundle changes every part of it — decide with the customer (build a bundle change by hand)' });
@@ -310,7 +371,7 @@ export function buildContractPlan(i: ContractPlanInput): { rows: PlanRowInput[];
           before: { units: r.contractQuantity, ...(r.currentPrice != null ? { unitPrice: nativeOf(r, r.currentPrice) } : {}) },
           after: { contractID: r.contractId, contractServiceID: r.contractServiceId, serviceID: r.serviceId, effectiveDate: i.effectiveDate, unitChange: -r.contractQuantity },
           reason: `${r.reason}. Only approve once you know it was cancelled (not bought elsewhere).`, blocked: dateBlock(r.contractServiceId, r.contractId),
-        });
+        }, r);
       } else {
         out.push({ meta, action: 'info', entity: 'ContractServiceBundles', targetId: r.contractServiceBundleId, label: `NOT PURCHASED ${where}`, before: null, after: null, reason: r.reason, blocked: 'inside a bundle — review the bundle with the customer' });
       }

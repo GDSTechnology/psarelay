@@ -64,7 +64,14 @@ contract — each line names the **new** quantity (0 removes it); lines not name
 | Change | When | Price |
 |---|---|---|
 | more seats, a new plan or add-on | from today (or `effectiveDate`) — Autotask prorates the rest of the period, and that prorated amount is what is invoiced now (an estimate is shown) | existing lines keep their price; new lines take the catalog price |
-| fewer seats, a line removed | from the **next period start** — no mid-period credit | unchanged |
+| fewer seats, a line removed | from the **next period start** — no part credit; an `effectiveDate` inside a billing month moves to the next one | unchanged |
+
+**Still in a term.** The contract's end date is the term. Reducing or cancelling a line before it never drops what is
+left: the reply gives both amounts and nothing is placed until `termCharge` says which one the user chose.
+`monthly` keeps the line billing until the contract ends (nothing is written); `final_charge` creates one contract charge
+for the remaining months and then ends the line at the next period start. Lines sold month to month (a service named as
+a monthly commitment, or with none) are free to go. A line that isn't billed monthly needs its final charge by hand.
+`endContract` is refused while the contract also bills lines that aren't in the offering catalog.
 
 `action=cancel_subscription { contractId, endContract? }` sets every catalog line to 0 at the next period start and,
 with `endContract: true`, ends the contract the day before.

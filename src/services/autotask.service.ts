@@ -7,6 +7,11 @@
 // deps — only Node 18+ built-in `fetch` via AutotaskHttpClient.
 
 import { resolveAutotaskApiUrl, resolveAutotaskWebUrl } from '../utils/config';
+import { midPeriod } from '../commerce/model.js';
+import { lastPostedFrom } from '../vendors/contract-context.js';
+import { adjustmentReadBack, type QueryFn } from '../vendors/contract-io.js';
+import type { ReadBack } from '../change-plans/execute.js';
+import { clearCode, codesInUse, productCount, tooFew, type ProductCodeRow } from '../utils/product-billing-code.js';
 import { AutotaskHttpClient, QueryFilter, authBlockStatus, rateLimitCooldownSeconds } from './autotask-http';
 import { usageSnapshot, ApiUsageSnapshot } from './http-cache';
 import { maxAttachmentBytes } from './attachment-ingest.js';
@@ -873,13 +878,16 @@ export class AutotaskService {
     }
     // Contacts.isActive is an integer (0 / 1) — a boolean fails the request (HTTP 500).
     const c0 = contact as Record<string, any>;
-    if (c0.isActive !== undefined) c0.isActive = c0.isActive === true || c0.isActive === 1 || c0.isActive === '1' || String(c0.isActive).toLowerCase() === 'true' ? 1 : 0;
+    if (c0.isActive === '') c0.isActive = null;
+    if (c0.isActive != null) c0.isActive = c0.isActive === true || c0.isActive === 1 || c0.isActive === '1' || String(c0.isActive).toLowerCase() === 'true' ? 1 : 0;
     // Enforce the 50-char contact note limit (§6.2); `truncateNote` is an
     // MCP-only opt-in, not an Autotask field, so strip it from the payload.
     const { truncateNote, ...rest } = contact as Record<string, any>;
     const note = normalizeContactNote(rest.note, { truncate: truncateNote === true });
     const payload: Record<string, any> = { ...rest };
     if (note !== undefined) payload.note = note; else delete payload.note;
+    // Autotask refuses a contact without isActive (HTTP 500 "Missing Required Field: isActive"); a new contact is active.
+    if (payload.isActive === undefined || payload.isActive === null) payload.isActive = 1;
     try {
       this.logger.debug('Creating contact:', payload);
       const id = await http.childCreate('Companies', companyID, 'Contacts', payload);
@@ -5476,7 +5484,9 @@ export class AutotaskService {
     const http = await this.ensureClient();
     try {
       this.logger.debug('Creating contract:', contract);
-      const id = await http.create('Contracts', contract);
+      // Autotask refuses a Recurring Service contract (type 7) without a setup fee, even a zero one.
+      const body = Number(contract.contractType) === 7 && (contract as Record<string, unknown>).setupFee == null ? { ...contract, setupFee: 0 } : contract;
+      const id = await http.create('Contracts', body);
       this.logger.info(`Contract created with ID: ${id}`);
       return id;
     } catch (error) {
@@ -5534,17 +5544,74 @@ export class AutotaskService {
     }
   }
 
-  async createContractService(cs: Record<string, any>): Promise<number> {
+  /** Pause between the looks for a contract line that was just added. */
+  private lineReadDelayMs = 1500;
+
+  /**
+   * Add a service line to a contract. POST /ContractServices does not exist (HTML 404, live 2026-12-26): a line is
+   * added by a ContractServiceAdjustment without a line id, which returns no id either. So: check it can be added from
+   * that date, add it, find the new line and what it bills, then set the two writable fields (cost, invoice text).
+   * Everything is read fresh: the mirror can be 30 minutes behind.
+   */
+  async createContractService(cs: Record<string, any>): Promise<{ id: number; effectiveDate: string; note?: string }> {
     const http = await this.ensureClient();
-    try {
-      this.logger.debug('Creating contract service:', cs);
-      const id = await http.create('ContractServices', cs);
-      this.logger.info(`ContractService created with ID: ${id}`);
-      return id;
-    } catch (error) {
-      this.logger.error('Failed to create contract service:', error);
-      throw error;
+    const contractID = Number(cs.contractID), serviceID = Number(cs.serviceID), units = cs.units == null ? 1 : Number(cs.units), unitPrice = cs.unitPrice == null || cs.unitPrice === '' ? NaN : Number(cs.unitPrice);
+    if (!(contractID > 0) || !(serviceID > 0)) throw new Error('contractID and serviceID are required');
+    if (!(units > 0)) throw new Error('units must be more than 0');
+    if (!(unitPrice >= 0)) throw new Error('unitPrice must be 0 or more');
+    const fresh: QueryFn = (entity, filters, o) => http.query(entity, filters as QueryFilter[], { ...o, noCache: true });
+
+    const contract = (await fresh<Record<string, any>>('Contracts', [{ op: 'eq', field: 'id', value: contractID }], { maxRecords: 1 }))[0];
+    if (!contract) throw new Error(`Contract ${contractID} not found`);
+    const name = contract.contractName ? `"${contract.contractName}"` : `Contract ${contractID}`;
+    if (contract.contractType != null && Number(contract.contractType) !== 7) throw new Error(`${name} is not a Recurring Service contract: it can't hold services`);
+    if (contract.status != null && Number(contract.status) === 0) throw new Error(`${name} is inactive`);
+    const start = contract.startDate ? String(contract.startDate).slice(0, 10) : null, end = contract.endDate ? String(contract.endDate).slice(0, 10) : null;
+    // Billing starts on this date, so on a contract that is already running it is never assumed: its start date would back-bill every month since.
+    const effectiveDate = cs.effectiveDate ? String(cs.effectiveDate).slice(0, 10) : start && start >= dayIn(new Date(), defaultTimeZone()) ? start : '';
+    if (!effectiveDate) throw new Error(`effectiveDate is required: ${name} started ${start ?? 'earlier'}. Ask from which date the customer should be billed (YYYY-MM-DD). Nothing was added`);
+    const parsed = new Date(`${effectiveDate}T00:00:00Z`);
+    if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== effectiveDate) throw new Error('effectiveDate must be a date, YYYY-MM-DD');
+    if (start && effectiveDate < start) throw new Error(`effectiveDate ${effectiveDate} is before ${name} starts (${start})`);
+    if (end && effectiveDate > end) throw new Error(`effectiveDate ${effectiveDate} is after ${name} ends (${end}): renew the contract first`);
+
+    const lines = await fresh<{ id: number; serviceID: number }>('ContractServices', [{ op: 'eq', field: 'contractID', value: contractID }], { maxRecords: 500, includeFields: ['id', 'serviceID'] });
+    const existing = lines.find((l) => Number(l.serviceID) === serviceID);
+    if (existing) throw new Error(`Service ${serviceID} is already on contract ${contractID} (line ${existing.id}); change its price or units with autotask_pricing_build_change_plan`);
+    const invoiced = [...(await lastPostedFrom(fresh, lines.map((l) => Number(l.id)), [], effectiveDate)).service.values()].sort().pop();
+    if (invoiced) throw new Error(`${name} is already invoiced through ${invoiced.slice(0, 10)}: pick a later effectiveDate, and bill earlier months as a separate charge. Nothing was added`);
+
+    const mid = midPeriod(start, effectiveDate);
+    if (mid && cs.prorate !== true) {
+      throw new Error(`${effectiveDate} is in the middle of a billing month of ${name} (${mid.start} to ${mid.end}), so Autotask prorates the first bill: ${mid.daysLeft} of ${mid.daysTotal} days, about ${(units * unitPrice * mid.daysLeft / mid.daysTotal).toFixed(2)} for a monthly service. Nothing was added. Ask the user: pass prorate:true to go ahead, or effectiveDate ${mid.next} to start with a full month`);
     }
+
+    const after = { contractID, serviceID, unitChange: units, adjustedUnitPrice: unitPrice, effectiveDate };
+    await http.createWithoutId('ContractServiceAdjustments', after);
+
+    // A new record can take a moment to be readable.
+    let seen: ReadBack | null = null;
+    for (let i = 0; i < 4; i++) {
+      if (i) await new Promise((r) => setTimeout(r, this.lineReadDelayMs));
+      seen = await adjustmentReadBack(fresh, { entity: 'ContractServiceAdjustments', after }, { units: 0 }).catch(() => null);
+      if (seen && 'record' in seen) break;
+    }
+    const line = (await fresh<{ id: number }>('ContractServices', [{ op: 'eq', field: 'contractID', value: contractID }, { op: 'eq', field: 'serviceID', value: serviceID }], { maxRecords: 5, includeFields: ['id'] }).catch(() => []))[0];
+    if (!line) throw new Error(`Autotask accepted the service for contract ${contractID}, but the new line is not readable yet. Check the contract before trying again: do not repeat the call`);
+
+    const extra = { ...(cs.unitCost != null ? { unitCost: cs.unitCost } : {}), ...(cs.invoiceDescription ? { invoiceDescription: cs.invoiceDescription } : {}) };
+    if (Object.keys(extra).length) {
+      try { await http.update('ContractServices', line.id, extra); } catch (error) {
+        throw new Error(`The service WAS added to contract ${contractID} (line ${line.id}); only its cost / invoice text could not be set: ${error instanceof Error ? error.message : String(error)}. Use autotask_update_contract_service, do not add it again`, { cause: error });
+      }
+    }
+    this.logger.info(`ContractService created with ID: ${line.id}`);
+    if (!seen || !('record' in seen)) return { id: line.id, effectiveDate, note: 'Its units and price could not be read back yet: check them on the contract.' };
+    const got = seen.record as { units: number; unitPrice: number | null };
+    if (Math.abs(got.units - units) > 1e-4) throw new Error(`The service WAS added to contract ${contractID} (line ${line.id}), but it shows ${got.units} unit(s) instead of ${units}. Check the contract; do not add it again`);
+    // Not an error: a line starting mid-period can show a part-period price first.
+    if (got.unitPrice != null && Math.abs(got.unitPrice - unitPrice) > 0.005) return { id: line.id, effectiveDate, note: `Its first billing period shows ${got.unitPrice} per unit (a part period?): check it on the contract.` };
+    return { id: line.id, effectiveDate };
   }
 
   async updateContractService(id: number, updates: Record<string, any>): Promise<void> {
@@ -8140,11 +8207,41 @@ export class AutotaskService {
   // (transfer / add / remove) are gated as inventory-movement (confirm:true).
   // =====================================================
 
-  async createProduct(data: Record<string, any>): Promise<number> {
+  /**
+   * Create a product. Autotask requires productBillingCodeID, isActive and isSerialized: a missing code is the one the
+   * products of that category use (see defaultProductBillingCode), the others default to active / not serialized.
+   */
+  async createProduct(data: Record<string, any>): Promise<{ id: number; billingCode?: { id: number; name: string | null; basis: string } }> {
     const http = await this.ensureClient();
-    const id = await http.create('Products', data);
+    const billingCode = data.productBillingCodeID == null || data.productBillingCodeID === '' ? await this.defaultProductBillingCode(data.productCategory) : undefined;
+    const id = await http.create('Products', {
+      ...data, isActive: data.isActive ?? true, isSerialized: data.isSerialized ?? false,
+      ...(billingCode ? { productBillingCodeID: billingCode.id } : {}),
+    });
     this.logger.info(`Product created with ID: ${id}`);
-    return id;
+    return { id, ...(billingCode ? { billingCode } : {}) };
+  }
+
+  /** The billing code active products of the category (or, for a new category, the catalog) clearly use. Throws the choices when they don't agree. */
+  private async defaultProductBillingCode(productCategory?: number | string | null): Promise<{ id: number; name: string | null; basis: string }> {
+    const http = await this.ensureClient();
+    const read = async (filters: QueryFilter[], maxRecords: number) => {
+      const rows = await http.query<ProductCodeRow>('Products', [{ op: 'eq', field: 'isActive', value: true }, ...filters], { includeFields: ['id', 'productBillingCodeID'], maxRecords });
+      const ids = codesInUse(rows).map((u) => u.id);
+      const codes = ids.length ? await http.query<any>('BillingCodes', [{ op: 'in', field: 'id', value: ids.slice(0, 200) }], { includeFields: ['id', 'name', 'isActive'], maxRecords: 200 }) : [];
+      const names = new Map<number, string | null>(codes.filter((c) => c.isActive !== false).map((c) => [Number(c.id), c.name ?? null]));
+      return { uses: codesInUse(rows, (id) => names.has(id)), names };
+    };
+    const inCategory = productCategory != null && productCategory !== '';
+    let found = inCategory ? await read([{ op: 'eq', field: 'productCategory', value: Number(productCategory) }], 2000) : null;
+    let where = 'products in this category';
+    if (!found || tooFew(found.uses)) { found = await read([], 20_000); where /* the whole catalog: rows come oldest first, and old products are coded differently */ = 'products in the catalog'; }
+    const pick = clearCode(found.uses);
+    if (pick) return { id: pick.id, name: found.names.get(pick.id) ?? null, basis: `used by ${pick.products} of ${productCount(found.uses)} ${where}` };
+    const choices = found.uses.slice(0, 8).map((u) => `${u.id} "${found!.names.get(u.id) ?? ''}" (${u.products})`).join(', ');
+    throw new Error('Autotask needs a billing code on every product. Nothing was created. ' + (choices
+      ? `The ${where} don't agree on one, so choose it and pass productBillingCodeID: ${choices}.`
+      : 'Pass productBillingCodeID: a Material Cost Code from Autotask Admin.'));
   }
   async updateProduct(id: number, updates: Record<string, any>): Promise<void> {
     const http = await this.ensureClient();

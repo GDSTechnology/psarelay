@@ -281,7 +281,7 @@ Quotes, quote items, opportunities, invoices, and contracts
 | `autotask_create_contract` | writes | Create a new Contract in Autotask. |
 | `autotask_create_contracts_bulk` | writes | Create multiple contract shells (header records, no service lines) in one call — e.g. onboarding a customer with several location-based contracts. |
 | `autotask_update_contract` | writes | Update an existing Contract in Autotask (PATCH). |
-| `autotask_create_contract_service` | writes | Add a ContractService (service line item) to an existing Contract. |
+| `autotask_create_contract_service` | writes | Add a recurring service line to a running contract, billing `units` × `unitPrice` from effectiveDate. |
 | `autotask_update_contract_service` | writes | Update an existing ContractService line on a Contract. |
 | `autotask_get_contract_service` | read-only | Get a single ContractService line by ID — the service entitlement on a contract (contractID, serviceID, quoteItemID, unitPrice, unitCost, internalDescription, invoiceDescription). |
 | `autotask_search_contract_services` | read-only | Search ContractService lines (service entitlements on contracts). |

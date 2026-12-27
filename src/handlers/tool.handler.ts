@@ -3503,7 +3503,8 @@ export class AutotaskToolHandler {
         await s.updateContract(id, rest); return { result: undefined, message: `Updated ${await nameOf('contract', id)}.` };
       }],
       ['autotask_create_contract_service', async (a) => {
-        const id = await s.createContractService(a); return { result: id, message: `Added ${a.invoiceDescription ? `"${a.invoiceDescription}"` : 'the service'} to ${await nameOf('contract', a.contractID)}.` };
+        const r = await s.createContractService(a);
+        return { result: r.id, message: `Added ${a.invoiceDescription ? `"${a.invoiceDescription}"` : 'the service'} to ${await nameOf('contract', a.contractID)}: ${a.units ?? 1} × ${a.unitPrice} from ${r.effectiveDate}.${r.note ? ` ${r.note}` : ''}` };
       }],
       ['autotask_update_contract_service', async (a) => {
         const { id, ...rest } = a;
@@ -4077,7 +4078,8 @@ export class AutotaskToolHandler {
       }],
       // Product CRUD (full access)
       ['autotask_create_product', async (a) => {
-        const id = await s.createProduct(a); return { result: id, message: `Created product "${a.name ?? id}".` };
+        const { id, billingCode: b } = await s.createProduct(a);
+        return { result: id, message: `Created product "${a.name ?? id}".${b ? ` Billing code: ${b.name ? `"${b.name}" (${b.id})` : b.id}, ${b.basis}.` : ''}` };
       }],
       ['autotask_update_product', async (a) => {
         const { id, ...rest } = a; await s.updateProduct(id, rest); return { result: undefined, message: `Updated ${await nameOf('product', id)}.` };
