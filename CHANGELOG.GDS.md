@@ -29,6 +29,10 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
   posted Autotask accepts the change but leaves that month's record as it was. **Not proven:** that it bills the difference for
   a price change (for a quantity change, billing history shows one charge or credit per posted month). The tools say so: check
   Approve & Post, and bill the difference separately when it is not there.
+- **Accounting is told when a change reaches months that are already posted.** Whatever tool made it (a price, a quantity, a change
+  plan, a raw request), the accounting person gets a To-Do on that customer to run Approve & Post again, a new alert goes out, and
+  the answer says so. Changes to open months tell nobody. **Set up once:** Settings → *Accounting person*, and tick *Approve &
+  Post has to run again* on a notification channel.
 - **Fixed: reports over more than 500 records counted the first 500 again and again** (block hours came out up to ten times too
   high). Autotask needs the record id to find the next page, and these reports didn't ask for it. The id is now always read.
   Block-hour usage, project labour, stock lookup for ticket materials, and the inventory reports were affected.

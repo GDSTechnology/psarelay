@@ -185,6 +185,13 @@ Autotask can't change a contract line's service, and contract price and unit cha
   - More units inside a billing period are prorated by Autotask. The tool names the amount and asks for `prorate:true`.
   - Fewer units start with the next period that has not begun and is not posted, so nothing is credited. Units still in a term need `termCharge`: `monthly` or `final_charge`. Month-to-month services are exempt.
 
+**Accounting is told about posted months.** After every tool call that wrote a contract adjustment (`src/vendors/repost.ts`; also change plans and `autotask_raw_request`), the periods from its date on are checked. When one is already posted, or was billed:
+- the person in the console setting **Accounting person** (`billing.accountingResourceId`, env `MCP_ACCOUNTING_RESOURCE_ID`) gets a To-Do on that customer for the next business day: what changed, which months are posted, and to run Approve & Post again. One per contract and call; the same open To-Do isn't made twice.
+- the alert `billing.repost_needed` goes to the notification channels that ticked it.
+- the tool's answer says it and lists it under `accounting`. With no accounting person set, or when the To-Do could not be made, it asks the user to pass it on.
+
+Changes that only reach open periods tell nobody. If the periods can't be read, accounting is told that too.
+
 **How writes are verified.** `ContractServiceAdjustments` and `ContractServiceBundleAdjustments` are create-only and nothing on them can be queried, so an adjustment can't be read back. The executor verifies it by its *effect*: the line's unit period from the effective date must show the planned units and price.
 - An adjustment written before Autotask shows that period is reported "not verifiable yet". The drift check confirms it later.
 - A re-run sees an applied adjustment by the same effect and doesn't create it twice.

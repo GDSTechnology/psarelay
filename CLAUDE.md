@@ -16,6 +16,9 @@ Workflow defaults (commits, changelog, memory) come from the global `~/.claude/C
   period changes only the periods after it. A POSTED period keeps its record after a price change
   (live). Quantity changes get one correction item (BillingItems subType 14) per posted period, visible in the API only after the next
   Approve & Post; for a price alone none has been seen yet. The API can't post: Approve & Post is website only.
+- **Every adjustment write must reach accounting when it touches posted periods** (user, 2026-12-27): `withAccountingFlag` in the
+  tool handler does it for any tool, from the adjustments noted in the operation scope (vendors/repost.ts). Writes made outside a
+  tool call (background jobs) are NOT covered: call `flagPostedChanges` there.
 - `ContractServiceUnits.price` / `cost` are period TOTALS; yearly lines end in a part period, by days. Period cost follows only
   `adjustedUnitCost`; PATCHing the line's `unitCost` leaves it at the catalog cost.
 - `Contracts` require `timeReportingRequiresStartAndStopTimes` (0 / 1, both in use: ask). Setting a contract inactive keeps its periods.

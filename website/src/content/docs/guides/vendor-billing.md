@@ -37,3 +37,8 @@ A period that is already posted is refused, with its invoice. Choose `postedPeri
 that date anyway; the original invoice stays as it is, and you are told the difference. Autotask may not bill that difference for
 a price change, so check Approve & Post and bill it separately when it is not there. A quantity change does get one charge or
 credit for each posted period.
+
+**Accounting is told.** The correction waits in Approve & Post until someone posts it. So when any tool changes a contract in
+months that are already posted, your accounting person gets a To-Do on that customer to run Approve & Post again, and an alert
+goes out. Set the person in the console under **Settings → Accounting person**, and tick *Approve & Post has to run again* on a
+channel under **Notifications**. Changes to open months tell nobody.

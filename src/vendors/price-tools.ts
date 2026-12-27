@@ -115,7 +115,7 @@ export function priceToolHandlers(s: AutotaskService, getPool: () => Pool | null
       }
       const hash = changeHash(p), summary = `${p.units} × ${p.oldUnitPrice} → ${p.newUnitPrice} from ${p.from} to ${p.periods[p.periods.length - 1]!.end} (${p.periods.length} period${p.periods.length === 1 ? '' : 's'})`;
       const notes = p.notes.length ? ` Note: ${p.notes.join('; ')}.` : '';
-      if (a.dryRun !== false) return { result: { status: 'dry_run', dryRunHash: hash, change: changeView(p), periods: p.periods }, message: `DRY RUN (nothing written): ${name}: ${summary}.${correctionText(p)}${notes} Show this to the user; after they approve, call again with the same input plus dryRun:false, confirm:true and dryRunHash "${hash}".` };
+      if (a.dryRun !== false) return { result: { status: 'dry_run', dryRunHash: hash, change: changeView(p), periods: p.periods }, message: `DRY RUN (nothing written): ${name}: ${summary}.${correctionText(p)}${p.correction ? ' Accounting is told afterwards to run Approve & Post again.' : ''}${notes} Show this to the user; after they approve, call again with the same input plus dryRun:false, confirm:true and dryRunHash "${hash}".` };
       if (a.dryRunHash !== hash) return { result: { status: a.dryRunHash ? 'stale' : 'dry_run_needed', change: changeView(p) }, message: `Nothing was written: ${a.dryRunHash ? `${name} or the request changed since the dry run` : 'pass the dryRunHash of the dry run the user approved'}. Do a new dry run and show it to the user.` };
 
       const done = await applyPriceChange(http, q, changeFields(p), priceMeta(p), s.lineReadDelayMs);
