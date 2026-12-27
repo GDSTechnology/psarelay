@@ -13,7 +13,14 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
-## Unreleased — 2026-12-26 — Creating products, contacts, contracts and services
+## Unreleased — 2026-12-27 — Updating contract services
+
+- **Fixed: changing the cost or invoice text of a service on a contract** failed with a 405: Autotask accepts the update only
+  under the contract. This affected `autotask_update_contract_service`, the last step of
+  `autotask_create_contract_service` (the service itself was added), and the cost and wording rows of change plans.
+- A service just added to a contract is read into the local copy on the next sync, not only at the hourly refresh.
+
+## v6.49.0 — 2026-12-26 — Creating products, contacts, contracts and services
 
 - **Fixed:** `autotask_create_product` failed with "Value does not exist for the required field productBillingCodeID":
   Autotask requires a billing code and the tool didn't offer it. Left out, it is now the code at least 80% of the active

@@ -9,7 +9,7 @@
 import { resolveAutotaskApiUrl, resolveAutotaskWebUrl } from '../utils/config';
 import { midPeriod } from '../commerce/model.js';
 import { lastPostedFrom } from '../vendors/contract-context.js';
-import { adjustmentReadBack, type QueryFn } from '../vendors/contract-io.js';
+import { adjustmentReadBack, updateContractLine, type QueryFn } from '../vendors/contract-io.js';
 import type { ReadBack } from '../change-plans/execute.js';
 import { clearCode, codesInUse, productCount, tooFew, type ProductCodeRow } from '../utils/product-billing-code.js';
 import { AutotaskHttpClient, QueryFilter, authBlockStatus, rateLimitCooldownSeconds } from './autotask-http';
@@ -5599,9 +5599,11 @@ export class AutotaskService {
     const line = (await fresh<{ id: number }>('ContractServices', [{ op: 'eq', field: 'contractID', value: contractID }, { op: 'eq', field: 'serviceID', value: serviceID }], { maxRecords: 5, includeFields: ['id'] }).catch(() => []))[0];
     if (!line) throw new Error(`Autotask accepted the service for contract ${contractID}, but the new line is not readable yet. Check the contract before trying again: do not repeat the call`);
 
+    getShadowRuntime()?.sync.markDirty('ContractServices', line.id); // the adjustment's answer doesn't name the line
+
     const extra = { ...(cs.unitCost != null ? { unitCost: cs.unitCost } : {}), ...(cs.invoiceDescription ? { invoiceDescription: cs.invoiceDescription } : {}) };
     if (Object.keys(extra).length) {
-      try { await http.update('ContractServices', line.id, extra); } catch (error) {
+      try { await updateContractLine(http, 'ContractServices', line.id, extra, contractID); } catch (error) {
         throw new Error(`The service WAS added to contract ${contractID} (line ${line.id}); only its cost / invoice text could not be set: ${error instanceof Error ? error.message : String(error)}. Use autotask_update_contract_service, do not add it again`, { cause: error });
       }
     }
@@ -5618,7 +5620,7 @@ export class AutotaskService {
     const http = await this.ensureClient();
     try {
       this.logger.debug(`Updating contract service ${id}:`, updates);
-      await http.update('ContractServices', id, updates);
+      await updateContractLine(http, 'ContractServices', id, updates);
       this.logger.info(`ContractService ${id} updated successfully`);
     } catch (error) {
       this.logger.error(`Failed to update contract service ${id}:`, error);

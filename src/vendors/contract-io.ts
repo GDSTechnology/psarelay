@@ -105,3 +105,17 @@ export async function adjustmentReadBack(q: QueryFn, row: Pick<PlanRow, 'entity'
   if (!u) return { unverifiable: `line ${lineId} has no unit period on or after ${day(String(a.effectiveDate))} yet` };
   return { record: { units: u.units, unitPrice: u.unitPrice }, expect: adjustmentExpect(row, snap), lineId };
 }
+
+/** Contract lines are updated only under their contract: PATCH /ContractServices is a 404 and PUT a 405 (live, 2026-12-27). */
+const LINE_CHILD: Record<string, string> = { ContractServices: 'Services', ContractServiceBundles: 'ServiceBundles' };
+export const isContractLine = (entity: string): boolean => entity in LINE_CHILD;
+export interface LineHttp {
+  get(entity: string, id: number): Promise<unknown>;
+  childUpdate(parent: string, parentId: number, child: string, id: number, body: Record<string, unknown>): Promise<void>;
+}
+/** Update a contract line (cost, invoice text). Its contract is looked up when not given. */
+export async function updateContractLine(http: LineHttp, entity: string, id: number, fields: Record<string, unknown>, contractID?: number): Promise<void> {
+  const parent = contractID ?? Number(((await http.get(entity, id)) as { contractID?: unknown } | null)?.contractID ?? NaN);
+  if (!(parent > 0)) throw new Error(`Contract line ${id} not found (${entity}): nothing was changed`);
+  await http.childUpdate('Contracts', parent, LINE_CHILD[entity]!, id, fields);
+}

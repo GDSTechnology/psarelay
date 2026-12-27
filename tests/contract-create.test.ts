@@ -3,6 +3,7 @@ import { midPeriod } from '../src/commerce/model';
 import { TOOL_DEFINITIONS } from '../src/handlers/tool.definitions';
 import { AutotaskService } from '../src/services/autotask.service';
 import { Logger } from '../src/utils/logger';
+import { createEntityIO } from '../src/vendors/catalog-tools';
 import { classifyRisk, requiresExplicitConfirmation } from '../src/utils/risk';
 
 const service = (http: Record<string, any>) => {
@@ -49,7 +50,7 @@ describe('createContractService', () => {
         }
         return { id: null, response: null };
       }),
-      update: jest.fn(async (_e: string, _id: number, _f: any) => undefined),
+      childUpdate: jest.fn(async (..._a: any[]): Promise<void> => undefined),
     };
     const s = service(h); (s as any).lineReadDelayMs = 1;
     return { h, add: (args: Record<string, any> = {}) => s.createContractService({ ...ARGS, ...args }) };
@@ -60,7 +61,7 @@ describe('createContractService', () => {
     expect(await add({ units: 3 })).toEqual({ id: 77, effectiveDate: '2026-12-01' });
     expect(h.create).not.toHaveBeenCalled();
     expect(h.createWithoutId.mock.calls).toEqual([['ContractServiceAdjustments', { contractID: 5, serviceID: 125, unitChange: 3, adjustedUnitPrice: 190, effectiveDate: '2026-12-01' }]]);
-    expect(h.update).toHaveBeenCalledWith('ContractServices', 77, { unitCost: 140, invoiceDescription: 'Kiosks' });
+    expect(h.childUpdate.mock.calls).toEqual([['Contracts', 5, 'Services', 77, { unitCost: 140, invoiceDescription: 'Kiosks' }]]); // PATCH /ContractServices is a 404
     expect(h.query.mock.calls.every((c) => c[2]?.noCache === true)).toBe(true); // never the mirror
   });
 
@@ -116,7 +117,7 @@ describe('createContractService', () => {
   test('wrong units, a missing line, or a failed cost update says not to add it again; a part-period price is only a note', async () => {
     await expect(tenant({ shows: { units: 2 } }).add()).rejects.toThrow(/WAS added.*2 unit\(s\) instead of 1.*do not add it again/);
     await expect(tenant({ hidden: true }).add()).rejects.toThrow(/do not repeat/);
-    const t = tenant(); t.h.update.mockRejectedValueOnce(new Error('boom'));
+    const t = tenant(); t.h.childUpdate.mockRejectedValueOnce(new Error('boom'));
     await expect(t.add()).rejects.toThrow(/WAS added.*line 77.*do not add it again/);
     expect((await tenant({ shows: { price: 95 } }).add()).note).toMatch(/95 per unit/);
   });
@@ -129,4 +130,29 @@ test('a new contact is active unless the caller says otherwise (Autotask refuses
   await s.createContact({ companyID: 7, firstName: 'A', lastName: 'B', isActive: false } as any);
   await s.createContact({ companyID: 7, firstName: 'A', lastName: 'B', isActive: null } as any);
   expect(childCreate.mock.calls.map((c: any[]) => c[3].isActive)).toEqual([1, 0, 1]);
+});
+
+describe('updating a contract line goes through its contract', () => {
+  const http = (contractID: number | null = 5) => ({
+    get: jest.fn(async (_e: string, _id: number) => (contractID == null ? null : { id: 77, contractID })), update: jest.fn(),
+    childUpdate: jest.fn(async (..._a: any[]): Promise<void> => undefined),
+  });
+  test('autotask_update_contract_service: the contract is looked up; an unknown line changes nothing', async () => {
+    const h = http();
+    await service(h).updateContractService(77, { unitCost: 3 });
+    expect(h.childUpdate.mock.calls).toEqual([['Contracts', 5, 'Services', 77, { unitCost: 3 }]]);
+    expect(h.update).not.toHaveBeenCalled();
+    const none = http(null);
+    await expect(service(none).updateContractService(77, { unitCost: 3 })).rejects.toThrow(/not found.*nothing was changed/);
+    expect(none.childUpdate).not.toHaveBeenCalled();
+  });
+  test('change plans (cost, invoice wording): services and bundles use it, other records do not', async () => {
+    const h = http();
+    const io = await createEntityIO({ httpClient: async () => h } as any);
+    await io.update('ContractServices', 77, { unitCost: 3 });
+    await io.update('ContractServiceBundles', 78, { invoiceDescription: 'x' });
+    await io.update('Services', 9, { unitCost: 1 });
+    expect(h.childUpdate.mock.calls.map((c) => c.slice(0, 4))).toEqual([['Contracts', 5, 'Services', 77], ['Contracts', 5, 'ServiceBundles', 78]]);
+    expect(h.update.mock.calls).toEqual([['Services', 9, { unitCost: 1 }]]);
+  });
 });

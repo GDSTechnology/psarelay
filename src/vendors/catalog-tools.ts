@@ -5,6 +5,7 @@
 
 import type { Pool } from 'pg';
 import type { AutotaskService } from '../services/autotask.service.js';
+import { getShadowRuntime } from '../db/shadow-runtime.js';
 import type { CallerContext } from '../types/context.js';
 import { VendorStore } from './store.js';
 import { PriceStore, perOf, pricesFromInvoices } from './prices.js';
@@ -14,7 +15,7 @@ import { PolicyStore } from './policy.js';
 import { NoticeStore, rowsAwaitingNotice } from './notices.js';
 import { executePlan, type EntityIO } from '../change-plans/execute.js';
 import { inChunks } from './contract-context.js';
-import { ADJUSTMENTS, adjustmentAlreadyApplied, adjustmentReadBack, adjustmentSnapshot, unitsOn, type LineKind, type QueryFn, type UnitPeriod } from './contract-io.js';
+import { ADJUSTMENTS, adjustmentAlreadyApplied, adjustmentReadBack, adjustmentSnapshot, isContractLine, unitsOn, updateContractLine, type LineKind, type QueryFn, type UnitPeriod } from './contract-io.js';
 
 type Result = { result: unknown; message: string };
 type H = (a: Record<string, any>, ctx: CallerContext) => Promise<Result>;
@@ -53,7 +54,7 @@ export async function createEntityIO(s: AutotaskService): Promise<EntityIO & { u
       query,
       unitsOn: (lineId, date, kind = 'service') => unitsOn(query, kind, lineId, date),
       get: byId,
-      update: async (entity, id, fields) => { await http.update(entity, id, fields); },
+      update: async (entity, id, fields) => { await (isContractLine(entity) ? updateContractLine(http, entity, id, fields) : http.update(entity, id, fields)); },
       // A contract charge is created under its contract (POST /Contracts/{id}/Charges).
       // An adjustment's create answers without an itemId (verified live): it is verified by its effect, so 0 = "no id".
       create: async (entity, fields) => (entity === 'ContractCharges' ? http.childCreate('Contracts', Number(fields.contractID), 'Charges', fields)
@@ -91,7 +92,13 @@ export async function createEntityIO(s: AutotaskService): Promise<EntityIO & { u
       // An adjustment depends on the line's CURRENT units and price (the period before it takes effect).
       snapshot: async (row) => (ADJUSTMENTS[row.entity] ? adjustmentSnapshot(query, row) : null),
       readBack: async (row, id, snap) => {
-        if (ADJUSTMENTS[row.entity]) return adjustmentReadBack(query, row, snap);
+        const adj = ADJUSTMENTS[row.entity];
+        if (adj) {
+          const seen = await adjustmentReadBack(query, row, snap);
+          // The adjustment's answer names no line, so the local copy has to be told which one is new or changed.
+          if (seen && 'lineId' in seen && seen.lineId != null) getShadowRuntime()?.sync.markDirty(adj.line, Number(seen.lineId));
+          return seen;
+        }
         // Orders: check the identifying fields only — Autotask normalises others (phone formats, rich-text
         // descriptions), which would read as "not applied" although the record is right.
         const keys = VERIFY_KEYS[row.entity];

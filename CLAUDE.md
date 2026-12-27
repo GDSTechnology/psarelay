@@ -8,6 +8,9 @@ Workflow defaults (commits, changelog, memory) come from the global `~/.claude/C
 
 - **Services are added to a contract only by a `ContractServiceAdjustment` without a line id**: `POST /ContractServices` is an
   HTML 404. Never default its `effectiveDate` to the contract start on a running contract (back-bills every month since).
+  Adding one worked live 2026-12-27 (12 unit periods appeared at once, cost taken from the catalog service).
+- **Contract lines are updated only with `PATCH /Contracts/{id}/Services`** (live, 2026-12-27): `PATCH /ContractServices` is a
+  404 and `PUT` a 405. Use `updateContractLine` (vendors/contract-io.ts). Bundles use `/ServiceBundles`, not yet tried live.
 - **A change inside a billing month is prorated by Autotask, up (part charge) or down (part credit).** Billing months count
   from the contract start (`midPeriod` in commerce/model.ts). Say so before anyone approves.
   Never credit a part month: reductions and cancellations start at the next period (`reductionDate`). Moving a line to
