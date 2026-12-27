@@ -113,6 +113,7 @@ question. On the short list it starts with about 35 everyday tools (tickets, tim
 **one eighth** of that, and finds the rest when it needs them:
 
 - `autotask_find_tools`: say what you need ("move a ticket to another company") and get the matching tools.
+- `autotask_run_lookup`: runs any of them that only reads. Marked read-only, so Copilot shouldn't ask you to confirm a lookup.
 - `autotask_execute_tool`: runs any of them, with the same confirmations and the same permissions as a direct call.
 
 Replies also leave out fields that have no value, which makes a ticket about 30% smaller. Nothing is switched off.

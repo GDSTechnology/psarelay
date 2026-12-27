@@ -2,7 +2,7 @@
 // look at a ticket card.
 //
 // The full list (340+ tools) costs an AI client that loads it whole about 100,000 tokens before the first question.
-// The short list is the everyday tools plus autotask_find_tools / autotask_execute_tool, which reach all the others.
+// The short list is the everyday tools plus autotask_find_tools / autotask_run_lookup / autotask_execute_tool, which reach all the others.
 // It is chosen per connection: automations call tools by name and must keep the full list.
 //   1. The address: /mcp?tools=short (or ?tools=full).
 //      Copilot and VS Code get it unless the address says full: they can't take the full list (VS Code: at most 128

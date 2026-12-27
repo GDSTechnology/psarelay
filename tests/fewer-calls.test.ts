@@ -13,6 +13,7 @@ import { isAutomation, leanReply, toolListMode, toolListParam, withoutEmpty } fr
 import { getImpersonationResourceId, runWithRequestContext } from '../src/utils/request-context';
 import { searchTools } from '../src/utils/tool-search';
 import { rememberClient } from '../src/services/usage';
+import { isLookupTool, isWriteTool } from '../src/admin/tool-gate';
 import { Logger } from '../src/utils/logger';
 
 const logger = new Logger('error');
@@ -231,6 +232,45 @@ describe('autotask_execute_tool runs the tool with its own guards', () => {
     expect(JSON.parse((await exec(h, 'autotask_list_category_tools', '{"category":"contacts"}')).content[0].text).data.length).toBeGreaterThan(0);
     for (const [t, a] of [['autotask_execute_tool', {}], ['', {}], ['autotask_whoami', '{bad']] as const) expect((await exec(h, t, a)).isError).toBe(true);
     expect((await exec(h, 'autotask_nope', {})).content[0].text).toContain('Unknown tool: autotask_nope');
+  });
+});
+
+describe('autotask_run_lookup runs lookups only', () => {
+  const REVIEWED = ['backfill_history', 'change_plan_revert', 'contract_plan_move_lines', 'delete_task', 'get_complete_project_context', 'merge_dependency_inventory', 'merge_discover', 'merge_verify', 'pricing_build_change_plan', 'reconcile_check_sync_drift'].map((n) => `autotask_${n}`);
+  const run = (h: any, toolName: any, args: any = {}) => h.callTool('autotask_run_lookup', { toolName, arguments: args });
+  test('is marked read-only; a lookup answers as a direct call does', async () => {
+    expect(TOOL_DEFINITIONS.find((t) => t.name === 'autotask_run_lookup')?.annotations).toMatchObject({ readOnlyHint: true });
+    const h = handler();
+    const direct = await h.callTool('autotask_list_category_tools', { category: 'contacts' });
+    expect((await run(h, 'autotask_list_category_tools', { category: 'contacts' })).content[0].text).toBe(direct.content[0].text);
+  });
+  test('no tool that can write gets through, confirm or not', async () => {
+    const h = handler();
+    const dispatch = jest.spyOn(h as any, 'dispatchToolCall');
+    const writers = TOOL_DEFINITIONS.filter((t) => isWriteTool(t.name) || (t.annotations as any)?.readOnlyHint !== true).map((t) => t.name);
+    expect(writers).toEqual(expect.arrayContaining(['autotask_raw_request', 'autotask_find_or_create_contact', 'autotask_update_ticket', 'autotask_bulk_inactivate', 'autotask_execute_tool', 'autotask_change_plan_execute']));
+    for (const w of [...writers, 'autotask_run_lookup']) {
+      expect(isLookupTool(w)).toBe(false);
+      const r = await run(h, w, { confirm: true, toolName: 'autotask_update_ticket' });
+      expect([w, r.isError, /is not a lookup/.test(r.content[0].text)]).toEqual([w, true, true]);
+    }
+    expect(dispatch.mock.calls.every((c) => c[0] === 'autotask_run_lookup')).toBe(true); // the named tool never ran
+  });
+  // Named like a change, marked read-only: each was checked by hand to write nothing to Autotask. Check a new one before adding it.
+  test('write-sounding names among the lookups are the reviewed ones', () => {
+    const verb = /_(create|update|delete|add|remove|set|log|complete|apply|move|start|close|build|extend|link|assign|approve|post|execute|merge|sync|bulk|revert|import|backfill)(_|$)/;
+    expect(TOOL_DEFINITIONS.filter((t) => isLookupTool(t.name) && verb.test(t.name)).map((t) => t.name).sort()).toEqual(REVIEWED);
+  });
+  test('unusable requests explain themselves', async () => {
+    const h = handler();
+    expect((await run(h, 'autotask_nope')).content[0].text).toContain('Unknown tool: autotask_nope');
+    for (const [t, a] of [[undefined, {}], ['autotask_whoami', '{bad'], ['autotask_whoami', [1]]] as const) expect((await run(h, t, a)).isError).toBe(true);
+  });
+  test('find_tools says which one to use', async () => {
+    const r = JSON.parse((await handler().callTool('autotask_find_tools', { query: 'company holidays', limit: 15 })).content[0].text);
+    const by = new Map(r.data.map((t: any) => [t.name, t.runWith]));
+    expect(by.get('autotask_list_holidays')).toBe('autotask_run_lookup');
+    expect(by.get('autotask_create_holiday')).toBe('autotask_execute_tool');
   });
 });
 

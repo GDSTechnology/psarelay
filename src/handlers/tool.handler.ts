@@ -144,7 +144,7 @@ import {
 import { settingValue, tenantCompanyDefaults } from '../admin/settings.js';
 import { withCompanyDefaults } from '../utils/company-defaults.js';
 import { TOOL_DEFINITIONS, TOOL_CATEGORIES, META_TOOLS, EVERYDAY_TOOLS } from './tool.definitions.js';
-import { toolBlockReason, toolListed, toolLockedReason } from '../admin/tool-gate.js';
+import { isLookupTool, toolBlockReason, toolListed, toolLockedReason } from '../admin/tool-gate.js';
 import { runToolCall, noteToolAudit, noteRawRequest } from '../services/call-log.js';
 import { identifyCall } from '../services/usage.js';
 import { buildTicketCard } from './card.builder.js';
@@ -4525,12 +4525,19 @@ export class AutotaskToolHandler {
         const limit = Math.min(Math.max(Math.floor(Number(a.limit)) || 5, 1), 15);
         const group = (n: string) => Object.entries(TOOL_CATEGORIES).find(([, c]) => c.tools.includes(n))?.[0] ?? '';
         const found = searchTools(TOOL_DEFINITIONS.filter((t) => !META_TOOLS.includes(t.name) && toolListed(t.name)), query, limit, group)
-          .map((t) => { const locked = toolLockedReason(t.name); return { ...t, group: group(t.name), ...(locked ? { locked: true, description: `${locked} — ${t.description}` } : {}) }; });
+          .map((t) => { const locked = toolLockedReason(t.name); return { ...t, group: group(t.name), runWith: isLookupTool(t.name) ? 'autotask_run_lookup' : 'autotask_execute_tool', ...(locked ? { locked: true, description: `${locked} — ${t.description}` } : {}) }; });
         return { result: found, message: found.length
-          ? `${found.length} tool(s) for "${query}", best match first. Run one with autotask_execute_tool { toolName, arguments }.`
+          ? `${found.length} tool(s) for "${query}", best match first. Run one with the tool in its runWith: { toolName, arguments }.`
           : `No tool matches "${query}". Try other words, or autotask_list_categories to browse the groups.` };
       }],
-      // Reached only when callTool could not unwrap it (see unwrapExecuteTool): say what is wrong with the request.
+      // Both are reached only when callTool could not unwrap them (see unwrapExecuteTool): say what is wrong with the request.
+      ['autotask_run_lookup', async (a) => {
+        const tool = typeof a.toolName === 'string' ? a.toolName : '';
+        if (!tool) throw new Error('autotask_run_lookup needs "toolName" (a tool name) and "arguments" (an object).');
+        if (!TOOL_DEFINITIONS.some((t) => t.name === tool)) throw new Error(`Unknown tool: ${tool}. Find the right name with autotask_find_tools.`);
+        if (!isLookupTool(tool)) throw new Error(`${tool} is not a lookup, so autotask_run_lookup won't run it. Nothing was done. Use autotask_execute_tool.`);
+        throw new Error('"arguments" must be an object.');
+      }],
       ['autotask_execute_tool', async (a) => {
         if (a.toolName === 'autotask_execute_tool') throw new Error('Cannot recursively execute autotask_execute_tool');
         throw new Error('autotask_execute_tool needs "toolName" (a tool name) and "arguments" (an object).');
@@ -4767,12 +4774,14 @@ export class AutotaskToolHandler {
   }
 
   /**
-   * autotask_execute_tool { toolName, arguments } IS a call of that tool: same confirmation, permission, raw-request,
+   * autotask_execute_tool / autotask_run_lookup { toolName, arguments } IS a call of that tool: same confirmation, permission, raw-request,
    * act-as-the-person, idempotency and audit handling. It used to run the inner handler directly, so a delete needed
    * no confirm and a signed-in person's write went out as the API user. Null = not such a call, or not a usable one.
    */
   private unwrapExecuteTool(name: string, args: Record<string, any>): { name: string; args: Record<string, any> } | null {
-    if (name !== 'autotask_execute_tool' || typeof args?.toolName !== 'string' || !args.toolName || args.toolName === name) return null;
+    if ((name !== 'autotask_execute_tool' && name !== 'autotask_run_lookup') || typeof args?.toolName !== 'string' || !args.toolName || args.toolName === name) return null;
+    // Clients run autotask_run_lookup without asking the person, so it must never reach a tool that writes.
+    if (name === 'autotask_run_lookup' && !isLookupTool(args.toolName)) return null;
     let inner: unknown = args.arguments ?? {};
     if (typeof inner === 'string') { try { inner = inner.trim() ? JSON.parse(inner) : {}; } catch { return null; } } // some clients send the object as text
     if (!inner || typeof inner !== 'object' || Array.isArray(inner)) return null;

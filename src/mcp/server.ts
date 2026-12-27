@@ -597,9 +597,10 @@ Some connections start with a short list (the everyday tools), and with LAZY_LOA
 - **autotask_find_tools** - Say what you need in a few words; answers the matching tools with their full schemas
 - **autotask_list_categories** - List all available tool categories with descriptions and tool counts
 - **autotask_list_category_tools** - Get full tool schemas for a specific category
-- **autotask_execute_tool** - Execute any tool by name with arguments
+- **autotask_run_lookup** - Run any read-only tool by name with arguments
+- **autotask_execute_tool** - Execute any tool by name with arguments (changes)
 
-When no listed tool fits, call autotask_find_tools before saying something can't be done, then autotask_execute_tool to run what it found. A tool run that way asks for the same confirmations as a direct call.
+When no listed tool fits, call autotask_find_tools before saying something can't be done, then run what it found: autotask_run_lookup for lookups, autotask_execute_tool for changes. A tool run that way asks for the same confirmations as a direct call.
 
 ## Available Tools:
 Several hundred tools in categories (tickets, time, projects and tasks, companies and contacts, service calls,

@@ -94,6 +94,7 @@ interactive assistants show the message to the human first.
 `autotask_execute_tool` is a call of the tool it names: put `confirm`, `dryRun` and an `idempotencyKey` where that
 tool expects them (inside `arguments`; `_context` may stay outside). Confirmation, permissions, raw-request rules and
 acting as the signed-in person apply exactly as in a direct call, and the reply is that tool's reply.
+`autotask_run_lookup` is the same for tools that only read; it refuses any tool that can change something.
 
 ## Fewer tokens and calls
 

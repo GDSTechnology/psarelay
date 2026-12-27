@@ -8,7 +8,7 @@ import { settingValue } from './settings.js';
 import { lockedReason, moduleOf, planWriteLock } from '../entitlements/index.js';
 
 /** Discovery / routing meta-tools are never switched off — agents need them to see what is available. */
-const ALWAYS_ON = new Set(['autotask_list_categories', 'autotask_list_category_tools', 'autotask_execute_tool', 'autotask_find_tools', 'autotask_router', 'autotask_test_connection', 'autotask_whoami', 'autotask_report_gap']); // a missing capability can always be reported
+const ALWAYS_ON = new Set(['autotask_list_categories', 'autotask_list_category_tools', 'autotask_execute_tool', 'autotask_run_lookup', 'autotask_find_tools', 'autotask_router', 'autotask_test_connection', 'autotask_whoami', 'autotask_report_gap']); // a missing capability can always be reported
 
 // Name shapes that write even when the name prefix looks like a read
 // (e.g. autotask_find_or_create_contact).
@@ -26,6 +26,9 @@ export function isWriteTool(name: string): boolean {
   if (READS_DESPITE_NAME.has(name) || readOnlyHint.get(name)) return false;
   return isMutatingTool(name) || WRITE_VERB.test(name.replace(/^autotask/, ''));
 }
+
+/** What autotask_run_lookup may run: tools marked read-only (clients already run those without asking). Unknown tools are not. */
+export const isLookupTool = (name: string): boolean => readOnlyHint.get(name) === true && name !== 'autotask_run_lookup' && !isWriteTool(name);
 
 /** Changes nothing in Autotask (refreshes the local mirror by reading). */
 const READS_DESPITE_NAME = new Set(['autotask_shadow_sync']);

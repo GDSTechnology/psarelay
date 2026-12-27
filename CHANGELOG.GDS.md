@@ -13,7 +13,14 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
-## Unreleased — 2026-12-27 — Contract milestones, and Copilot / VS Code tool limits
+## Unreleased — 2026-12-27 — Lookups without a Confirm in Copilot
+
+- **New `autotask_run_lookup`**: runs any read-only tool by name. On the short tool list, Microsoft 365 Copilot asked "Confirm"
+  before every lookup that isn't an everyday tool, because `autotask_execute_tool` can also write. The new tool is marked
+  read-only and refuses every tool that can change something, so writes keep their confirmation.
+- `autotask_find_tools` says which of the two to use for each match (`runWith`).
+
+## v6.49.2 — 2026-12-27 — Contract milestones, and Copilot / VS Code tool limits
 
 - **Fixed: contract milestones could not be updated or created.** `autotask_update_contract_milestone` failed with a 405 and
   `autotask_create_contract_milestone` used an address that doesn't exist: Autotask writes milestones only under their

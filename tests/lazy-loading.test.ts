@@ -70,7 +70,7 @@ describe('Lazy Loading - Tool Handler', () => {
     const service = new AutotaskService(mockConfig, mockLogger);
     const handler = new AutotaskToolHandler(service, mockLogger, true);
     const tools = await handler.listTools();
-    expect(tools.length).toBe(5);
+    expect(tools.length).toBe(6);
     expect(tools.map(t => t.name)).toContain('autotask_find_tools');
     const names = tools.map(t => t.name);
     expect(names).toContain('autotask_list_categories');
