@@ -6135,7 +6135,7 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
   },
   {
     name: 'autotask_find_tools',
-    description: 'Find tools by what they do. Use when no listed tool fits the task: many more exist than some connections list. Answers the best matches with their full input schemas; run one with autotask_execute_tool.',
+    description: 'Find tools by what they do. Use when no listed tool fits the task: many more exist than some connections list. Answers the best matches with their full input schemas and runWith: the tool to run each one with (autotask_run_lookup for lookups, autotask_execute_tool for changes).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -6146,8 +6146,21 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
     }
   },
   {
+    name: 'autotask_run_lookup',
+    description: 'Run any Autotask tool that only reads (get, search, list, report), by name. Use after autotask_find_tools for lookups. Refuses tools that change something: those go through autotask_execute_tool.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        toolName: { type: 'string', description: 'The read-only tool to run (e.g., "autotask_list_holidays")' },
+        arguments: { type: 'object', description: 'Arguments to pass to the tool' }
+      },
+      required: ['toolName']
+    },
+    annotations: { title: 'Run a lookup', readOnlyHint: true }
+  },
+  {
     name: 'autotask_execute_tool',
-    description: 'Execute any Autotask tool by name, with the same checks and confirmations as calling it directly. Use after finding the tool with autotask_find_tools or autotask_list_category_tools.',
+    description: 'Execute any Autotask tool by name, with the same checks and confirmations as calling it directly. For lookups use autotask_run_lookup instead (no approval needed). Use after finding the tool with autotask_find_tools or autotask_list_category_tools.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -7322,14 +7335,14 @@ for (const t of TOOL_DEFINITIONS) {
 }
 
 /** Discovery tools: always enough to reach every other tool. LAZY_LOADING lists only these. */
-export const META_TOOLS = ['autotask_find_tools', 'autotask_execute_tool', 'autotask_list_categories', 'autotask_list_category_tools', 'autotask_router'];
+export const META_TOOLS = ['autotask_find_tools', 'autotask_run_lookup', 'autotask_execute_tool', 'autotask_list_categories', 'autotask_list_category_tools', 'autotask_router'];
 
 /**
  * The short tool list (utils/connection-mode.ts): what a technician or dispatcher asks for on an ordinary day.
  * Everything else is found with autotask_find_tools. Kept small on purpose: a test holds it to a token budget.
  */
 export const EVERYDAY_TOOLS = [
-  'autotask_find_tools', 'autotask_execute_tool', 'autotask_whoami', 'autotask_report_gap',
+  'autotask_find_tools', 'autotask_run_lookup', 'autotask_execute_tool', 'autotask_whoami', 'autotask_report_gap',
   'autotask_get_my_day', 'autotask_search_tickets', 'autotask_get_ticket_by_number', 'autotask_get_ticket_details', 'autotask_search_ticket_notes',
   'autotask_create_ticket', 'autotask_update_ticket', 'autotask_add_ticket_update', 'autotask_start_work_on_ticket',
   'autotask_log_my_time', 'autotask_search_time_entries',

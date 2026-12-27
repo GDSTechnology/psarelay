@@ -486,6 +486,7 @@ Tools for clients and operators: discovery, the mirror, backpressure, requests.
 | `autotask_list_categories` | read-only | List available tool categories. |
 | `autotask_list_category_tools` | read-only | List tools in a specific category with full schemas. |
 | `autotask_find_tools` | read-only | Find tools by what they do. |
+| `autotask_run_lookup` | read-only | Run any Autotask tool that only reads (get, search, list, report), by name. |
 | `autotask_execute_tool` | writes | Execute any Autotask tool by name, with the same checks and confirmations as calling it directly. |
 | `autotask_router` | read-only | Intelligent tool router - describe what you want to do and get the right tool suggestion with pre-filled parameters. |
 | `autotask_raw_request` | writes | Escape hatch for Autotask REST endpoints not yet wrapped by a typed tool. |
