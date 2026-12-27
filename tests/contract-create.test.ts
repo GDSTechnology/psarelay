@@ -20,11 +20,13 @@ test('every tool behind the confirmation gate declares confirm', () => {
 test('a recurring contract gets setupFee 0 and any other type estimatedRevenue 0 when none is given; given values are kept', async () => {
   const create = jest.fn(async () => 9);
   const s = service({ create });
-  await s.createContract({ contractType: 7 } as any);
-  await s.createContract({ contractType: 7, setupFee: 25 } as any);
-  await s.createContract({ contractType: 1 } as any);
-  await s.createContract({ contractType: 1, estimatedRevenue: 900 } as any);
-  expect(create.mock.calls.map((c: any[]) => c[1])).toEqual([{ contractType: 7, setupFee: 0 }, { contractType: 7, setupFee: 25 }, { contractType: 1, estimatedRevenue: 0 }, { contractType: 1, estimatedRevenue: 900 }]);
+  await s.createContract({ contractType: 7, timeReportingRequiresStartAndStopTimes: 0 } as any);
+  await s.createContract({ contractType: 7, timeReportingRequiresStartAndStopTimes: 0, setupFee: 25 } as any);
+  await s.createContract({ contractType: 1, timeReportingRequiresStartAndStopTimes: 0 } as any);
+  await s.createContract({ contractType: 1, timeReportingRequiresStartAndStopTimes: 0, estimatedRevenue: 900 } as any);
+  expect(create.mock.calls.map((c: any[]) => c[1])).toEqual([{ contractType: 7, timeReportingRequiresStartAndStopTimes: 0, setupFee: 0 }, { contractType: 7, timeReportingRequiresStartAndStopTimes: 0, setupFee: 25 }, { contractType: 1, timeReportingRequiresStartAndStopTimes: 0, estimatedRevenue: 0 }, { contractType: 1, timeReportingRequiresStartAndStopTimes: 0, estimatedRevenue: 900 }]);
+  await expect(s.createContract({ contractType: 7 } as any)).rejects.toThrow(/timeReportingRequiresStartAndStopTimes is required/);
+  expect(create).toHaveBeenCalledTimes(4);
 });
 
 describe('createContractService', () => {
@@ -61,7 +63,7 @@ describe('createContractService', () => {
     const { h, add } = tenant();
     expect(await add({ units: 3 })).toEqual({ id: 77, effectiveDate: '2026-12-01' });
     expect(h.create).not.toHaveBeenCalled();
-    expect(h.createWithoutId.mock.calls).toEqual([['ContractServiceAdjustments', { contractID: 5, serviceID: 125, unitChange: 3, adjustedUnitPrice: 190, effectiveDate: '2026-12-01' }]]);
+    expect(h.createWithoutId.mock.calls).toEqual([['ContractServiceAdjustments', { contractID: 5, serviceID: 125, unitChange: 3, adjustedUnitPrice: 190, adjustedUnitCost: 140, effectiveDate: '2026-12-01' }]]);
     expect(h.childUpdate.mock.calls).toEqual([['Contracts', 5, 'Services', 77, { unitCost: 140, invoiceDescription: 'Kiosks' }]]); // PATCH /ContractServices is a 404
     expect(h.query.mock.calls.every((c) => c[2]?.noCache === true)).toBe(true); // never the mirror
   });

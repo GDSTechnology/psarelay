@@ -2,8 +2,10 @@
 //
 // The price on ContractServices is read-only: a new one is a ContractServiceAdjustment with unitChange 0. What it did is
 // read from ContractServiceUnits, one record per billing period (its price is the total, so units × unit price, less for a
-// part period). Seen live: a correction made in Autotask changed one invoiced month and left every later month at the
-// old price. So every period from the date on is read back, and one that still has the old price is adjusted as well.
+// part period). Live 2026-12-27: one adjustment sets the price of EVERY open period from its date on, also of ones that had
+// another price, and periods added by extending the contract take it too. So a +1 at the new price followed by a -1 at the old
+// one puts later months back to the old price. What it does to posted periods is not proven: every period is read back, and
+// an open one that still has the old price is adjusted as well.
 
 import { createHash } from 'node:crypto';
 import type { PlanRowInput } from '../change-plans/store.js';

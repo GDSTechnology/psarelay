@@ -5483,6 +5483,8 @@ export class AutotaskService {
     const http = await this.ensureClient();
     try {
       this.logger.debug('Creating contract:', contract);
+      // Autotask refuses a contract without it (live 2026-12-27), and tenants use both values: never guessed.
+      if ((contract as Record<string, unknown>).timeReportingRequiresStartAndStopTimes == null) throw new Error('timeReportingRequiresStartAndStopTimes is required: 1 = time entries need a start and stop time, 0 = they don\'t. Nothing was created');
       // Autotask refuses a Recurring Service contract (type 7) without a setup fee, even a zero one.
       // Other types can be refused without an estimated revenue (live: type 1); 0 is what Autotask keeps for "not estimated".
       const need = Number(contract.contractType) === 7 ? 'setupFee' : 'estimatedRevenue';
@@ -5587,7 +5589,8 @@ export class AutotaskService {
       throw new Error(`${effectiveDate} is in the middle of a billing month of ${name} (${mid.start} to ${mid.end}), so Autotask prorates the first bill: ${mid.daysLeft} of ${mid.daysTotal} days, about ${(units * unitPrice * mid.daysLeft / mid.daysTotal).toFixed(2)} for a monthly service. Nothing was added. Ask the user: pass prorate:true to go ahead, or effectiveDate ${mid.next} to start with a full month`);
     }
 
-    const after = { contractID, serviceID, unitChange: units, adjustedUnitPrice: unitPrice, effectiveDate };
+    // The cost goes with the adjustment: set on the line only, the billing periods keep the catalog's cost (live 2026-12-27).
+    const after = { contractID, serviceID, unitChange: units, adjustedUnitPrice: unitPrice, ...(cs.unitCost != null ? { adjustedUnitCost: Number(cs.unitCost) } : {}), effectiveDate };
     await http.createWithoutId('ContractServiceAdjustments', after);
 
     // A new record can take a moment to be readable.

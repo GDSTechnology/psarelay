@@ -24,12 +24,17 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
   approve, one row first as a pilot. Flags a customer who has the service on two active contracts.
 - **New `autotask_contract_plan_quantity`**: more or fewer units on a line. More inside a billing period asks first, with the
   amount Autotask prorates. Fewer starts with the next open period, so nothing is credited, and the rest of a term is charged.
-- **Not yet run live:** an adjustment that changes only the price. Start with one row, and check the line and Approve & Post.
+- **Checked live on a test contract:** a price-only change reached every open period, a yearly line's last part period and months
+  added later by extending the contract; units and cost stayed. **Not yet run live:** a change to a period that is already posted.
+  Start those with one row, and check Approve & Post.
 - **Fixed: reports over more than 500 records counted the first 500 again and again** (block hours came out up to ten times too
   high). Autotask needs the record id to find the next page, and these reports didn't ask for it. The id is now always read.
   Block-hour usage, project labour, stock lookup for ticket materials, and the inventory reports were affected.
 - **Fixed: configuration items could not be added.** They were sent to an address Autotask doesn't have.
 - **Fixed: contracts refused without an estimated revenue.** 0 is sent when none is given (not on Recurring Service contracts).
+- **Fixed: creating a contract failed without saying what to give.** Autotask needs to know whether time entries require a start and
+  stop time; the tool now asks for it (`timeReportingRequiresStartAndStopTimes`).
+- **Fixed: a new contract line's billing periods kept the catalog cost** instead of the cost that was given.
 - **Fixed: reading notes, attachments, checklists and phases made one failing call first**, each time.
 - **Fixed: a repeated dry run could answer the earlier one** within a conversation, instead of looking again.
 

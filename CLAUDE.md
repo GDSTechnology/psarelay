@@ -10,9 +10,13 @@ Workflow defaults (commits, changelog, memory) come from the global `~/.claude/C
   cap (block hours counted 10 times). `http.query` adds it. The mirror always keeps `id`, so it hides the mistake.
 - **No child collection has a `/query` route** (Swagger): `childQuery` is a plain `GET /{Parent}/{id}/{Child}`, no filter or page size.
 - **ConfigurationItems are created with `POST /ConfigurationItems`** and `companyID` in the body; nothing under Companies.
-- **A price correction can fix one period only** (seen on a line corrected in Autotask): after a price change, check every
-  `ContractServiceUnits` period to the contract end. Its `price` is the period TOTAL; yearly lines end in a part period (by days).
-  Price-only adjustments (`unitChange: 0`), and what they do to posted periods, are NOT yet proven live (vendors/price-change.ts).
+- **An adjustment sets the price of every open period from its date to the contract end** (live, test contract): `unitChange: 0` is a
+  price-only change, later periods with another price are overwritten, and periods added by extending the contract take it. So a
+  correction as +1 at the new price then -1 at the old one leaves later months at the OLD price: use one adjustment. A date inside a
+  period changes only the periods after it. What happens to POSTED periods is not proven yet (vendors/price-change.ts).
+- `ContractServiceUnits.price` / `cost` are period TOTALS; yearly lines end in a part period, by days. Period cost follows only
+  `adjustedUnitCost`; PATCHing the line's `unitCost` leaves it at the catalog cost.
+- `Contracts` require `timeReportingRequiresStartAndStopTimes` (0 / 1, both in use: ask). Setting a contract inactive keeps its periods.
 - A dry run of a `DRY_RUN_FIRST_TOOLS` tool must never be answered from the replay store: it would show old numbers for a day.
 
 ## Learnings - 2026-12-26

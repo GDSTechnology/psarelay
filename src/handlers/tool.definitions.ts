@@ -39,10 +39,10 @@ const CONTRACT_SHELL_PROPERTIES = {
   renewedContractID: { type: 'number', description: 'ID of the contract this renewed' },
   setupFeeBillingCodeID: { type: 'number', description: 'Billing code ID for the setup fee' },
   status: { type: 'number', description: 'Contract status (1=In Effect, 0=Inactive)' },
-  timeReportingRequiresStartAndStopTimes: { type: 'number', description: 'Whether time entries require start/stop times' }
+  timeReportingRequiresStartAndStopTimes: { type: 'number', enum: [0, 1], description: 'Whether time entries on it need a start and stop time: 1 = yes, 0 = no. Autotask requires a value; ask the user when it is not clear' }
 };
 
-const CONTRACT_SHELL_REQUIRED = ['companyID', 'contractName', 'contractType', 'contractCategory', 'startDate', 'endDate'];
+const CONTRACT_SHELL_REQUIRED = ['companyID', 'contractName', 'contractType', 'contractCategory', 'startDate', 'endDate', 'timeReportingRequiresStartAndStopTimes'];
 
 /** Services catalog fields shared by validate / create / update_service (Autotask names). */
 const SERVICE_FIELD_PROPS = {

@@ -189,7 +189,7 @@ Autotask can't change a contract line's service, and contract price and unit cha
 - An adjustment written before Autotask shows that period is reported "not verifiable yet". The drift check confirms it later.
 - A re-run sees an applied adjustment by the same effect and doesn't create it twice.
 
-**Pilot first.** Adding a line through an adjustment has worked live. One that changes only the price has not been run live yet, and neither has a correction of a posted period. Before running a batch:
+**Pilot first.** Adding a line through an adjustment has worked live. So has one that changes only the price: on a test contract it set every open period to the end, and months added by extending the contract kept the new price. A correction of a posted period has not been run live yet. Before running a batch:
 1. Approve the plan.
 2. Run one row with `autotask_change_plan_execute rows="<n>"`.
 3. Check the line in Autotask.
