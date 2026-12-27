@@ -13,7 +13,15 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
-## Unreleased — 2026-12-27 — Lookups without a Confirm in Copilot
+## Unreleased — 2026-12-27 — Open To-Dos, unassigned tickets and unapproved time come back
+
+- **Fixed: "open only" To-Do searches always answered none.** Autotask returns nothing for "field equals null"; it has its own
+  "not set" filter, which is used now. The same mistake is fixed for unassigned tickets and unapproved time entries: those were
+  right from the local copy, but came back empty whenever the search went to Autotask directly.
+- **Fixed: "approved" time entries returned every time entry** when the search went to Autotask directly, because Autotask ignores
+  the filter that was used.
+
+## v6.49.3 — 2026-12-27 — Lookups without a Confirm in Copilot
 
 - **New `autotask_run_lookup`**: runs any read-only tool by name. On the short tool list, Microsoft 365 Copilot asked "Confirm"
   before every lookup that isn't an everyday tool, because `autotask_execute_tool` can also write. The new tool is marked

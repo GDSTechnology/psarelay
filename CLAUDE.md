@@ -9,6 +9,8 @@ Workflow defaults (commits, changelog, memory) come from the global `~/.claude/C
 - **Milestones are written only under their contract**: `POST` / `PATCH /Contracts/{id}/Milestones` (Swagger; top-level PUT is a 405 live).
   The update is not yet run live. Autotask's Swagger is public: `https://webservices3.autotask.net/ATServicesRest/swagger/docs/v1`.
   Check any new write route there first.
+- **Filter "not set" with `notExist`, never `{ op: 'eq', value: null }`**: live, that matches zero rows (To-Dos, Tickets; 2026-12-27) and
+  reads as "there are none". The mirror accepts both, so it hides the mistake. For "set" use `exist`; `isnotnull` is silently ignored (matches every row).
 - **VS Code takes at most 128 tools per request**, so Copilot and VS Code get the short tool list (`toolListMode`).
 - **Services are added to a contract only by a `ContractServiceAdjustment` without a line id**: `POST /ContractServices` is an
   HTML 404. Never default its `effectiveDate` to the contract start on a running contract (back-bills every month since).

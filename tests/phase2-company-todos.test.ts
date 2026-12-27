@@ -1,5 +1,7 @@
 // Company To-Dos (CRM calendar follow-ups) — brief §4.1 / §4.10.
 
+import { readdirSync, readFileSync } from 'fs';
+import { join } from 'path';
 import { resolveActionType } from '../src/utils/company-todo';
 import { AutotaskService } from '../src/services/autotask.service';
 import { AutotaskToolHandler } from '../src/handlers/tool.handler';
@@ -124,14 +126,29 @@ describe('AutotaskService CompanyToDo writes', () => {
     expect(patchBody.completedDate).toBe(completedDate);
   });
 
-  test('open-only search filters completedDate is null', async () => {
+  test('open-only search asks for To-Dos with no completedDate', async () => {
     const mock = mockRoutes([
       { method: 'POST', path: /\/CompanyToDos\/query$/, response: { status: 200, body: { items: [] } } },
     ]);
     await new AutotaskService(config, logger).searchCompanyToDos({ companyID: 29684773, openOnly: true });
     const queryBody = bodyAt(mock, 0);
-    expect(queryBody.filter).toContainEqual({ op: 'eq', field: 'completedDate', value: null });
+    expect(queryBody.filter).toContainEqual({ op: 'notExist', field: 'completedDate' });
     expect(queryBody.filter).toContainEqual({ op: 'eq', field: 'companyID', value: 29684773 });
+  });
+
+  // Live, 2026-12-27: { op: 'eq', value: null } matches zero rows (reads as "there are none"); isnotnull is ignored (matches all).
+  test('unassigned tickets and (un)approved time use exist / notExist, and no source filter uses eq null or isnull', async () => {
+    const items = { status: 200, body: { items: [] } };
+    const mock = mockRoutes([{ method: 'POST', path: /\/(Tickets|TimeEntries)\/query$/, response: items }]);
+    const s = new AutotaskService(config, logger);
+    await s.searchTickets({ unassigned: true } as any);
+    await s.searchTimeEntries({ approvalStatus: 'unapproved' } as any);
+    expect(bodyAt(mock, 0).filter).toContainEqual({ op: 'notExist', field: 'assignedResourceID' });
+    expect(bodyAt(mock, 1).filter).toContainEqual({ op: 'notExist', field: 'billingApprovalDateTime' });
+    await s.searchTimeEntries({ approvalStatus: 'approved' } as any);
+    expect(bodyAt(mock, 2).filter).toContainEqual({ op: 'exist', field: 'billingApprovalDateTime' });
+    const files = (readdirSync('src', { recursive: true }) as string[]).filter((f) => f.endsWith('.ts'));
+    expect(files.filter((f) => /op: 'eq'[^}]*value: null|op: 'is(not)?null'/i.test(readFileSync(join('src', f), 'utf8')))).toEqual([]);
   });
 });
 

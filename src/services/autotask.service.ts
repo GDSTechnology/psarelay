@@ -1086,7 +1086,7 @@ export class AutotaskService {
       }
 
       if (options.unassigned === true) {
-        filters.push({ op: 'eq', field: 'assignedResourceID', value: null });
+        filters.push({ op: 'notExist', field: 'assignedResourceID' });
       } else if (options.assignedResourceID !== undefined) {
         filters.push({ op: 'eq', field: 'assignedResourceID', value: options.assignedResourceID });
       }
@@ -9418,9 +9418,9 @@ export class AutotaskService {
 
       const approvalStatus = (options as any).approvalStatus;
       if (approvalStatus === 'unapproved') {
-        filters.push({ op: 'eq', field: 'billingApprovalDateTime', value: null });
+        filters.push({ op: 'notExist', field: 'billingApprovalDateTime' });
       } else if (approvalStatus === 'approved') {
-        filters.push({ op: 'isnotnull', field: 'billingApprovalDateTime' });
+        filters.push({ op: 'exist', field: 'billingApprovalDateTime' });
       }
 
       if ((options as any).billable !== undefined) {
@@ -10788,9 +10788,9 @@ export class AutotaskService {
       pushEq(filters, 'opportunityID', options.opportunityID);
       pushEq(filters, 'contractID', options.contractID);
       // Open == not yet completed. Autotask has no isComplete field on this
-      // entity, so "open" is completedDate IS NULL.
+      // entity, so "open" is completedDate not set. Live, `eq null` matches nothing: only notExist works.
       if (options.openOnly === true) {
-        filters.push({ op: 'eq', field: 'completedDate', value: null });
+        filters.push({ op: 'notExist', field: 'completedDate' });
       }
       const pageSize = Math.min(options.pageSize || 25, 200);
       const items = await http.query<AutotaskCompanyToDo>(
