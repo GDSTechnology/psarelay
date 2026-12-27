@@ -22,3 +22,16 @@ customers for everything the vendor charges us — and at the right price?** Pax
    outcome (absorbed, billed elsewhere, fix planned), an owner and a due date, and the monitor flags overdue ones.
 
 Full details: [docs/VENDOR_BILLING.md](https://github.com/GDSTechnology/psarelay/blob/main/docs/VENDOR_BILLING.md).
+
+## Change a price or a quantity on a running contract
+
+- **One line:** "Change the price of this line to 125 from the next open period." `autotask_adjust_contract_service_price`
+  first shows every billing period with its old and new price. It writes only after you approve, then reads every period back.
+- **A service for all customers:** "Raise this service by 5% from January 1." `autotask_bulk_adjust_service_price` makes a plan
+  with numbered rows. Approve all or some, and run one row first.
+- **Quantity:** "Set this line to 12 units from March 1." `autotask_contract_plan_quantity` makes a plan. More units inside a
+  billing period cost a part charge, which it tells you first. Fewer start with the next open period and are never credited; for
+  units still in a term it asks how the rest is charged.
+
+A period that is already posted is refused, with its invoice. Choose `postedPeriods: "correct"` to have the difference billed on
+the next Approve & Post instead; the original invoice stays as it is.

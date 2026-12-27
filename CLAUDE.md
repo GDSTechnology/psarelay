@@ -4,6 +4,17 @@ Task management: Task Master (`task-master` CLI; config in `.taskmaster/`).
 Workflow defaults (commits, changelog, memory) come from the global `~/.claude/CLAUDE.md`.
 
 ## Learnings
+## Learnings - 2026-12-27
+
+- **A query's `IncludeFields` must have `id`**: Autotask builds `nextPageUrl` from the page's ids, so without it page 1 repeats until the
+  cap (block hours counted 10 times). `http.query` adds it. The mirror always keeps `id`, so it hides the mistake.
+- **No child collection has a `/query` route** (Swagger): `childQuery` is a plain `GET /{Parent}/{id}/{Child}`, no filter or page size.
+- **ConfigurationItems are created with `POST /ConfigurationItems`** and `companyID` in the body; nothing under Companies.
+- **A price correction can fix one period only** (seen on a line corrected in Autotask): after a price change, check every
+  `ContractServiceUnits` period to the contract end. Its `price` is the period TOTAL; yearly lines end in a part period (by days).
+  Price-only adjustments (`unitChange: 0`), and what they do to posted periods, are NOT yet proven live (vendors/price-change.ts).
+- A dry run of a `DRY_RUN_FIRST_TOOLS` tool must never be answered from the replay store: it would show old numbers for a day.
+
 ## Learnings - 2026-12-26
 
 - **Milestones are written only under their contract**: `POST` / `PATCH /Contracts/{id}/Milestones` (Swagger; top-level PUT is a 405 live).

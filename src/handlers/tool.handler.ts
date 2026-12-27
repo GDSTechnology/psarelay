@@ -69,6 +69,7 @@ const DRY_RUN_FIRST_TOOLS = new Set<string>([
   'autotask_create_contract_term',
   'autotask_update_contract_term',
   'autotask_delete_contract_term',
+  'autotask_adjust_contract_service_price',
 ]);
 import { applyBillingTreatment } from '../utils/billing-treatment.js';
 import { defaultTimeZone, durationHours, normalizeTimestamp, validTimeZone } from '../utils/timezone.js';
@@ -112,6 +113,7 @@ import { captureGap, gapToolHandlers } from '../gaps/tools.js';
 import { integrationAlertHandlers } from '../services/integration-alerts.js';
 import { pax8ToolHandlers } from '../vendors/pax8-tools.js';
 import { contractToolHandlers } from '../vendors/contract-tools.js';
+import { priceToolHandlers } from '../vendors/price-tools.js';
 import {
   FunctionalRole,
   parseRoleMap,
@@ -1547,6 +1549,7 @@ export class AutotaskToolHandler {
       ...reconToolHandlers(s, () => getPool(this.logger)),
       ...pax8ToolHandlers(() => getPool(this.logger)),
       ...contractToolHandlers(s, () => getPool(this.logger)),
+      ...priceToolHandlers(s, () => getPool(this.logger)),
       ...processToolHandlers(s, () => getPool(this.logger)),
       // Safe company / contact merges (ID-only work lists of Autotask UI steps; read-only toward Autotask).
       ...mergeToolHandlers(s, () => getPool(this.logger)),
@@ -4975,7 +4978,9 @@ export class AutotaskToolHandler {
         }
         opClaimed = claim?.status === 'claimed';
       }
-      const idempotencyKey = !opClaimed && isMutatingTool(name) ? deriveIdempotencyKey(ctx, name, args) : undefined;
+      // A dry run writes nothing: repeating it must look again, not answer yesterday's numbers.
+      const dryRunOnly = DRY_RUN_FIRST_TOOLS.has(name) && args.dryRun !== false;
+      const idempotencyKey = !opClaimed && !dryRunOnly && isMutatingTool(name) ? deriveIdempotencyKey(ctx, name, args) : undefined;
       if (idempotencyKey) {
         const cached = this.idempotencyStore.get(idempotencyKey);
         if (cached) {

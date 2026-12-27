@@ -236,7 +236,7 @@ describe('autotask_execute_tool runs the tool with its own guards', () => {
 });
 
 describe('autotask_run_lookup runs lookups only', () => {
-  const REVIEWED = ['backfill_history', 'change_plan_revert', 'contract_plan_move_lines', 'delete_task', 'get_complete_project_context', 'merge_dependency_inventory', 'merge_discover', 'merge_verify', 'pricing_build_change_plan', 'reconcile_check_sync_drift'].map((n) => `autotask_${n}`);
+  const REVIEWED = ['backfill_history', 'bulk_adjust_service_price', 'change_plan_revert', 'contract_plan_move_lines', 'delete_task', 'get_complete_project_context', 'merge_dependency_inventory', 'merge_discover', 'merge_verify', 'pricing_build_change_plan', 'reconcile_check_sync_drift'].map((n) => `autotask_${n}`);
   const run = (h: any, toolName: any, args: any = {}) => h.callTool('autotask_run_lookup', { toolName, arguments: args });
   test('is marked read-only; a lookup answers as a direct call does', async () => {
     expect(TOOL_DEFINITIONS.find((t) => t.name === 'autotask_run_lookup')?.annotations).toMatchObject({ readOnlyHint: true });

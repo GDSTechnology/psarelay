@@ -17,13 +17,14 @@ test('every tool behind the confirmation gate declares confirm', () => {
   expect(missing.map((t) => t.name)).toEqual([]);
 });
 
-test('a recurring contract gets setupFee 0 when none is given; a given fee and other types are left alone', async () => {
+test('a recurring contract gets setupFee 0 and any other type estimatedRevenue 0 when none is given; given values are kept', async () => {
   const create = jest.fn(async () => 9);
   const s = service({ create });
   await s.createContract({ contractType: 7 } as any);
   await s.createContract({ contractType: 7, setupFee: 25 } as any);
   await s.createContract({ contractType: 1 } as any);
-  expect(create.mock.calls.map((c: any[]) => c[1])).toEqual([{ contractType: 7, setupFee: 0 }, { contractType: 7, setupFee: 25 }, { contractType: 1 }]);
+  await s.createContract({ contractType: 1, estimatedRevenue: 900 } as any);
+  expect(create.mock.calls.map((c: any[]) => c[1])).toEqual([{ contractType: 7, setupFee: 0 }, { contractType: 7, setupFee: 25 }, { contractType: 1, estimatedRevenue: 0 }, { contractType: 1, estimatedRevenue: 900 }]);
 });
 
 describe('createContractService', () => {

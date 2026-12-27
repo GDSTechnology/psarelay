@@ -15,6 +15,7 @@ import { PolicyStore } from './policy.js';
 import { NoticeStore, rowsAwaitingNotice } from './notices.js';
 import { executePlan, type EntityIO } from '../change-plans/execute.js';
 import { inChunks } from './contract-context.js';
+import { applyPriceChange, onlyPostedLeft, priceMetaOf, pricePeriods, priceSnapshot } from './price-change.js';
 import { ADJUSTMENTS, adjustmentAlreadyApplied, adjustmentReadBack, adjustmentSnapshot, isContractLine, unitsOn, updateContractLine, type LineKind, type QueryFn, type UnitPeriod } from './contract-io.js';
 
 type Result = { result: unknown; message: string };
@@ -42,6 +43,8 @@ const VERIFY_KEYS: Record<string, string[]> = {
 
 /** Autotask reads / writes the change-plan executor and the drift check use. */
 export async function createEntityIO(s: AutotaskService): Promise<EntityIO & { unitsOn(lineId: number, date: string, kind?: LineKind): Promise<UnitPeriod | null>; query: QueryFn }> {
+  // A price change whose line kept the wrong cost: said with its row.
+  const costNotes = new Map<number, string | undefined>();
     const http = await s.httpClient();
     const query: QueryFn = (entity, filters, opts) => http.query(entity, filters as never, opts);
     const byId = async (entity: string, id: number) => {
@@ -57,7 +60,8 @@ export async function createEntityIO(s: AutotaskService): Promise<EntityIO & { u
       update: async (entity, id, fields) => { await (isContractLine(entity) ? updateContractLine(http, entity, id, fields) : http.update(entity, id, fields)); },
       // A contract charge is created under its contract (POST /Contracts/{id}/Charges).
       // An adjustment's create answers without an itemId (verified live): it is verified by its effect, so 0 = "no id".
-      create: async (entity, fields) => (entity === 'ContractCharges' ? http.childCreate('Contracts', Number(fields.contractID), 'Charges', fields)
+      create: async (entity, fields, row) => (priceMetaOf(row) ? (costNotes.set(priceMetaOf(row)!.lineId, (await applyPriceChange(http, query, fields, priceMetaOf(row)!)).note), 0)
+        : entity === 'ContractCharges' ? http.childCreate('Contracts', Number(fields.contractID), 'Charges', fields)
         : ADJUSTMENTS[entity] ? (await http.createWithoutId(entity, fields)).id ?? 0
         // Orders (commerce): the typed paths — company name guards + default owner, the contacts' child route,
         // ticket defaults, the ticket charges' child route.
@@ -72,6 +76,8 @@ export async function createEntityIO(s: AutotaskService): Promise<EntityIO & { u
           return (await http.query<{ id: number }>('Services', [{ op: 'eq', field: 'name', value: fields.name }], { maxRecords: 2, includeFields: ['id'], noCache: true }))[0]?.id ?? null;
         }
         // Adjustments can't be queried: "already done" = the line already shows the planned effect.
+        // A price change is "already done" in no way the stale check hasn't seen: any change to the line makes it stale.
+        if (priceMetaOf(row)) return null;
         if (ADJUSTMENTS[entity]) return adjustmentAlreadyApplied(query, { entity, after: fields, meta: row?.meta ?? null }, snap ?? null);
         // A back-bill charge is unique by contract + name ("… — back-bill Sep 2026 – Oct 2026"): never charge it twice.
         if (entity === 'ContractCharges' && fields.contractID != null && typeof fields.name === 'string') {
@@ -90,9 +96,16 @@ export async function createEntityIO(s: AutotaskService): Promise<EntityIO & { u
         return null;
       },
       // An adjustment depends on the line's CURRENT units and price (the period before it takes effect).
-      snapshot: async (row) => (ADJUSTMENTS[row.entity] ? adjustmentSnapshot(query, row) : null),
+      snapshot: async (row) => (priceMetaOf(row) ? priceSnapshot(query, priceMetaOf(row)!) : ADJUSTMENTS[row.entity] ? adjustmentSnapshot(query, row) : null),
       readBack: async (row, id, snap) => {
-        const adj = ADJUSTMENTS[row.entity];
+        const adj = ADJUSTMENTS[row.entity], price = priceMetaOf(row);
+        if (price) {
+          // Every period to the end of the contract, not only the first one.
+          getShadowRuntime()?.sync.markDirty('ContractServices', price.lineId);
+          const seen = await pricePeriods(query, price), cost = costNotes.get(price.lineId);
+          if (onlyPostedLeft(seen)) return { unverifiable: `open periods have the new price; posted ones (${seen.filter((p) => !p.ok).map((p) => p.start).join(', ')}) still show the old one. Look for the correction in Approve & Post, do not run it again${cost ? `. Also: ${cost}` : ''}` };
+          return { record: { ...Object.fromEntries(seen.map((p) => [p.start, p.unitPrice])), ...(cost ? { unitCost: cost } : {}) }, expect: { ...Object.fromEntries(seen.map((p) => [p.start, price.unitPrice])), ...(cost ? { unitCost: 'unchanged' } : {}) }, lineId: price.lineId };
+        }
         if (adj) {
           const seen = await adjustmentReadBack(query, row, snap);
           // The adjustment's answer names no line, so the local copy has to be told which one is new or changed.

@@ -988,7 +988,9 @@ export class AutotaskHttpClient {
       MaxRecords: pageSize,
     };
     if (opts.includeFields && opts.includeFields.length > 0) {
-      body.IncludeFields = opts.includeFields;
+      // Autotask builds the next page from the ids of this one. Without `id` in the field list it starts over at 0, so
+      // page 1 comes back again and again until the cap (live 2026-12-27: block hours counted 10 times).
+      body.IncludeFields = opts.includeFields.includes('id') ? opts.includeFields : ['id', ...opts.includeFields];
     }
 
     let reason: LiveReason = opts.noCache ? 'fresh_requested' : !readInterceptor ? 'mirror_off' : getImpersonationResourceId() !== undefined ? 'as_person' : 'too_large';
@@ -1225,47 +1227,13 @@ export class AutotaskHttpClient {
   }
 
   /**
-   * POST /{ParentEntity}/{parentId}/{ChildEntity}/query — child collection query.
-   * Falls back to GET (no /query suffix) if POST returns 404, since some child
-   * entities (Notes, Attachments) don't support the /query endpoint.
+   * GET /{ParentEntity}/{parentId}/{ChildEntity} — the records under a parent (one page, at most 500).
+   * No child collection has a /query route (Autotask's Swagger; live they answer 404), so there is no filter, field
+   * list or page size to send.
    */
-  async childQuery<T>(
-    parentEntity: string,
-    parentId: number,
-    childEntity: string,
-    filter: QueryFilter[],
-    opts: QueryOptions = {}
-  ): Promise<T[]> {
-    // Per-page size sent to Autotask must respect AUTOTASK_MAX_PAGE_SIZE.
-    // childQuery does not walk nextPageUrl, so the request gets at most a
-    // single page; clamping is the only thing that matters here.
-    const pageSize = Math.min(opts.maxRecords ?? AUTOTASK_MAX_PAGE_SIZE, AUTOTASK_MAX_PAGE_SIZE);
-    const body: Record<string, any> = {
-      filter,
-      MaxRecords: pageSize,
-    };
-    if (opts.includeFields && opts.includeFields.length > 0) {
-      body.IncludeFields = opts.includeFields;
-    }
-    try {
-      const res = await this.request<QueryResponse<T>>(
-        'POST',
-        `/${parentEntity}/${parentId}/${childEntity}/query`,
-        body
-      );
-      return res?.items || [];
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('HTTP 404')) {
-        // Fallback: GET /{Parent}/{id}/{Child} returns { items: [...] }
-        const res = await this.request<QueryResponse<T>>(
-          'GET',
-          `/${parentEntity}/${parentId}/${childEntity}`
-        );
-        return res?.items || [];
-      }
-      throw err;
-    }
+  async childQuery<T>(parentEntity: string, parentId: number, childEntity: string): Promise<T[]> {
+    const res = await this.request<QueryResponse<T>>('GET', `/${parentEntity}/${parentId}/${childEntity}`);
+    return res?.items || [];
   }
 
   /**

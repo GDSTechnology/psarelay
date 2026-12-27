@@ -57,8 +57,10 @@ export async function checkDrift(plans: Plan[], d: DriftDeps, today = new Date()
         // A revert row states the state it restores; otherwise it is the state before plus the change.
         const fixed = r.meta?.expect as { units?: number; unitPrice?: number | null } | undefined;
         const beforeUnits = num(r.before?.units);
-        const wantUnits = typeof fixed?.units === 'number' ? fixed.units : beforeUnits != null ? beforeUnits + Number(a.unitChange ?? 0) : null;
-        const wantPrice = fixed ? fixed.unitPrice ?? null : a.adjustedUnitPrice ?? null;
+        const wantUnits = r.meta?.priceChange ? null : typeof fixed?.units === 'number' ? fixed.units : beforeUnits != null ? beforeUnits + Number(a.unitChange ?? 0) : null;
+        // A price change knows what each period bills per unit, part periods included.
+        const priced = (r.meta?.priceChange as { periods?: Array<{ start: string; end: string; units: number; perUnit: number }> } | undefined)?.periods?.find((x) => x.start <= today && x.end >= today);
+        const wantPrice = r.meta?.priceChange ? priced?.perUnit ?? null : fixed ? fixed.unitPrice ?? null : a.adjustedUnitPrice ?? null;
         if (!u) { if (wantUnits) add(p, r, 'units', wantUnits, 'none (line ended or removed?)', lineId); continue; }
         if (wantUnits != null && !same(wantUnits, u.units)) add(p, r, 'units', wantUnits, u.units, lineId);
         if (wantPrice != null && u.units > 0 && u.unitPrice != null && !same(wantPrice, u.unitPrice)) add(p, r, 'unitPrice', wantPrice, u.unitPrice, lineId);

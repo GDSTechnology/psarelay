@@ -173,11 +173,23 @@ Autotask can't change a contract line's service, and contract price and unit cha
 
   Months already invoiced stay invoiced; credits are a separate decision.
 
+### Change a price or a quantity
+
+- **`autotask_adjust_contract_service_price`** changes the price of one line from `effectiveDate` through the end of its contract. Units stay the same.
+  - It is a dry run unless `dryRun:false`. The dry run lists each period with its old and new price and answers a `dryRunHash`. The write needs the same input plus `confirm:true` and that hash.
+  - `effectiveDate` is the first day of a billing period, or `next_open`: the first period that is not posted. A date inside a period is refused, because Autotask would split it.
+  - `postedPeriods:"block"` (default) refuses a posted period and names its invoice. `"correct"` lets Autotask bill the difference on the next Approve & Post; the original invoice is not changed. The dry run shows the net amount.
+  - Every period is read back. A later period that kept the old price gets its own adjustment. A change that does not show is reported and never repeated, because a second one could bill twice.
+- **`autotask_bulk_adjust_service_price`** builds a plan with the same change for every active contract that has the services. `percent` is taken from each line's current price and rounded to cents; `linePrices` gives single lines their own price; `excludeContractIDs` leaves contracts out. A customer with the service on two active contracts is flagged, not blocked. Tell customers about an increase before you run it: this plan doesn't check for a recorded notice.
+- **`autotask_contract_plan_quantity`** builds a plan that sets a line to `newUnits` at its current price.
+  - More units inside a billing period are prorated by Autotask. The tool names the amount and asks for `prorate:true`.
+  - Fewer units start with the next period that has not begun and is not posted, so nothing is credited. Units still in a term need `termCharge`: `monthly` or `final_charge`. Month-to-month services are exempt.
+
 **How writes are verified.** `ContractServiceAdjustments` and `ContractServiceBundleAdjustments` are create-only and nothing on them can be queried, so an adjustment can't be read back. The executor verifies it by its *effect*: the line's unit period from the effective date must show the planned units and price.
 - An adjustment written before Autotask shows that period is reported "not verifiable yet". The drift check confirms it later.
 - A re-run sees an applied adjustment by the same effect and doesn't create it twice.
 
-**Pilot first.** No contract adjustment has been written through this MCP yet. Before running a batch:
+**Pilot first.** Adding a line through an adjustment has worked live. One that changes only the price has not been run live yet, and neither has a correction of a posted period. Before running a batch:
 1. Approve the plan.
 2. Run one row with `autotask_change_plan_execute rows="<n>"`.
 3. Check the line in Autotask.
