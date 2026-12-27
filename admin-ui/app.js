@@ -76,28 +76,29 @@ async function api(method, path, body) {
 
 // ── shell ─────────────────────────────────────────────────────────────────
 const ROUTES = [
-  { hash: '#/', label: 'Dashboard', view: dashboard },
-  { hash: '#/calls', label: 'Calls', view: calls },
-  { hash: '#/usage', label: 'Usage', view: usagePage, admin: true },
-  { hash: '#/actors', label: 'Actors', view: actors },
-  { hash: '#/requests', label: 'Requests', view: requests },
-  { hash: '#/bulk', label: 'Bulk jobs', view: bulk },
-  { hash: '#/connect', label: 'Connect', view: connect },
-  { hash: '#/setup', label: 'Setup', view: setup },
-  { hash: '#/plan', label: 'Plan', view: planView },
-  { hash: '#/notifications', label: 'Notifications', view: notifications },
-  { hash: '#/settings', label: 'Settings', view: settings },
-  { hash: '#/access', label: 'Access', view: access, admin: true },
-  { hash: '#/integrations', label: 'Integrations', view: integrations, admin: true },
-  { hash: '#/users', label: 'Users', view: users, admin: true },
-  { hash: '#/m365', label: 'Microsoft 365', view: m365, admin: true },
-  { hash: '#/sla', label: 'SLA credits', view: slaCredits, admin: true },
-  { hash: '#/changes', label: 'Service changes', view: serviceChanges, admin: true },
-  { hash: '#/staff', label: 'Staff activity', view: staffActivity, admin: true },
-  { hash: '#/deletes', label: 'Deletes', view: deletesPage, admin: true },
-  { hash: '#/edits', label: 'Edits', view: editsPage, admin: true },
-  { hash: '#/activity', label: 'Activity', view: activity, admin: true },
-  { hash: '#/account', label: 'Account', view: account },
+  { hash: '#/', label: 'Dashboard', view: dashboard, help: 'guides/console-pages#dashboard' },
+  { hash: '#/calls', label: 'Calls', view: calls, help: 'guides/console-pages#calls' },
+  { hash: '#/usage', label: 'Usage', view: usagePage, help: 'guides/console-pages#usage', admin: true },
+  { hash: '#/actors', label: 'Actors', view: actors, help: 'guides/console-pages#actors' },
+  { hash: '#/requests', label: 'Requests', view: requests, help: 'guides/console-pages#requests' },
+  { hash: '#/bulk', label: 'Bulk jobs', view: bulk, help: 'guides/bulk-cleanup' },
+  { hash: '#/connect', label: 'Connect', view: connect, help: 'guides/connect' },
+  { hash: '#/setup', label: 'Setup', view: setup, help: 'guides/console-pages#setup' },
+  { hash: '#/plan', label: 'Plan', view: planView, help: 'guides/console-pages#plan' },
+  { hash: '#/notifications', label: 'Notifications', view: notifications, help: 'guides/console-pages#notifications' },
+  { hash: '#/settings', label: 'Settings', view: settings, help: 'guides/console-pages#settings' },
+  { hash: '#/access', label: 'Access', view: access, help: 'guides/console-pages#access', admin: true },
+  { hash: '#/integrations', label: 'Integrations', view: integrations, help: 'guides/integration-api', admin: true },
+  { hash: '#/users', label: 'Users', view: users, help: 'guides/console-pages#users', admin: true },
+  { hash: '#/m365', label: 'Microsoft 365', view: m365, help: 'guides/console-pages#microsoft-365', admin: true },
+  { hash: '#/sla', label: 'SLA credits', view: slaCredits, help: 'guides/sla-credits', admin: true },
+  { hash: '#/changes', label: 'Service changes', view: serviceChanges, help: 'guides/service-changes', admin: true },
+  { hash: '#/staff', label: 'Staff activity', view: staffActivity, help: 'guides/staff-activity', admin: true },
+  { hash: '#/deletes', label: 'Deletes', view: deletesPage, help: 'guides/deletes', admin: true },
+  { hash: '#/edits', label: 'Edits', view: editsPage, help: 'guides/edits', admin: true },
+  { hash: '#/activity', label: 'Activity', view: activity, help: 'guides/console-pages#activity', admin: true },
+  { hash: '#/account', label: 'Account', view: account, help: 'guides/console-pages#account' },
+  { hash: '#/help', label: 'Help', view: helpPage },
 ];
 
 function shell(active, content) {
@@ -111,7 +112,7 @@ function shell(active, content) {
         h('span', { class: `badge ${me.role === 'admin' ? 'accent' : ''}` }, me.role === 'admin' ? 'Admin' : 'Read-only'),
         h('button', { class: 'small', onclick: logout }, 'Sign out')))),
     planStrip(),
-    h('main', null, content));
+    h('main', null, pageHelp(active), content));
 }
 
 // Free trial / read-only plan: a strip on every page with what's left and the way to a plan.
@@ -127,11 +128,17 @@ function planStrip() {
     location.hash === '#/plan' ? null : h('button', { class: 'small primary', onclick: () => { location.hash = '#/plan'; } }, 'Choose a plan')));
 }
 
+/** "Help for this page": opens the part of the help that explains the page you are on. */
+function pageHelp(active) {
+  const to = (ROUTES.find((r) => r.hash === active) || {}).help;
+  return to ? h('a', { class: 'page-help', href: `#/help/${to}` }, 'Help for this page') : null;
+}
+
 async function render() {
   clearInterval(refreshTimer);
   if (!me) return loginView();
   if (me.mustChangePassword) return changePasswordView(true);
-  const route = ROUTES.find((r) => r.hash === (location.hash || '#/')) || ROUTES[0];
+  const route = ROUTES.find((r) => r.hash === (location.hash.startsWith('#/help/') ? '#/help' : location.hash || '#/')) || ROUTES[0];
   if (route.admin && me.role !== 'admin') { location.hash = '#/'; return; }
   const body = h('div', null, h('p', { class: 'muted' }, 'Loading…'));
   try { planInfo = await api('GET', '/api/plan'); } catch { planInfo = null; }
@@ -2817,6 +2824,72 @@ async function activity(body) {
       h('thead', null, h('tr', null, h('th', null, 'When'), h('th', null, 'Who'), h('th', null, 'What'), h('th', null, 'Details'), h('th', null, 'IP'))), tbody)),
       h('div', { style: 'margin-top:10px' }, more)));
   await load();
+}
+
+// ── help: the guides of docs.psarelay.app. The server sends them as data; everything here is inserted as text ──
+let helpMenu = null;
+function helpInline(nodes, slug) {
+  return nodes.map((n) => {
+    if (typeof n === 'string') return n;
+    if (n.c != null) return h('code', null, n.c);
+    if (n.b) return h('strong', null, helpInline(n.b, slug));
+    if (n.i) return h('em', null, helpInline(n.i, slug));
+    const text = helpInline(n.a, slug);
+    if (/^https:\/\//.test(n.href)) return h('a', { href: n.href, target: '_blank', rel: 'noopener noreferrer' }, text);
+    const m = /^(?:\/([\w/-]+?)\/?)?(#[\w-]+)?$/.exec(n.href);
+    return m ? h('a', { href: `#/help/${m[1] || slug}${m[2] || ''}` }, text) : h('span', null, text);
+  });
+}
+function helpBlocks(blocks, slug) {
+  return blocks.map((b) => {
+    switch (b.t) {
+      case 'h': return h(`h${Math.min(Math.max(b.level, 2), 4)}`, { id: `help-${b.id}`, tabindex: '-1' }, helpInline(b.x, slug));
+      case 'p': return h('p', null, helpInline(b.x, slug));
+      case 'ul': case 'ol': return h(b.t, null, b.items.map((it) => h('li', null, helpBlocks(it, slug))));
+      case 'table': return h('div', { class: 'table-wrap' }, h('table', null, h('thead', null, h('tr', null, b.head.map((c) => h('th', null, helpInline(c, slug))))),
+        h('tbody', null, b.rows.map((r) => h('tr', null, r.map((c) => h('td', null, helpInline(c, slug))))))));
+      case 'code': return h('pre', null, h('code', null, b.text));
+      case 'note': return h('div', { class: 'help-note' }, helpBlocks(b.blocks, slug));
+      default: return h('hr');
+    }
+  });
+}
+async function helpPage(body) {
+  const [slug, anchor] = location.hash.replace(/^#\/help\/?/, '').split('#');
+  helpMenu = helpMenu || (await api('GET', '/api/help')).groups;
+  const page = slug ? await api('GET', `/api/help/page?slug=${encodeURIComponent(slug)}`) : null;
+  const main = h('article', { class: 'help-text' });
+  const home = () => fill(main, h('h1', null, 'Help'),
+    h('p', { class: 'muted' }, 'Search, or start with one of these. Every page of the console also has a "Help for this page" link.'),
+    helpMenu.length ? null : h('div', { class: 'banner warn' }, 'The guides are not part of this installation. Read them on ', h('a', { href: 'https://docs.psarelay.app', target: '_blank', rel: 'noopener noreferrer' }, 'docs.psarelay.app'), '.'),
+    h('div', { class: 'grid' }, [['getting-started/first-steps', 'First steps', 'New here? Start with this.'], ['guides/connect', 'Connect your AI', 'Claude, ChatGPT, Copilot and others.'],
+      ['guides/troubleshooting', 'Troubleshooting', 'Signing in, missing data, refused changes.'], ['guides/console-pages', 'Console pages', 'What each page is for.'], ['examples/overview', 'What to ask', 'Example questions for your AI.'],
+      ['reference/tools', 'All tools', 'The full list.']].map(([s, t, d]) => h('a', { class: 'panel help-card', href: `#/help/${s}` }, h('strong', null, t), h('span', { class: 'muted' }, d)))));
+  const show = () => page ? fill(main, h('h1', null, page.title), page.description ? h('p', { class: 'muted' }, page.description) : null, helpBlocks(page.blocks, slug)) : home();
+  let timer = null, seq = 0;
+  const box = h('input', { type: 'search', placeholder: 'Search the help', 'aria-label': 'Search the help', oninput: () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const q = box.value.trim(), mine = ++seq;
+      if (q.length < 2) { show(); return; }
+      try {
+        const { hits } = await api('GET', `/api/help?q=${encodeURIComponent(q)}`);
+        if (mine !== seq) return; // a newer search is on its way
+        fill(main, h('h1', null, 'Search results'), hits.length ? null : h('p', { class: 'muted' }, `Nothing found for "${q}". Try fewer or other words.`),
+          hits.map((x) => h('a', { class: 'panel help-hit', href: `#/help/${x.slug}${x.id ? `#${x.id}` : ''}`, onclick: () => { if (location.hash === `#/help/${x.slug}${x.id ? `#${x.id}` : ''}`) render(); } },
+            h('strong', null, x.heading ? `${x.title} › ${x.heading}` : x.title), h('span', { class: 'muted' }, x.snippet))));
+      } catch (e) { toast(e.message); }
+    }, 200);
+  } });
+  const menu = h('nav', { class: 'help-menu', 'aria-label': 'Help topics' }, helpMenu.map((g) => h('div', null, h('h3', null, g.label),
+    g.pages.map((p) => h('a', { href: `#/help/${p.slug}`, class: p.slug === slug ? 'active' : null, 'aria-current': p.slug === slug ? 'page' : null }, p.title)))));
+  const wide = window.matchMedia('(min-width: 861px)').matches;
+  fill(body, h('div', { class: 'help' }, h('aside', null, box, h('details', { open: wide }, h('summary', null, 'Topics'), menu)), main));
+  show();
+  const target = anchor ? document.getElementById(`help-${anchor}`) : null;
+  // The menu bar stays on top and wraps to several rows on small screens: stop below it.
+  const top = document.querySelector('header.top');
+  if (target) { target.style.scrollMarginTop = `${(top ? top.offsetHeight : 60) + 14}px`; target.scrollIntoView(); target.focus({ preventScroll: true }); } else window.scrollTo(0, 0);
 }
 
 // ── account ───────────────────────────────────────────────────────────────

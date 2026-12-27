@@ -1,4 +1,5 @@
 // @ts-check
+import { readFileSync } from 'node:fs';
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 
@@ -13,60 +14,8 @@ export default defineConfig({
 			logo: { src: './public/favicon.svg', replacesTitle: false },
 			editLink: { baseUrl: 'https://github.com/GDSTechnology/psarelay/edit/main/website/' },
 			social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/GDSTechnology/psarelay' }],
-			sidebar: [
-				{
-					label: 'Getting Started',
-					items: [
-						{ label: 'Introduction', slug: 'getting-started/introduction' },
-						{ label: 'Installation', slug: 'getting-started/installation' },
-						{ label: 'Autotask permissions', slug: 'getting-started/autotask-permissions' },
-						{ label: 'Configuration', slug: 'getting-started/configuration' },
-						{ label: 'Self-hosted or hosted', slug: 'getting-started/hosting' },
-					],
-				},
-				{
-					label: 'Guides',
-					items: [
-						{ label: 'Connect your AI', slug: 'guides/connect' },
-						{ label: 'Integration API', slug: 'guides/integration-api' },
-						{ label: 'Safety model', slug: 'guides/safety' },
-						{ label: 'Customer notifications', slug: 'guides/notifications' },
-						{ label: 'Parts on tickets', slug: 'guides/parts-on-tickets' },
-						{ label: 'Purchasing backlog & fulfillment', slug: 'guides/fulfillment' },
-						{ label: 'Postgres mirror', slug: 'guides/mirror' },
-						{ label: 'Admin console', slug: 'guides/console' },
-						{ label: 'Merges & bulk cleanup', slug: 'guides/bulk-cleanup' },
-						{ label: 'Commerce', slug: 'guides/commerce' },
-						{ label: 'Vendor billing', slug: 'guides/vendor-billing' },
-						{ label: 'Throttling', slug: 'guides/throttling' },
-						{ label: 'SLA credits', slug: 'guides/sla-credits' },
-						{ label: 'Service changes', slug: 'guides/service-changes' },
-						{ label: 'Staff activity', slug: 'guides/staff-activity' },
-						{ label: 'Holidays', slug: 'guides/holidays' },
-						{ label: 'Deletes', slug: 'guides/deletes' },
-						{ label: 'Edits', slug: 'guides/edits' },
-					],
-				},
-				{
-					label: 'Prompt Examples',
-					items: [
-						{ label: 'Overview', slug: 'examples/overview' },
-						{ label: 'Companies & Contacts', slug: 'examples/companies-contacts' },
-						{ label: 'Tickets & Support', slug: 'examples/tickets' },
-						{ label: 'Projects & Tasks', slug: 'examples/projects-tasks' },
-						{ label: 'Time & Billing', slug: 'examples/time-billing' },
-						{ label: 'Notes & Attachments', slug: 'examples/notes-attachments' },
-					],
-				},
-				{
-					label: 'Reference',
-					items: [
-						{ label: 'Tools', slug: 'reference/tools' },
-						{ label: 'Resources', slug: 'reference/resources' },
-						{ label: 'Transports', slug: 'reference/transports' },
-					],
-				},
-			],
+			// Shared with the help inside the console (src/admin/help.ts).
+			sidebar: JSON.parse(readFileSync(new URL('./sidebar.json', import.meta.url), 'utf8')),
 		}),
 	],
 });

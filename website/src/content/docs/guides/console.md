@@ -9,6 +9,9 @@ Tunnel.
 
 ## Pages
 
+[Console pages, one by one](/guides/console-pages/) explains each page in more detail. The console has the same help built in:
+**Help** in the menu, and **Help for this page** on every page.
+
 | Page | What it shows |
 |---|---|
 | **Dashboard** | Server version and uptime, Autotask API usage for the whole tenant vs this MCP's share, reads answered locally, tool gaps, warnings such as Autotask's latency tiers, mirror sync state and the nightly **mirror check** (with *Check now*). |
@@ -23,6 +26,7 @@ Tunnel.
 | **Notifications** | Discord, Teams or Slack channels for events such as backpressure, login holds, overdue billing exceptions and bulk-job pauses, plus problems another integration reports (the booking app's Outlook sync check). |
 | **Settings** | Switches applied **without a restart**: read-only mode, serving reads from the mirror, sync thresholds, caller names, the actor registry, which AI clients may connect. |
 | **Plan** | The licence: modules, trial days left, read-only state, and *Choose a plan*. |
+| **Help** | These guides, with search. |
 | **Users / Activity** | Console users and the audit log of everything done in the console. |
 
 ## Setup

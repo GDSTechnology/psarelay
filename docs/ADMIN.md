@@ -244,6 +244,10 @@ Sign in and change the temporary password. Then open **Users → Add a user**: e
 new user gets a generated password shown once, and they choose their own at
 first sign-in.
 
+**Help** in the menu holds all guides of docs.psarelay.app with a search, and every page has a **Help for this page** link.
+The guides ship with the release (`website/`, read by `src/admin/help.ts`), so they describe the version that is running. A
+new guide goes in `website/src/content/docs` and `website/sidebar.json`; the website and the console both read those.
+
 ### Settings
 
 | Setting | What it does | Default from |
