@@ -52,6 +52,7 @@ import { mirrorClassifier, teamActivityHour, teamActivityProfile } from '../bulk
 import { hourlyActivity } from '../services/call-log.js';
 import { clearTokenCache, tokenStore } from '../security/tokens.js';
 import { securityPosture } from '../security/posture.js';
+import { HelpLibrary, helpDir } from './help.js';
 import { apiKeyStore, coercePolicy, mirroredEntityNames, ApiKeyInputError, WRITABLE_ENTITIES } from '../integrations/api-keys.js';
 import { API_BASE } from '../integrations/read-api.js';
 import { CredentialStore, credentialSource, credentialTester, lookupZone, setCredentialSource, type AutotaskCredentials } from '../setup/credentials.js';
@@ -374,6 +375,8 @@ export function adminHandler(deps: AdminDeps) {
   const trustProxy = env.MCP_ADMIN_TRUST_PROXY == null ? true : boolEnv(env.MCP_ADMIN_TRUST_PROXY);
   const cookieMode = (env.MCP_ADMIN_COOKIE_SECURE ?? 'auto').toLowerCase();
   const statics = loadStatic(env.MCP_ADMIN_UI_DIR || uiDir());
+  let library: HelpLibrary | null = null; // read on first use
+  const help = () => (library ??= new HelpLibrary(helpDir(env)));
   serverVersion = opts.version;
   // Tie the page's scripts to this release: a deploy changes the URLs, so a
   // browser (or proxy) can never keep running the previous release's code.
@@ -1238,6 +1241,18 @@ export function adminHandler(deps: AdminDeps) {
       }
     }
 
+    // ── help: the guides of docs.psarelay.app, for every signed-in user ──
+    if (path === '/api/help' && method === 'GET') {
+      requireUser(ctx);
+      const q = (new URL(req.url ?? '/', 'http://x').searchParams.get('q') ?? '').trim();
+      return send(res, 200, q ? { hits: help().search(q) } : { groups: help().groups });
+    }
+    if (path === '/api/help/page' && method === 'GET') {
+      requireUser(ctx);
+      const p = help().page(new URL(req.url ?? '/', 'http://x').searchParams.get('slug') ?? '');
+      if (!p) throw new HttpError(404, 'This help page does not exist.', 'not_found');
+      return send(res, 200, p);
+    }
     // ── access: tokens for /mcp, and the security posture (zero trust) ──
     if (path === '/api/security' && method === 'GET') {
       requireUser(ctx);

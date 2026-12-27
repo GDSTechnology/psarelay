@@ -74,6 +74,9 @@ COPY --chown=autotask:autotask migrations ./migrations
 # Admin console web UI (served by dist/admin/server.js when MCP_ADMIN_ENABLED=true)
 # and its host-side setup wizard (extract with: docker run --rm --entrypoint cat <image> /app/deploy/admin-setup.sh).
 COPY --chown=autotask:autotask admin-ui ./admin-ui
+# The guides, shown as help inside the console (src/admin/help.ts)
+COPY --chown=autotask:autotask website/sidebar.json ./website/sidebar.json
+COPY --chown=autotask:autotask website/src/content/docs ./website/src/content/docs
 COPY --chown=autotask:autotask deploy/admin-setup.sh ./deploy/admin-setup.sh
 # Host-side updater (install: docker run --rm --entrypoint cat <image> /app/deploy/update-psarelay.sh > /usr/local/bin/update-psarelay).
 COPY --chown=autotask:autotask deploy/update-psarelay.sh ./deploy/update-psarelay.sh

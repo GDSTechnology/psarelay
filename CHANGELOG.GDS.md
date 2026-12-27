@@ -13,7 +13,14 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
-## Unreleased — 2026-12-27 — Open To-Dos, unassigned tickets and unapproved time come back
+## v6.50.0 — 2026-12-27 — Help inside the console
+
+- **New: Help in the console.** All guides with a search, and a **Help for this page** link on every page. They are the same
+  files docs.psarelay.app is built from, so both always match, and they describe the version that is running.
+- **New guides:** First steps, Console pages one by one, and Troubleshooting (signing in, missing data, refused changes).
+  *Connect your AI* now says what the sign-in checks and whose rights apply.
+
+## v6.49.4 — 2026-12-27 — Open To-Dos, unassigned tickets and unapproved time come back
 
 - **Fixed: "open only" To-Do searches always answered none.** Autotask returns nothing for "field equals null"; it has its own
   "not set" filter, which is used now. The same mistake is fixed for unassigned tickets and unapproved time entries: those were

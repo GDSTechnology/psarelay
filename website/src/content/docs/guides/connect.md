@@ -106,6 +106,17 @@ codex mcp login psarelay
 They can't sign in interactively. Create a token on your **Account** page (or an administrator creates a service
 token on **Access**) and send it as `Authorization: Bearer <token>`.
 
+## What the sign-in checks
+
+The sign-in page checks your **PSArelay console login**: PSArelay's own list of users, not Autotask, Microsoft or Google.
+Then it looks up the Autotask user your login is linked to.
+
+- Your AI never sees your password or any Autotask password. It gets a token that works only here, for an hour at a time.
+- **Changes** are made in Autotask as you, with your own Autotask permissions.
+- **Looking things up** uses the read access of PSArelay's API user, so you may see records your own Autotask security level
+  hides.
+- Microsoft 365 Copilot with single sign-on is the exception: it uses your Microsoft account.
+
 ## Use fewer tokens: the short tool list
 
 PSArelay has more than 340 tools. A client that loads them all spends about **100,000 tokens** before the first

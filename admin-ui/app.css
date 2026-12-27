@@ -160,3 +160,33 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
 .plan-strip.warn { background: var(--warn-bg); color: var(--warn); }
 .plan-strip.bad { background: var(--bad-bg); color: var(--bad); }
 .plan-strip button { white-space: nowrap; }
+
+/* ── help ─────────────────────────────────────────────────────────────── */
+.page-help { float: right; margin: 4px 0 8px 12px; font-size: 13px; }
+.help { display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 28px; align-items: start; }
+.help input[type=search] { width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--panel); color: var(--text); font: inherit; }
+.help summary { display: none; }
+.help-menu { display: block; }
+.help-menu a { display: block; padding: 5px 10px; }
+.help-text { max-width: 780px; font-size: 15px; line-height: 1.6; overflow-wrap: break-word; }
+.help-text h1 { font-size: 24px; margin-bottom: 8px; }
+.help-text h2, .help-text h3, .help-text h4 { color: var(--text); text-transform: none; letter-spacing: 0; outline: none; }
+.help-text h2 { font-size: 18px; margin: 28px 0 8px; }
+.help-text h3 { font-size: 15.5px; margin: 20px 0 6px; }
+.help-text h4 { font-size: 14px; margin: 16px 0 4px; }
+.help-text ul, .help-text ol { margin: 0 0 12px; padding-left: 22px; }
+.help-text li { margin: 4px 0; }
+.help-text li > p { margin: 0 0 4px; }
+.help-text code { font-family: var(--mono); font-size: .88em; background: var(--chip); padding: 1px 5px; border-radius: 5px; }
+.help-text pre { background: var(--chip); padding: 12px 14px; border-radius: 8px; overflow-x: auto; }
+.help-text pre code { background: none; padding: 0; }
+.help-text .table-wrap { margin-bottom: 14px; }
+.help-text td { vertical-align: top; }
+.help-text hr { border: 0; border-top: 1px solid var(--border); margin: 20px 0; }
+.help-note { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 14px 2px; margin: 0 0 14px; }
+a.help-card, a.help-hit { display: flex; flex-direction: column; gap: 2px; text-decoration: none; color: var(--text); }
+a.help-card:hover, a.help-hit:hover { border-color: var(--accent); }
+@media (max-width: 860px) {
+  .help { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .help summary { display: list-item; cursor: pointer; padding: 10px 0; font-weight: 600; }
+}
