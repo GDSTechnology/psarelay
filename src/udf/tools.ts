@@ -33,7 +33,7 @@ export function udfToolHandlers(s: AutotaskService, pool: () => Pool | null): Ar
       if (r.status !== 'ok') return { result: r, message: r.detail };
       const u = r.udf;
       return { result: r, message: lines(
-        `"${u.name}" (${u.recordType}, ${u.dataType}${u.isActive ? '' : ', INACTIVE'})${r.recordsWithValue != null ? `: ${r.recordsWithValue} mirrored record(s) have a value` : ''}.`,
+        `"${u.name}" (${u.recordType}, ${u.dataType}${u.isActive ? '' : ', INACTIVE'})${r.recordsWithValue != null ? `: ${r.recordsWithValue} mirrored record(s) have a value` : ''}.`, u.notInApi,
         r.usedByRules?.length ? `Checked by ${r.usedByRules.map(rule).join('\n')}` : '', r.setByRules?.length ? `Set by ${r.setByRules.map(rule).join('\n')}` : '',
         r.webhooks?.length ? `Webhooks: ${r.webhooks.map((w: any) => w.name).join(', ')}.` : r.webhooks === null ? 'Webhooks could not be read.' : '', unseen(r.changedByUnseenRule ? [r.changedByUnseenRule] : []),
         u.recordType === 'ticket' ? (r.usedByRules ? LIMITS(r.rulesSince) : 'Workflow rules could not be read.') : 'Workflow rules can only be seen for ticket UDFs.') };

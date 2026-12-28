@@ -28,7 +28,7 @@ export const RECORD_TYPES: RecordType[] = [
   { key: 'product', entity: 'Products', labels: ['product'], title: ['name'], limit: 200 },
   { key: 'service', entity: 'Services', labels: ['service'], title: ['name'] },
   { key: 'service_bundle', entity: 'ServiceBundles', labels: ['servicebundle'], title: ['name'] },
-  { key: 'site_configuration', entity: 'CompanySiteConfigurations', labels: ['siteconfiguration', 'companysiteconfiguration', 'accountsiteconfiguration'], title: ['id'], limit: 500, parent: ['Companies', 'companyID', 'SiteConfigurations'] },
+  { key: 'site_configuration', entity: 'CompanySiteConfigurations', labels: ['siteconfig', 'siteconfiguration', 'companysiteconfiguration', 'accountsiteconfiguration'], title: ['id'], limit: 500, parent: ['Companies', 'companyID', 'SiteConfigurations'] },
   { key: 'sales_order', entity: 'SalesOrders', labels: ['salesorder'], title: ['title'], limit: 100 },
   { key: 'subscription', entity: 'Subscriptions', labels: ['subscription'], title: ['subscriptionName'], limit: 100 },
 ];
@@ -44,11 +44,14 @@ export function isSecret(d: { name?: unknown; isProtected?: unknown; isEncrypted
   return d.isProtected === true || d.isEncrypted === true || /pass ?(word|code|phrase)|\bpwd\b|\bpin\b|secret|credential|(api|license|private|encryption|recovery|bitlocker) ?key|token/i.test(String(d.name ?? ''));
 }
 const HIDDEN = '(hidden)';
+const NOT_IN_API = 'Autotask\'s API leaves this field out of records (most likely a multi-select field), so its values can\'t be read, counted, searched or set here. Rules and ticket history do show it.';
 
 export interface UdfView {
   id: number; recordType: string; name: string; description: string | null; dataType: string; isList: boolean; isActive: boolean; isRequired: boolean;
   defaultValue: string | null; valuesHidden: boolean; created: string | null; sortOrder: number | null; inClientPortal: boolean;
   listValues?: Array<{ id: number; label: string; exportValue: string; isActive: boolean }>;
+  /** Set for a data type Autotask's API doesn't offer (multi-select): its values are missing from records, so nothing can be counted, found or set. */
+  notInApi?: string;
 }
 interface Loaded { udfs: UdfView[]; types: Row[]; dataTypes: Row[] }
 
@@ -58,14 +61,18 @@ export async function loadUdfs(http: Http): Promise<Loaded> {
   const [defs, items, info] = [await http.query<Row>('UserDefinedFieldDefinitions', ALL, o), await http.query<Row>('UserDefinedFieldListItems', ALL, { ...o, maxRecords: 20000 }), await http.fieldInfo('UserDefinedFieldDefinitions')];
   const pick = (n: string): Row[] => info.fields.find((f) => same(String(f?.name), n))?.picklistValues ?? [];
   const types = pick('udfType'), dataTypes = pick('dataType');
+  // Live (2026-12-28): a ticket UDF with dataType 6, which the picklist (1–4) doesn't name, had list values and daily changes
+  // in the history, but was on no record the API returned. The docs exclude multi-select and reference UDFs.
+  const unnamed = (v: unknown) => dataTypes.length > 0 && !dataTypes.some((p) => String(p.value) === String(v));
   const label = (l: Row[], v: unknown) => l.find((p) => String(p.value) === String(v))?.label ?? String(v);
   const byUdf = new Map<number, Row[]>();
   for (const i of items) { const k = Number(i.udfFieldId ?? i.udfFieldID); byUdf.set(k, [...(byUdf.get(k) ?? []), i]); }
   const udfs = defs.map((d): UdfView => {
-    const t = label(types, d.udfType), dt = label(dataTypes, d.dataType), list = byUdf.get(Number(d.id)), isList = /list/i.test(dt) || !!list, hide = isSecret(d);
+    const t = label(types, d.udfType), dt = unnamed(d.dataType) ? `not supported by the API (type ${d.dataType})` : label(dataTypes, d.dataType), list = byUdf.get(Number(d.id)), isList = /list/i.test(dt) || !!list, hide = isSecret(d);
     return {
       id: Number(d.id), recordType: recordType(t)?.key ?? t, name: String(d.name ?? ''), description: d.description || null, dataType: dt, isList, isActive: d.isActive !== false, isRequired: d.isRequired === true,
       defaultValue: d.defaultValue == null || d.defaultValue === '' ? null : hide ? HIDDEN : String(d.defaultValue), valuesHidden: hide, created: d.createDate ?? null, sortOrder: d.sortOrder ?? null, inClientPortal: d.isVisibleToClientPortal === true,
+      ...(unnamed(d.dataType) ? { notInApi: NOT_IN_API } : {}),
       ...(isList ? { listValues: (list ?? []).map((i) => ({ id: Number(i.id), label: String(i.valueForDisplay ?? ''), exportValue: String(i.valueForExport ?? ''), isActive: i.isActive !== false })) } : {}),
     };
   }).sort((a, b) => a.recordType.localeCompare(b.recordType) || a.name.localeCompare(b.name));
@@ -95,7 +102,7 @@ export async function listUdfs(http: Http, db: Db, a: Row): Promise<Row> {
   const q = a.name != null ? String(a.name).toLowerCase() : null, since = a.createdSince ? Date.parse(String(a.createdSince)) : null;
   if (since != null && Number.isNaN(since)) return { status: 'validation_failed', detail: 'createdSince must be a date (YYYY-MM-DD).' };
   const rows = udfs.filter((u) => (!type || u.recordType === type.key) && (q == null || u.name.toLowerCase().includes(q)) && (a.includeInactive === true || u.isActive) && (since == null || Date.parse(u.created ?? '') >= since))
-    .map((u) => ({ ...u, recordsWithValue: count(u), usedByRules: ruleNames(set, u, 'uses'), setByRules: ruleNames(set, u, 'sets') }));
+    .map((u) => ({ ...u, recordsWithValue: u.notInApi ? null : count(u), usedByRules: ruleNames(set, u, 'uses'), setByRules: ruleNames(set, u, 'sets') }));
   const perType: Row = {};
   for (const u of udfs) { const p = (perType[u.recordType] ??= { active: 0, inactive: 0, limit: recordType(u.recordType)?.limit ?? null }); p[u.isActive ? 'active' : 'inactive']++; }
   return { status: 'ok', total: rows.length, udfs: rows, perRecordType: perType, rulesReadable: !!set };
@@ -131,7 +138,7 @@ export async function udfUsage(http: Http, db: Db, a: Row): Promise<Row> {
   if (!('udf' in f)) return f;
   const u = f.udf, entity = recordType(u.recordType)?.entity, set = await rulesOf(db), ticket = u.recordType === 'ticket';
   let values: Row[] | null = null, recent: Row[] = [];
-  if (db && entity && !u.valuesHidden) values = (await db.query(
+  if (db && entity && !u.valuesHidden && !u.notInApi) values = (await db.query(
     `SELECT udf->>$2 AS value, count(*)::int AS records FROM shadow_record WHERE entity = $1 AND deleted_at IS NULL AND udf ? $2 GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 26`, [entity, u.name])).rows;
   if (db && ticket) recent = (await db.query(
     `SELECT occurred_at AS at, entity_id AS "ticketID", resource_id AS "byResourceID", old_value AS "from", new_value AS "to" FROM audit_event
@@ -139,7 +146,7 @@ export async function udfUsage(http: Http, db: Db, a: Row): Promise<Row> {
     .map((r: Row) => ({ ...r, ticketID: Number(r.ticketID), byResourceID: r.byResourceID == null ? null : Number(r.byResourceID), bySystem: Number(r.byResourceID) === 4, ...(u.valuesHidden ? { from: HIDDEN, to: HIDDEN } : {}) }));
   const label = (v: unknown) => u.listValues?.find((i) => i.exportValue === String(v) || i.label === String(v))?.label;
   return {
-    status: 'ok', udf: u, recordsWithValue: (await counts(db))(u),
+    status: 'ok', udf: u, recordsWithValue: u.notInApi ? null : (await counts(db))(u),
     values: values?.slice(0, 25).map((v) => ({ ...v, ...(label(v.value) && label(v.value) !== v.value ? { label: label(v.value) } : {}) })) ?? null, moreValues: (values?.length ?? 0) > 25,
     usedByRules: ticket ? set?.rules.filter((r) => r.uses.some((x) => same(x.udf, u.name))) ?? null : null,
     setByRules: ticket ? set?.rules.filter((r) => r.sets.some((x) => same(x.udf, u.name))) ?? null : null,
@@ -163,6 +170,11 @@ async function liveDef(http: Http, entity: string, name: string): Promise<UdfDef
   const find = async (fresh: boolean) => (await http.udfInfo(entity, fresh ? { noCache: true } : {})).fields.find((f) => same(String(f.name), name));
   return (await find(false)) ?? find(true);
 }
+/** Why a name can't be used: no such UDF, or one the API leaves out. */
+async function noDef(http: Http, type: RecordType, name: unknown): Promise<Row> {
+  const u = (await loadUdfs(http)).udfs.find((x) => x.recordType === type.key && same(x.name, String(name ?? '')) && x.isActive);
+  return u?.notInApi ? { status: 'not_supported', detail: `"${u.name}": ${u.notInApi}` } : { status: 'not_found', detail: `There is no active UDF "${name ?? ''}" on ${type.key} records. autotask_list_udfs shows them.` };
+}
 const active = (d: UdfDefinition) => (d.picklistValues ?? []).filter((p) => (p as Row).isActive !== false);
 
 /** The value to send for what the user said: list values by label or value, numbers and dates checked. */
@@ -177,6 +189,7 @@ export function udfValue(d: UdfDefinition & { type?: string; dataType?: string }
   if (/date/.test(t) && (!/^\d{4}-\d{2}-\d{2}/.test(v) || Number.isNaN(Date.parse(v)))) return { error: `"${d.name}" takes a date (YYYY-MM-DD), not "${v}".` };
   return { value: v };
 }
+const hasUdf = (r: Row, name: string) => Array.isArray(r.userDefinedFields) && r.userDefinedFields.some((x: Row) => same(String(x?.name), name));
 const read = (r: Row | null, name: string): string => { const v = (Array.isArray(r?.userDefinedFields) ? r!.userDefinedFields : []).find((x: Row) => same(String(x?.name), name))?.value; return v == null ? '' : String(v); };
 const sameValue = (d: UdfDefinition & { type?: string; dataType?: string }, a: string, b: string) => a === b || (a !== '' && b !== '' && ((/int|long|decimal|double|number|numeric/i.test(String(d.dataType ?? d.type)) && Number(a) === Number(b)) || (/date/i.test(String(d.dataType ?? d.type)) && a.slice(0, 10) === b.slice(0, 10))));
 
@@ -192,7 +205,7 @@ export async function setUdfValue(http: Http, db: Db, a: Row, names?: NameLookup
   const clear = a.clear === true;
   if (clear === (a.value != null && String(a.value).trim() !== '')) return { status: 'validation_failed', detail: 'Give value, or clear: true to empty the field (not both).' };
   const def = await liveDef(http, type.entity, String(a.name ?? '')) as (UdfDefinition & { isReadOnly?: boolean }) | undefined;
-  if (!def) return { status: 'not_found', detail: `There is no active UDF "${a.name ?? ''}" on ${type.key} records. autotask_list_udfs shows them.` };
+  if (!def) return noDef(http, type, a.name);
   if (def.isReadOnly) return { status: 'validation_failed', detail: `"${def.name}" is read-only in Autotask.` };
   const to = clear ? { value: '' } : udfValue(def, a.value);
   if ('error' in to) return { status: 'validation_failed', detail: to.error };
@@ -200,6 +213,8 @@ export async function setUdfValue(http: Http, db: Db, a: Row, names?: NameLookup
   const rows: Row[] = [], raw = new Map<number, Row>(), notFound: number[] = [];
   for (const id of ids) { const r = await http.get<Row>(type.entity, id); if (r) raw.set(id, r); else notFound.push(id); }
   if (notFound.length) return { status: 'not_found', detail: `No ${type.key} with id ${notFound.join(', ')}. Nothing was written.` };
+  // On none of these records: either simply empty, or a field the API leaves out although its field list may name it.
+  if (![...raw.values()].some((r) => hasUdf(r, def.name))) { const no = await noDef(http, type, def.name); if (no.status === 'not_supported') return no; }
   const co = new Map<number, string>();
   if (names) try { for (const c of await names.companies([...raw.values()].map((r) => r.companyID).filter((x) => x != null).map(Number))) co.set(c.id, c.companyName); } catch { /* names are a courtesy */ }
   for (const [id, r] of raw) {
@@ -233,7 +248,7 @@ export async function findByUdf(http: Http, a: Row, names?: NameLookup): Promise
   const type = recordType(a.recordType);
   if (!type) return { status: 'validation_failed', detail: `Unknown record type "${a.recordType ?? ''}". Use: ${typeList}.` };
   const def = await liveDef(http, type.entity, String(a.name ?? ''));
-  if (!def) return { status: 'not_found', detail: `There is no active UDF "${a.name ?? ''}" on ${type.key} records. autotask_list_udfs shows them.` };
+  if (!def) return noDef(http, type, a.name);
   const op = a.op ?? (a.value != null ? 'eq' : 'exist'), secret = isSecret(def), limit = Math.min(Math.max(Number(a.limit) || 50, 1), 500);
   if (!['eq', 'noteq', 'contains', 'exist', 'notExist'].includes(op)) return { status: 'validation_failed', detail: 'op: eq, noteq, contains, exist or notExist.' };
   const needs = !['exist', 'notExist'].includes(op);
@@ -244,6 +259,7 @@ export async function findByUdf(http: Http, a: Row, names?: NameLookup): Promise
   const filter: Row[] = [{ op, field: def.name, udf: true, ...(needs ? { value } : {}) }];
   if (type.key === 'ticket' && a.openOnly === true) filter.push({ op: 'notExist', field: 'completedDate' });
   const rows = await http.query<Row>(type.entity, filter as never, { maxRecords: limit + 1 });
+  if (!rows.some((r) => hasUdf(r, def.name))) { const no = await noDef(http, type, def.name); if (no.status === 'not_supported') return no; }
   const page = rows.slice(0, limit), co = new Map<number, string>();
   if (names) try { for (const c of await names.companies(page.map((r) => r.companyID).filter((x) => x != null).map(Number))) co.set(c.id, c.companyName); } catch { /* ids are shown instead */ }
   return {
@@ -280,7 +296,7 @@ export async function createUdf(http: Http, a: Row): Promise<Row> {
   const type = recordType(a.recordType);
   if (!type) return { status: 'validation_failed', detail: `Unknown record type "${a.recordType ?? ''}". Use: ${typeList}.` };
   const { udfs, types, dataTypes } = await loadUdfs(http);
-  const udfType = types.find((p) => recordType(p.label)?.key === type.key), want = flat(a.dataType);
+  const udfType = types.find((p) => recordType(p.label)?.key === type.key), want = flat(a.dataType).replace(/^text$/, 'string').replace(/^(number|decimal|integer)$/, 'numeric');
   const dataType = dataTypes.find((p) => flat(p.label) === want) ?? (dataTypes.filter((p) => want && flat(p.label).includes(want)).length === 1 ? dataTypes.find((p) => flat(p.label).includes(want)) : undefined);
   if (!udfType) return { status: 'validation_failed', detail: `Autotask lists no UDF type for ${type.key} records.` };
   if (!dataType) return { status: 'validation_failed', detail: `dataType must be one of: ${dataTypes.map((p) => p.label).join(', ')}.` };
@@ -319,7 +335,7 @@ export async function updateUdf(http: Http, db: Db, a: Row): Promise<Row> {
   for (const [k, field] of SETTINGS) if (a[k] !== undefined) { const v = typeof a[k] === 'string' ? a[k].trim() : a[k]; if (v !== now[k]) { body[field] = v; changes.push({ field: k, from: now[k], to: v }); } }
   if (!changes.length) return { status: 'no_change', udf: u };
   const affects = body.name !== undefined || body.isActive === false, set = affects ? await rulesOf(db) : null;
-  const base: Row = { udfID: u.id, recordType: u.recordType, name: u.name, changes, ...(affects ? { dependsOnIt: { usedByRules: ruleNames(set, u, 'uses'), setByRules: ruleNames(set, u, 'sets'), webhooks: await webhooksOn(http, u), recordsWithValue: (await counts(db))(u), rulesChecked: u.recordType === 'ticket' ? !!set : false } } : {}) };
+  const base: Row = { udfID: u.id, recordType: u.recordType, name: u.name, changes, ...(affects ? { dependsOnIt: { usedByRules: ruleNames(set, u, 'uses'), setByRules: ruleNames(set, u, 'sets'), webhooks: await webhooksOn(http, u), recordsWithValue: u.notInApi ? null : (await counts(db))(u), rulesChecked: u.recordType === 'ticket' ? !!set : false } } : {}) };
   if (a.dryRun !== false) return { status: 'dry_run', ...base };
   await http.update('UserDefinedFieldDefinitions', u.id, body, { patchOnly: true });
   let verified: boolean | null = null, after: UdfView | null = null;
