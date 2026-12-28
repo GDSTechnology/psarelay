@@ -13,6 +13,14 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
+## v6.52.1 — 2026-12-28 — UDFs: what the first live read showed
+
+- **Fields the API leaves out of records** (most likely multi-select) showed "0 records". They are now marked `notInApi`, without a
+  count, and searching or setting one says why it can't be done. Rules on them were already listed.
+- Site configuration UDFs are recognised (Autotask calls the type "Site_Config"), and `dataType` takes "text" and "number"
+  (Autotask: "String", "Numeric").
+- Reading all definitions, list values and rules now works live. Adding or changing a UDF, and setting values, is still untried live.
+
 ## v6.52.0 — 2026-12-28 — User-defined fields, and the workflow rules behind them
 
 - **See every UDF** (`autotask_list_udfs`, `autotask_get_udf_usage`): all record types, list values, how many records use it, the

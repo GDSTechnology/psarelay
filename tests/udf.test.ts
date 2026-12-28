@@ -60,7 +60,7 @@ function fakeHttp(o: { refuse?: number; ignore?: boolean } = {}) {
     defs, items, recs,
     query: jest.fn(async (e: string) => (e === 'UserDefinedFieldDefinitions' ? defs : e === 'UserDefinedFieldListItems' ? items : e === 'TicketWebhookUdfFields' ? [{ webhookID: 8 }] : e === 'TicketWebhooks' ? [{ id: 8, name: 'hook', isActive: true }] : recs[e] ?? []).map((x: any) => structuredClone(x))),
     get: jest.fn(async (e: string, id: number) => structuredClone(recs[e]?.find((x) => x.id === id) ?? null)),
-    fieldInfo: jest.fn(async () => ({ fields: [{ name: 'udfType', picklistValues: [{ value: '1', label: 'Ticket' }, { value: '2', label: 'Contact' }, { value: '3', label: 'Contract' }] }, { name: 'dataType', picklistValues: [{ value: '1', label: 'Text' }, { value: '2', label: 'Number' }, { value: '3', label: 'Date' }, { value: '4', label: 'List' }, { value: '5', label: 'List (Multi Select)' }] }] })),
+    fieldInfo: jest.fn(async () => ({ fields: [{ name: 'udfType', picklistValues: [{ value: '1', label: 'Ticket' }, { value: '2', label: 'Contact' }, { value: '3', label: 'Contract' }, { value: '7', label: 'Site_Config' }] }, { name: 'dataType', picklistValues: [{ value: '1', label: 'String' }, { value: '2', label: 'Numeric' }, { value: '3', label: 'Date' }, { value: '4', label: 'List' }] }] })),
     // As Autotask's metadata behaves here: cached for an hour, so a UDF added since is only in a fresh read.
     udfInfo: jest.fn(async (e: string, x: any = {}) => ({ fields: defs.filter((d) => d.isActive && d.udfType === types[e] && (x.noCache || known.has(d.id))).map((d) => ({ name: d.name, dataType: d.dataType === 2 ? 'integer' : d.dataType === 3 ? 'datetime' : 'string', isPickList: d.dataType === 4, picklistValues: items.filter((i) => i.udfFieldId === d.id).map((i) => ({ value: i.valueForExport, label: i.valueForDisplay, isActive: i.isActive })) })) })),
     create: jest.fn(async (_e: string, b: any) => { defs.push({ id: 90, ...b }); return 90; }),
@@ -127,6 +127,23 @@ describe('definitions', () => {
     const all = [await listUdfs(h, db, {}), await udfUsage(h, db, { udfID: 3 }), await findByUdf(h, { recordType: 'contact', name: 'Admin Password' }), await setUdfValue(h, db, { recordType: 'contact', ids: [30], name: 'Admin Password', value: 'new-one' })];
     expect(JSON.stringify(all)).not.toMatch(/hunter2|new-one/);
     expect((await findByUdf(h, { recordType: 'contact', name: 'Admin Password', op: 'contains', value: 'h' })).status).toBe('refused');
+  });
+  test('names as live Autotask gives them: Site_Config, String, Numeric', async () => {
+    const h = fakeHttp(); h.defs.push({ id: 6, name: 'Rack', udfType: 7, dataType: 1, isActive: true });
+    expect((await listUdfs(h, null, { recordType: 'site_configuration' })).udfs.map((u: any) => u.name)).toEqual(['Rack']);
+    expect((await listUdfs(h, null, {})).perRecordType.site_configuration.limit).toBe(500);
+    for (const [dataType, id] of [['text', 1], ['String', 1], ['number', 2]] as const) { await createUdf(h, { recordType: 'ticket', name: `N ${dataType}`, dataType, dryRun: false }); expect(h.create.mock.calls.pop()[1].dataType).toBe(id); }
+  });
+  test('a type the API leaves out: no count of 0, no search, no write', async () => {
+    const h = fakeHttp(), db = fakeDb(); h.defs.push({ id: 7, name: 'Multi', udfType: 1, dataType: 6, isActive: true }); h.items.push({ id: 71, udfFieldId: 7, valueForDisplay: 'Yes', valueForExport: 'Yes', isActive: true });
+    const u = (await listUdfs(h, db, { name: 'Multi' })).udfs[0];
+    expect([u.recordsWithValue, u.isList, /multi-select/.test(u.notInApi)]).toEqual([null, true, true]);
+    expect((await udfUsage(h, db, { udfID: 7 })).values).toBeNull();
+    expect((await setUdfValue(h, db, { recordType: 'ticket', ids: [10], name: 'multi', value: 'Yes', dryRun: false })).status).toBe('not_supported');
+    expect((await findByUdf(h, { recordType: 'ticket', name: 'Multi' })).status).toBe('not_supported');
+    h.udfInfo.mockImplementation(async () => ({ fields: [] })); // nor when the field list doesn't name it
+    expect((await setUdfValue(h, db, { recordType: 'ticket', ids: [10], name: 'multi', value: 'Yes', dryRun: false })).status).toBe('not_supported');
+    expect(writes(h)).toBe(0);
   });
   test('usage: values, rules, webhooks, last changes', async () => {
     const r = await udfUsage(fakeHttp(), fakeDb(), { recordType: 'ticket', name: 'survey status' });

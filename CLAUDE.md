@@ -31,7 +31,8 @@ Workflow defaults (commits, changelog, memory) come from the global `~/.claude/C
   (`Set UDF: <name> to "x"`). `src/udf/rules.ts` parses the newest per rule. TicketHistory names a UDF
   `Ticket: [<name>]`; changes by rules are made by resource 4.
 - **UDF definitions are writable** (`UserDefinedFieldDefinitions`; list values under `/UserDefinedFields/{id}/ListItems`), never
-  deletable. Not yet exercised live.
+  deletable. Reads work live (udfType "Site_Config", dataType "String" / "Numeric" / "Date" / "List" = 1–4); writes not yet tried.
+  **A multi-select UDF (dataType 6, not in the picklist) is on no record the API returns**: never report it as "0 records".
 - `http.update` falls back to PUT on a 404 and blanks fields not sent: pass `patchOnly: true` for partial writes.
 
 ## Learnings - 2026-12-26

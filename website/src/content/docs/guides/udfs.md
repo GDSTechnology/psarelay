@@ -52,7 +52,8 @@ rules that run on an edit and whose UDF condition the new value meets. Their oth
   can't know other systems.
 - **Limits** of active UDFs (Autotask): ticket 150, company 200, contact 100, configuration item 500, contract 50,
   opportunity 200, project 200, task 100, product 200, site configuration 500, sales order 100, subscription 100.
-- Multi-select and reference UDFs can't be made through the API. Required ticket and task UDFs are set on the ticket
+- **Multi-select and reference UDFs** are left out of the records the API returns, so their values can't be counted, found or set;
+  they are marked `notInApi`. Rules and ticket history do show them. They can't be made through the API either. Required ticket and task UDFs are set on the ticket
   category in Autotask.
 - **Passwords are never shown:** for protected and encrypted fields, and fields named like a password or key, only whether
   there is a value. They can't be searched by value either.
