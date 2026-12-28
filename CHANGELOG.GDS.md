@@ -13,6 +13,18 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
+## v6.52.0 — 2026-12-28 — User-defined fields, and the workflow rules behind them
+
+- **See every UDF** (`autotask_list_udfs`, `autotask_get_udf_usage`): all record types, list values, how many records use it, the
+  rules and webhooks on it. Read fresh, so new fields are included.
+- **Workflow rules that use or set UDFs** (`autotask_list_udf_rules`): Autotask has no API for rules, but writes the whole rule in a
+  note when it runs on a ticket; those notes are read from the mirror. Rules that never ran there are not listed.
+- **Work with them**: `autotask_find_by_udf`, `autotask_set_udf_value` (up to 50 records of any type; the preview names the
+  workflow rules the change may start), `autotask_create_udf`, `autotask_update_udf`, `autotask_save_udf_list_value`. All writes
+  preview first, and change only the named field.
+- Values of protected and password fields are never shown. Guide: docs/UDFS.md.
+- **Not yet run live:** reading the definitions and the three tools that add or change fields.
+
 ## v6.51.0 — 2026-12-27 — Change the price or quantity of a contract line; long reports count once
 
 - **New `autotask_adjust_contract_service_price`**: a new price on one recurring line from a date, through the end of the contract,

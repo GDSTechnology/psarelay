@@ -2549,6 +2549,138 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
     annotations: { title: 'Export project blueprint', readOnlyHint: true }
   },
   {
+    name: 'autotask_list_udfs',
+    description: 'All user-defined fields (UDFs, custom fields) in Autotask, read fresh so new ones are included: record type, name, data type, list values, default, active, created, how many mirrored records have a value, and the workflow rules that check it (usedByRules) or set it (setByRules). Also how many active UDFs each record type has and its limit. For one UDF in depth: autotask_get_udf_usage.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        recordType: { type: 'string', description: 'ticket, company, contact, configuration_item, contract, opportunity, project, task, product, service, service_bundle, site_configuration, sales_order or subscription' },
+        name: { type: 'string', description: 'Part of the name' },
+        createdSince: { type: 'string', description: 'Only UDFs added since this day, YYYY-MM-DD' },
+        includeInactive: { type: 'boolean', description: 'Include inactive ones (default false)' }
+      }
+    },
+    annotations: { title: 'List UDFs', readOnlyHint: true }
+  },
+  {
+    name: 'autotask_get_udf_usage',
+    description: 'One user-defined field and everything that depends on it: its settings and list values, which values records hold and how many, the workflow rules that check or set it (full conditions and actions), webhooks that watch it, and the last changes on tickets with who made them. Use before renaming, switching off or changing a UDF. Values of protected and password fields are never shown.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        udfID: { type: 'number', description: 'UDF id (autotask_list_udfs)' },
+        recordType: { type: 'string', description: 'Instead of udfID, with name: ' + 'ticket, company, contact, configuration_item, contract, opportunity, project, task, product, service, service_bundle, site_configuration, sales_order or subscription' },
+        name: { type: 'string', description: 'Exact UDF name, with recordType' }
+      }
+    },
+    annotations: { title: 'UDF usage', readOnlyHint: true }
+  },
+  {
+    name: 'autotask_list_udf_rules',
+    description: 'Autotask workflow rules that use (check) or set (update) user-defined fields: when each runs, all its conditions and actions, how often and when it last ran. Autotask has no API for rules, so they are read from the note Autotask writes when a rule runs on a ticket: a rule shows as it was when it last ran, and one that never ran in the mirrored history, or that works on other records than tickets, is not here. changedByUnseenRule lists UDFs that automation changes although no rule here sets them. Rules can only be changed in Autotask (Admin → Workflow Rules).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        udf: { type: 'string', description: 'Only rules on this UDF (exact name)' },
+        role: { type: 'string', enum: ['any', 'uses', 'sets'], description: 'uses = in its conditions; sets = in its actions (default any)' },
+        includeOthers: { type: 'boolean', description: 'Also rules that touch no UDF (default false)' }
+      }
+    },
+    annotations: { title: 'Workflow rules on UDFs', readOnlyHint: true }
+  },
+  {
+    name: 'autotask_find_by_udf',
+    description: 'Records by the value of a user-defined field: equal, not equal, contains, has a value, or is empty. Works on every record type with UDFs; list values by label. Tickets come with number, title and company.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        recordType: { type: 'string', description: 'ticket, company, contact, configuration_item, contract, opportunity, project, task, product, service, service_bundle, site_configuration, sales_order or subscription' },
+        name: { type: 'string', description: 'UDF name' },
+        op: { type: 'string', enum: ['eq', 'noteq', 'contains', 'exist', 'notExist'], description: 'Default eq with a value, else exist (has a value)' },
+        value: { type: 'string', description: 'Value to compare with' },
+        openOnly: { type: 'boolean', description: 'Tickets: only those not completed' },
+        limit: { type: 'number', description: 'Default 50, max 500' }
+      },
+      required: ['recordType', 'name']
+    },
+    annotations: { title: 'Find by UDF', readOnlyHint: true }
+  },
+  {
+    name: 'autotask_set_udf_value',
+    description: 'Set or clear one user-defined field on up to 50 records of any type. Only that field changes. DRY RUN by default: shows each record with its old and new value, and for tickets the workflow rules that may run because of it (they can e-mail customers). Show that to the user, then call again with dryRun:false. List values by label; numbers and dates are checked. Each record is read back.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        recordType: { type: 'string', description: 'ticket, company, contact, configuration_item, contract, opportunity, project, task, product, service, service_bundle, site_configuration, sales_order or subscription' },
+        ids: { type: 'array', items: { type: 'number' }, description: 'Record ids (not ticket numbers)' },
+        name: { type: 'string', description: 'UDF name' },
+        value: { type: 'string', description: 'New value' },
+        clear: { type: 'boolean', description: 'true = empty the field (instead of value)' },
+        dryRun: { type: 'boolean', description: 'Default true: preview only' }
+      },
+      required: ['recordType', 'ids', 'name']
+    },
+    annotations: { title: 'Set UDF value', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true }
+  },
+  {
+    name: 'autotask_create_udf',
+    description: 'Add a user-defined field to a record type, with its list values. DRY RUN by default. Autotask can\'t delete a UDF afterwards (only switch it off), nor change its record type or data type, so show the preview first, then dryRun:false. Checks the name and Autotask\'s limit of active UDFs. Not for multi-select or reference fields.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        recordType: { type: 'string', description: 'ticket, company, contact, configuration_item, contract, opportunity, project, task, product, service, service_bundle, site_configuration, sales_order or subscription' },
+        name: { type: 'string', description: 'Up to 45 characters, unique on that record type' },
+        dataType: { type: 'string', description: 'text, number, date or list, as Autotask names them (a wrong one answers the choices)' },
+        listValues: { type: 'array', items: { type: 'string' }, description: 'For a list' },
+        description: { type: 'string', description: 'Up to 128 characters' },
+        defaultValue: { type: 'string', description: 'Default for new records' },
+        isRequired: { type: 'boolean', description: 'Not for tickets and tasks (set on the ticket category)' },
+        inClientPortal: { type: 'boolean', description: 'Tickets and configuration items only' },
+        sortOrder: { type: 'number', description: '1 or more' },
+        dryRun: { type: 'boolean', description: 'Default true: preview only' }
+      },
+      required: ['recordType', 'name', 'dataType']
+    },
+    annotations: { title: 'Create UDF', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
+  },
+  {
+    name: 'autotask_update_udf',
+    description: 'Change a user-defined field: name, description, default, required, order, client portal, or active (isActive:false switches it off, the only way to retire one). DRY RUN by default; for a rename or switching off it lists the workflow rules, webhooks and records that depend on it. Integrations that use the old name stop working after a rename. Then dryRun:false.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        udfID: { type: 'number', description: 'UDF id (autotask_list_udfs)' },
+        name: { type: 'string', description: 'New name' },
+        description: { type: 'string', description: 'Up to 128 characters' },
+        isActive: { type: 'boolean', description: 'false = switch off' },
+        defaultValue: { type: 'string', description: 'For a list: one of its values' },
+        isRequired: { type: 'boolean', description: 'Not for tickets and tasks' },
+        inClientPortal: { type: 'boolean', description: 'Tickets and configuration items only' },
+        sortOrder: { type: 'number', description: '1 or more' },
+        dryRun: { type: 'boolean', description: 'Default true: preview only' }
+      },
+      required: ['udfID']
+    },
+    annotations: { title: 'Update UDF', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true }
+  },
+  {
+    name: 'autotask_save_udf_list_value',
+    description: 'Add a value to a list UDF, or rename or switch off one (with listValueID). List values can\'t be deleted. DRY RUN by default, then dryRun:false.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        udfID: { type: 'number', description: 'UDF id (autotask_list_udfs)' },
+        listValueID: { type: 'number', description: 'An existing value to change (default: add a new one)' },
+        label: { type: 'string', description: 'What people see' },
+        exportValue: { type: 'string', description: 'Value for exports and the API (default: the label)' },
+        isActive: { type: 'boolean', description: 'false = no longer offered' },
+        dryRun: { type: 'boolean', description: 'Default true: preview only' }
+      },
+      required: ['udfID']
+    },
+    annotations: { title: 'Save UDF list value', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true }
+  },
+  {
     name: 'autotask_list_holidays',
     description: 'Company holidays entered in Autotask, per holiday set: name, date (YYYY-MM-DD) and weekday, which internal locations use the set (inUse, usedBy), which set is the default location\'s (isDefault, defaultHolidaySetID), how many each year has, and what this year and next year still miss (missing). Default: this year; use year, or from / to for a range.',
     inputSchema: {
@@ -7407,6 +7539,10 @@ export const TOOL_CATEGORIES: Record<string, { description: string; tools: strin
   products_and_services: {
     description: 'Products, services, and service bundles catalog',
     tools: ['autotask_get_product', 'autotask_search_products', 'autotask_find_product', 'autotask_list_product_categories', 'autotask_find_catalog_gaps', 'autotask_find_duplicate_products', 'autotask_bulk_update_products', 'autotask_merge_products', 'autotask_create_product', 'autotask_update_product', 'autotask_search_inventory_products', 'autotask_get_inventory_product', 'autotask_create_inventory_product', 'autotask_update_inventory_product', 'autotask_search_inventory_locations', 'autotask_get_inventory_location', 'autotask_create_inventory_location', 'autotask_update_inventory_location', 'autotask_search_inventory_stocked_items', 'autotask_get_inventory_stocked_item', 'autotask_search_inventory_transfers', 'autotask_create_inventory_transfer', 'autotask_add_inventory_stock', 'autotask_remove_inventory_stock', 'autotask_report_inventory_reorder', 'autotask_report_inventory_closeouts', 'autotask_report_inventory_stale', 'autotask_get_charge_inventory_allocations', 'autotask_reconcile_charge_fulfillment', 'autotask_get_service', 'autotask_search_services', 'autotask_get_service_field_info', 'autotask_find_service_by_sku', 'autotask_validate_service', 'autotask_create_service', 'autotask_update_service', 'autotask_get_service_bundle', 'autotask_search_service_bundles']
+  },
+  user_defined_fields: {
+    description: 'User-defined fields (UDFs, custom fields): every definition and list value, records by UDF value, set values, add / change fields, and the workflow rules that use or set them',
+    tools: ['autotask_list_udfs', 'autotask_get_udf_usage', 'autotask_list_udf_rules', 'autotask_find_by_udf', 'autotask_set_udf_value', 'autotask_create_udf', 'autotask_update_udf', 'autotask_save_udf_list_value']
   },
   holidays: {
     description: 'Company holidays (holiday sets per location): list them, set up a new year from the last one, add / change / delete a day',

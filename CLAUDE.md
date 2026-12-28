@@ -24,6 +24,16 @@ Workflow defaults (commits, changelog, memory) come from the global `~/.claude/C
 - `Contracts` require `timeReportingRequiresStartAndStopTimes` (0 / 1, both in use: ask). Setting a contract inactive keeps its periods.
 - A dry run of a `DRY_RUN_FIRST_TOOLS` tool must never be answered from the replay store: it would show old numbers for a day.
 
+## Learnings - 2026-12-28
+
+- **Workflow rules are not in the REST API**, but each run on a ticket leaves a TicketNote (noteType 13, title
+  `Workflow Rule "<name>" fired.`) holding the WHOLE rule: events, conditions (`UDF: <name> equal to "x"`), actions
+  (`Set UDF: <name> to "x"`). `src/udf/rules.ts` parses the newest per rule. TicketHistory names a UDF
+  `Ticket: [<name>]`; changes by rules are made by resource 4.
+- **UDF definitions are writable** (`UserDefinedFieldDefinitions`; list values under `/UserDefinedFields/{id}/ListItems`), never
+  deletable. Not yet exercised live.
+- `http.update` falls back to PUT on a 404 and blanks fields not sent: pass `patchOnly: true` for partial writes.
+
 ## Learnings - 2026-12-26
 
 - **Milestones are written only under their contract**: `POST` / `PATCH /Contracts/{id}/Milestones` (Swagger; top-level PUT is a 405 live).

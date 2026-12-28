@@ -75,6 +75,7 @@ import { applyBillingTreatment } from '../utils/billing-treatment.js';
 import { defaultTimeZone, durationHours, normalizeTimestamp, validTimeZone } from '../utils/timezone.js';
 import { calculateProjectSchedule } from '../utils/project-schedule.js';
 import { holidayToolHandlers } from '../holidays/tools.js';
+import { udfToolHandlers } from '../udf/tools.js';
 import { holidayDates } from '../holidays/service.js';
 import { generateProjectLaborPlan } from '../utils/project-labor-plan.js';
 import { generateSlaFramework } from '../utils/sla-framework.js';
@@ -1562,6 +1563,8 @@ export class AutotaskToolHandler {
       ...setupToolHandlers(s),
       // Holidays in Autotask: list, set up a year, change one.
       ...holidayToolHandlers(s),
+      // User-defined fields: definitions, values, and the workflow rules that use or set them.
+      ...udfToolHandlers(s, () => getPool(this.logger)),
       // Capability gaps → console Requests page.
       ...gapToolHandlers(() => getPool(this.logger)),
       // Our other integrations (booking app) → the alert channels.
