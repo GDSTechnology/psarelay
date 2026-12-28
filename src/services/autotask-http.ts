@@ -1139,11 +1139,11 @@ export class AutotaskHttpClient {
    * supports universally across zones. The fallback is gated strictly on a 404
    * status so genuine validation errors (400/422) still surface to the caller.
    */
-  async update(entity: string, id: number, body: Record<string, any>, opts: { putBody?: Record<string, any> } = {}): Promise<void> {
+  async update(entity: string, id: number, body: Record<string, any>, opts: { putBody?: Record<string, any>; /** Never fall back to PUT: it blanks every field not in the body. */ patchOnly?: boolean } = {}): Promise<void> {
     try {
       await this.request<void>('PATCH', `/${entity}`, { id, ...body }, false, { allowEmptyBody: true });
     } catch (err) {
-      if ((err as { status?: number })?.status === 404) {
+      if ((err as { status?: number })?.status === 404 && !opts.patchOnly) {
         this.logger.debug(
           `Autotask PATCH /${entity} returned 404 (likely Zone DE1) — retrying as PUT /${entity}/${id}`
         );
@@ -1184,10 +1184,13 @@ export class AutotaskHttpClient {
    * GET /{Entity}/entityInformation/userDefinedFields — the entity's UDF
    * definitions, list UDFs with their picklistValues (cached as metadata).
    */
-  async udfInfo(entity: string): Promise<{ fields: UdfDefinition[] }> {
+  async udfInfo(entity: string, opts: { noCache?: boolean } = {}): Promise<{ fields: UdfDefinition[] }> {
     const res = await this.request<{ fields?: UdfDefinition[]; items?: UdfDefinition[] }>(
       'GET',
-      `/${entity}/entityInformation/userDefinedFields`
+      `/${entity}/entityInformation/userDefinedFields`,
+      undefined,
+      false,
+      opts.noCache ? { noCache: true } : {}
     );
     return { fields: res?.fields || res?.items || [] };
   }
