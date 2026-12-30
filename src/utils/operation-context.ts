@@ -42,7 +42,7 @@ const TYPE: Record<string, string> = {
   Tickets: 'ticket', TicketNotes: 'ticketNote', 'Tickets/Notes': 'ticketNote',
   TimeEntries: 'timeEntry', Companies: 'company', Contacts: 'contact', 'Companies/Contacts': 'contact',
   CompanyNotes: 'companyNote', 'Companies/Notes': 'companyNote', CompanyToDos: 'todo', 'Companies/ToDos': 'todo',
-  Tasks: 'task', 'Projects/Tasks': 'task', Projects: 'project', ServiceCalls: 'serviceCall',
+  Tasks: 'task', 'Projects/Tasks': 'task', 'Tasks/Predecessors': 'taskPredecessor', 'Tasks/SecondaryResources': 'taskResource', Projects: 'project', ServiceCalls: 'serviceCall',
   TicketCharges: 'ticketCharge', 'Tickets/Charges': 'ticketCharge', ConfigurationItems: 'configurationItem',
   TicketChecklistItems: 'ticketChecklistItem', 'Tickets/ChecklistItems': 'ticketChecklistItem',
   TicketAttachments: 'ticketAttachment', 'Tickets/Attachments': 'ticketAttachment',

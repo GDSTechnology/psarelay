@@ -7,7 +7,7 @@ import type { McpServerConfig } from '../src/types/mcp';
 import type { ProjectBuildPlan } from '../src/utils/project-plan';
 
 const config: McpServerConfig = { name: 't', version: '0', autotask: { username: 'u@e.com', secret: 's', integrationCode: 'ic', apiUrl: 'https://webservices2.autotask.net/ATServicesRest/' } };
-const svc = () => new AutotaskService(config, new Logger('error'));
+const svc = () => { const s = new AutotaskService(config, new Logger('error')); jest.spyOn(s, 'getPicklistValues').mockResolvedValue([{ value: '1', label: 'New' }]); return s; };
 
 // Plan adds phase "Exec" + task "Install"; the project already has "Plan"/"Survey".
 const plan: ProjectBuildPlan = {

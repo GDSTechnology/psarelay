@@ -33,6 +33,7 @@ function fullyMockedService(project: Record<string, any> | null) {
   jest.spyOn(svc, 'getContract').mockResolvedValue({ id: 29685498, contractName: 'Camera Upgrades' } as any);
   jest.spyOn(svc, 'searchContractMilestones').mockResolvedValue([{ id: 913 }, { id: 914 }] as any);
   jest.spyOn(svc, 'getOpportunity').mockResolvedValue({ id: 2522, title: 'Opp' } as any);
+  jest.spyOn(svc, 'searchOpportunityAttachments').mockResolvedValue([{ id: 8, title: 'Signed quote' }]);
   jest.spyOn(svc, 'searchConfigurationItems').mockResolvedValue([{ id: 1 }] as any);
   return svc;
 }
@@ -57,6 +58,7 @@ describe('assembly (happy path)', () => {
     expect(ctx.commercial.contract.id).toBe(29685498);
     expect(ctx.commercial.contractMilestones).toHaveLength(2);
     expect(ctx.commercial.opportunity.id).toBe(2522);
+    expect(ctx.commercial.opportunityAttachments).toEqual([{ id: 8, title: 'Signed quote' }]);
     expect(ctx.company.id).toBe(29684006);
     expect(ctx.summary).toMatchObject({ phaseCount: 2, taskCount: 3, dependencyCount: 1, milestoneCount: 2, hasContract: true, hasOpportunity: true });
     expect(ctx.errors).toEqual([]);

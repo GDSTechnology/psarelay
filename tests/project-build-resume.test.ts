@@ -65,6 +65,7 @@ const plan: ProjectBuildPlan = {
 
 function svc() {
   const s = new AutotaskService(config, logger);
+  jest.spyOn(s, 'getPicklistValues').mockResolvedValue([{ value: '1', label: 'New' }]);
   jest.spyOn(s, 'getCompany').mockResolvedValue({ id: 0 } as any);
   jest.spyOn(s, 'resolveResourceDefaultRole').mockResolvedValue(29);
   jest.spyOn(s, 'defaultTaskWorkType').mockResolvedValue({ id: 30, name: 'Project Labor', source: 'project' });

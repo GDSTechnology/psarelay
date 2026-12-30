@@ -78,10 +78,17 @@ describe('searchTaskPredecessors', () => {
 });
 
 describe('updateTaskPredecessor', () => {
-  test('updates only lagDays (task refs are readonly in Autotask)', async () => {
-    const update = jest.fn().mockResolvedValue(undefined);
-    const svc = withHttp({ update });
+  test('updates only lagDays, under the successor task', async () => {
+    const childUpdate = jest.fn().mockResolvedValue(undefined);
+    const svc = withHttp({ childUpdate, get: jest.fn().mockResolvedValue({ id: 4, predecessorTaskID: 10, successorTaskID: 20 }) });
     await svc.updateTaskPredecessor(4, 3);
-    expect(update).toHaveBeenCalledWith('TaskPredecessors', 4, { lagDays: 3 });
+    expect(childUpdate).toHaveBeenCalledWith('Tasks', 20, 'Predecessors', 4, { lagDays: 3 });
+  });
+
+  test('an unknown row is an error and nothing is written', async () => {
+    const childUpdate = jest.fn();
+    const svc = withHttp({ childUpdate, get: jest.fn().mockResolvedValue(null) });
+    await expect(svc.updateTaskPredecessor(999, 3)).rejects.toThrow('999 not found');
+    expect(childUpdate).not.toHaveBeenCalled();
   });
 });

@@ -2516,7 +2516,7 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
   },
   {
     name: 'autotask_get_complete_project_context',
-    description: 'Assemble the complete read-only context for a project in one call (the Project Builder input): the project, its nested phase/task hierarchy, the task dependency graph, the labor rollup, project notes and attachments, the owning company, and commercial linkage (contract + milestones, opportunity). Best-effort — a section that fails to load is recorded under `errors` instead of failing the whole call. Configuration items are opt-in (can be large per company); set includeCommercial:false to skip contract/opportunity fetches.',
+    description: 'Assemble the complete read-only context for a project in one call (the Project Builder input): the project, its nested phase/task hierarchy, the task dependency graph, the labor rollup, project notes and attachments, the owning company, and commercial linkage (contract + milestones, opportunity and its attachments, e.g. the signed quote). Best-effort — a section that fails to load is recorded under `errors` instead of failing the whole call. Configuration items are opt-in (can be large per company); set includeCommercial:false to skip contract/opportunity fetches.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -2994,7 +2994,8 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
                   assignedResourceRoleID: { type: 'number', description: "Role for the assignment (default the resource's default role)" },
                   billingCodeID: { type: 'number', description: "Work type (billing code id; autotask_list_work_types). Autotask needs one once a resource is assigned. Default: plan.billingCodeID, then the work type the project's tasks already use, then the console's Default task work type — with none the task is created unassigned and the result's errors say so." },
                   startDate: { type: 'string', description: 'Task start YYYY-MM-DD (or ISO)' },
-                  endDate: { type: 'string', description: 'Task end YYYY-MM-DD (or ISO)' }
+                  endDate: { type: 'string', description: 'Task end YYYY-MM-DD (or ISO). A task without dates takes the project\'s.' },
+                  status: { type: 'number', description: 'Task status id for a new task (autotask_get_picklists, entity "Tasks"). Default: plan.status, then "New".' }
                 },
                 required: ['ref', 'title', 'estimatedHours']
               }
@@ -3004,7 +3005,8 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
               description: 'Project notes to write after the tasks (optional). Each: { title, description }. A note whose title the project already has is not written again.',
               items: { type: 'object', properties: { title: { type: 'string' }, description: { type: 'string' } }, required: ['title', 'description'] }
             },
-            billingCodeID: { type: 'number', description: 'Work type (billing code id) for every task that names none — Autotask needs one on a task with a resource.' }
+            billingCodeID: { type: 'number', description: 'Work type (billing code id) for every task that names none — Autotask needs one on a task with a resource.' },
+            status: { type: 'number', description: 'Status id for every new task that names none. Default: the tenant\'s "New". Checked in the dry run.' }
           },
           required: ['name', 'tasks']
         },
@@ -3060,7 +3062,9 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
           properties: {
             name: { type: 'string', description: 'Label for the plan fragment (not used to find the project — projectID is authoritative)' },
             phases: { type: 'array', items: { type: 'object', properties: { ref: { type: 'string' }, title: { type: 'string' }, parentRef: { type: 'string' }, description: { type: 'string' } }, required: ['ref', 'title'] } },
-            tasks: { type: 'array', items: { type: 'object', properties: { ref: { type: 'string' }, title: { type: 'string' }, estimatedHours: { type: 'number' }, phaseRef: { type: 'string' }, predecessors: { type: 'array', items: { type: 'string' } }, lagDays: { type: 'number' }, taskType: { type: 'number' }, description: { type: 'string' }, assignedResourceID: { type: 'number' }, assignedResourceRoleID: { type: 'number' }, startDate: { type: 'string' }, endDate: { type: 'string' } }, required: ['ref', 'title'] } },
+            tasks: { type: 'array', items: { type: 'object', properties: { ref: { type: 'string' }, title: { type: 'string' }, estimatedHours: { type: 'number' }, phaseRef: { type: 'string' }, predecessors: { type: 'array', items: { type: 'string' } }, lagDays: { type: 'number' }, taskType: { type: 'number' }, description: { type: 'string' }, assignedResourceID: { type: 'number' }, assignedResourceRoleID: { type: 'number' }, billingCodeID: { type: 'number' }, startDate: { type: 'string' }, endDate: { type: 'string', description: 'A task without dates takes the project\'s.' }, status: { type: 'number', description: 'Task status id for a new task. Default: plan.status, then "New".' } }, required: ['ref', 'title'] } },
+            billingCodeID: { type: 'number', description: 'Work type (billing code id) for every task that names none.' },
+            status: { type: 'number', description: 'Status id for every new task that names none (autotask_get_picklists, entity "Tasks"). Default: the tenant\'s "New". Checked in the dry run.' },
             notes: {
               type: 'array',
               description: 'Project notes to write after the tasks (optional). Each: { title, description }. A note whose title the project already has is not written again.',
@@ -4040,6 +4044,35 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
       },
       required: ['opportunityId']
     }
+  },
+  {
+    name: 'autotask_search_opportunity_attachments',
+    description: 'List the attachments on an opportunity (title, file name, type, size, date), e.g. a signed quote or acceptance package. Read-only. Open one with autotask_get_opportunity_attachment.',
+    inputSchema: {
+      type: 'object',
+      properties: { opportunityId: { type: 'number', description: 'The opportunity ID' } },
+      required: ['opportunityId']
+    },
+    annotations: { title: 'List opportunity attachments', readOnlyHint: true }
+  },
+  {
+    name: 'autotask_get_opportunity_attachment',
+    description: 'Get an opportunity attachment, e.g. the signed quote. By default the details only. includeText: true reads the text of a PDF or text file; for a zip (QuoteValet acceptance package) it lists the files, gives small text files (signer name, date) and reads the PDF inside. Long documents come in parts: pass the returned nextPages as pages. includeData: true returns the file as base64, up to maxInlineBase64Bytes; with zipEntry, one file from the zip. Read-only.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        opportunityId: { type: 'number', description: 'The opportunity ID the attachment belongs to' },
+        attachmentId: { type: 'number', description: 'The attachment ID (autotask_search_opportunity_attachments)' },
+        includeText: { type: 'boolean', description: 'Read the text of a PDF or text file, also inside a zip (default false)' },
+        pages: { type: 'string', description: 'PDF pages for includeText: "3", "2-5" or "6-" (default: from page 1, as many as fit)' },
+        maxTextChars: { type: 'number', description: 'Most characters of text in one answer (default 40000)', minimum: 1000, maximum: 200000 },
+        zipEntry: { type: 'string', description: 'Name of a file inside a zip attachment (as listed in files)' },
+        includeData: { type: 'boolean', description: 'Return the file as base64 (default false)' },
+        maxInlineBase64Bytes: { type: 'number', description: 'Cap on the base64 length before it is left out (default 750000, about 560 KB). Your client may refuse larger results.', minimum: 1024 }
+      },
+      required: ['opportunityId', 'attachmentId']
+    },
+    annotations: { title: 'Get opportunity attachment', readOnlyHint: true }
   },
   {
     name: 'autotask_search_opportunities',
@@ -5577,7 +5610,7 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
         },
         status: {
           type: 'number',
-          description: 'Filter by task status (1=New, 2=In Progress, 5=Complete)'
+          description: 'Filter by task status id. Ids differ per tenant: look them up with autotask_get_picklists (entity "Tasks", fields ["status"]).'
         },
         assignedResourceID: {
           type: 'number',
@@ -5622,7 +5655,7 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
         },
         status: {
           type: 'number',
-          description: 'Task status ID. Resolve valid values from tenant metadata via autotask_get_field_info(Tasks) — do not assume constants.'
+          description: 'Task status ID. Ids differ per tenant: look them up with autotask_get_picklists (entity "Tasks", fields ["status"]).'
         },
         assignedResourceID: {
           type: 'number',
@@ -5651,11 +5684,11 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
         },
         startDateTime: {
           type: 'string',
-          description: 'Task start date/time (ISO format)'
+          description: 'Task start date/time (ISO format). Default: the project\'s start.'
         },
         endDateTime: {
           type: 'string',
-          description: 'Task end date/time (ISO format)'
+          description: 'Task end date/time (ISO format). Default: the project\'s end.'
         }
       },
       required: ['projectID', 'title', 'status']
@@ -5692,7 +5725,7 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
         phaseID: { type: 'number' },
         title: { type: 'string' },
         description: { type: 'string' },
-        status: { type: 'number', description: 'Resolve via autotask_get_field_info(Tasks)' },
+        status: { type: 'number', description: 'Task status ID, from autotask_get_picklists (entity "Tasks", fields ["status"])' },
         assignedResourceID: { type: 'number' },
         assignedResourceRoleID: { type: 'number' },
         departmentID: { type: 'number' },
@@ -5798,7 +5831,7 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
       properties: {
         taskID: { type: 'number', description: 'Task ID' },
         resourceID: { type: 'number', description: 'Resource to add' },
-        roleID: { type: 'number', description: 'Optional resource role' }
+        roleID: { type: 'number', description: 'Role on this task (default: the resource\'s default role)' }
       },
       required: ['taskID', 'resourceID']
     }
@@ -5999,7 +6032,7 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
       properties: {
         entityType: {
           type: 'string',
-          description: 'The Autotask entity type (e.g., "Tickets", "Companies", "Contacts", "Projects", "ProjectTasks", "TicketNotes"). Note: project tasks use "ProjectTasks" (or "Tasks" which auto-maps). See Autotask REST API entity names.'
+          description: 'The Autotask entity type (e.g., "Tickets", "Companies", "Contacts", "Projects", "ProjectTasks", "TicketNotes"). Project tasks are "Tasks" ("ProjectTasks" works too). See Autotask REST API entity names.'
         },
         fieldName: {
           type: 'string',
@@ -7534,7 +7567,7 @@ export const TOOL_CATEGORIES: Record<string, { description: string; tools: strin
   },
   financial: {
     description: 'Quotes, quote items, opportunities, invoices, and contracts',
-    tools: ['autotask_get_quote', 'autotask_search_quotes', 'autotask_create_quote', 'autotask_get_quote_item', 'autotask_search_quote_items', 'autotask_create_quote_item', 'autotask_update_quote_item', 'autotask_delete_quote_item', 'autotask_get_opportunity', 'autotask_search_opportunities', 'autotask_create_opportunity', 'autotask_update_opportunity', 'autotask_close_opportunity', 'autotask_report_sales_cycle', 'autotask_link_to_opportunity', 'autotask_search_invoices', 'autotask_get_invoice_details', 'autotask_search_contracts', 'autotask_get_contract', 'autotask_list_expiring_contracts', 'autotask_create_contract', 'autotask_create_contracts_bulk', 'autotask_update_contract', 'autotask_create_contract_service', 'autotask_update_contract_service', 'autotask_adjust_contract_service_price', 'autotask_get_contract_service', 'autotask_search_contract_services', 'autotask_get_contract_billed_units', 'autotask_report_contract_recurring_revenue', 'autotask_report_contract_labour_basis', 'autotask_get_contract_milestone', 'autotask_search_contract_milestones', 'autotask_create_contract_milestone', 'autotask_update_contract_milestone', 'autotask_list_contract_terms', 'autotask_create_contract_term', 'autotask_update_contract_term', 'autotask_delete_contract_term', 'autotask_report_contract_labour', 'autotask_report_block_hour_usage', 'autotask_report_ticket_charges', 'autotask_report_unbilled', 'autotask_report_project_pl', 'autotask_report_sla_compliance', 'autotask_generate_sla_framework', 'autotask_report_sla_coverage', 'autotask_assign_contract_sla', 'autotask_analyze_ticket_billing_gaps', 'autotask_report_ticket_billing_gaps']
+    tools: ['autotask_get_quote', 'autotask_search_quotes', 'autotask_create_quote', 'autotask_get_quote_item', 'autotask_search_quote_items', 'autotask_create_quote_item', 'autotask_update_quote_item', 'autotask_delete_quote_item', 'autotask_get_opportunity', 'autotask_search_opportunity_attachments', 'autotask_get_opportunity_attachment', 'autotask_search_opportunities', 'autotask_create_opportunity', 'autotask_update_opportunity', 'autotask_close_opportunity', 'autotask_report_sales_cycle', 'autotask_link_to_opportunity', 'autotask_search_invoices', 'autotask_get_invoice_details', 'autotask_search_contracts', 'autotask_get_contract', 'autotask_list_expiring_contracts', 'autotask_create_contract', 'autotask_create_contracts_bulk', 'autotask_update_contract', 'autotask_create_contract_service', 'autotask_update_contract_service', 'autotask_adjust_contract_service_price', 'autotask_get_contract_service', 'autotask_search_contract_services', 'autotask_get_contract_billed_units', 'autotask_report_contract_recurring_revenue', 'autotask_report_contract_labour_basis', 'autotask_get_contract_milestone', 'autotask_search_contract_milestones', 'autotask_create_contract_milestone', 'autotask_update_contract_milestone', 'autotask_list_contract_terms', 'autotask_create_contract_term', 'autotask_update_contract_term', 'autotask_delete_contract_term', 'autotask_report_contract_labour', 'autotask_report_block_hour_usage', 'autotask_report_ticket_charges', 'autotask_report_unbilled', 'autotask_report_project_pl', 'autotask_report_sla_compliance', 'autotask_generate_sla_framework', 'autotask_report_sla_coverage', 'autotask_assign_contract_sla', 'autotask_analyze_ticket_billing_gaps', 'autotask_report_ticket_billing_gaps']
   },
   products_and_services: {
     description: 'Products, services, and service bundles catalog',

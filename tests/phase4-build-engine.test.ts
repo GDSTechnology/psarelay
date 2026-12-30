@@ -57,7 +57,7 @@ describe('project-build (pure)', () => {
 });
 
 describe('buildProjectFromPlan (orchestrator)', () => {
-  const svc = () => new AutotaskService(config, logger);
+  const svc = () => { const s = new AutotaskService(config, logger); jest.spyOn(s, 'getPicklistValues').mockResolvedValue([{ value: '1', label: 'New' }]); return s; };
 
   test('invalid plan → validation_failed, nothing written', async () => {
     const s = svc();

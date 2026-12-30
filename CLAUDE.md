@@ -4,6 +4,17 @@ Task management: Task Master (`task-master` CLI; config in `.taskmaster/`).
 Workflow defaults (commits, changelog, memory) come from the global `~/.claude/CLAUDE.md`.
 
 ## Learnings
+## Learnings - 2026-12-30
+
+- **Many entities can be READ at the top level but WRITTEN only under their parent**: `/Tasks/{successorTaskID}/Predecessors` (the
+  successor owns the link, checked live), `/Tasks/{id}/SecondaryResources` (`roleID` required), `/Projects/{id}/Phases`. Top-level
+  writes are a 404. Check `paths` in the public Swagger before adding a write. Still on routes the Swagger doesn't list: deletes of
+  service call tickets / tasks / resources, `ExpenseItems`, `QuoteItems` updates, `InventoryStockedItemsAdd` / `Remove`,
+  `TicketAdditionalConfigurationItems`, `CompanySiteConfigurations`, task deletes.
+- Field definitions for project tasks are under `Tasks`; `ProjectTasks` is a 404. Task status ids differ from project status ids.
+- `unpdf` is pinned and loaded with `require` (ESM, types only through `exports`); jest injects a fake reader, so check a real PDF
+  against `dist` after upgrading it.
+
 ## Learnings - 2026-12-27
 
 - **A query's `IncludeFields` must have `id`**: Autotask builds `nextPageUrl` from the page's ids, so without it page 1 repeats until the

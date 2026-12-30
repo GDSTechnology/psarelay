@@ -90,6 +90,15 @@ export function normalizeProjectDefaults(d: Record<string, any> | undefined): Re
   return out;
 }
 
+/** What a plan's dry run says about the status and dates its tasks will get. */
+export function taskDefaultsNote(tasks: Array<{ status?: number | undefined; startDate?: string | undefined; endDate?: string | undefined }>, st: { defaultStatus: number | null; label: string | null }): Record<string, unknown> {
+  const undated = tasks.filter((t) => !t.startDate || !t.endDate).length;
+  return {
+    ...(st.defaultStatus != null && tasks.some((t) => t.status == null) ? { taskStatus: { value: st.defaultStatus, label: st.label } } : {}),
+    ...(undated ? { undatedTasks: `${undated} task(s) without a start or end date take the project's` } : {}),
+  };
+}
+
 /** Whole days between two dates (b − a). */
 export function dayOffset(a: string, b: string): number {
   return Math.round((Date.parse(`${b.slice(0, 10)}T00:00:00Z`) - Date.parse(`${a.slice(0, 10)}T00:00:00Z`)) / 864e5);

@@ -21,10 +21,10 @@ describe('phase CRUD', () => {
   });
 
   test('updatePhase PATCHes only provided fields', async () => {
-    const update = jest.fn().mockResolvedValue(undefined);
-    const svc = withHttp({ update });
+    const childUpdate = jest.fn().mockResolvedValue(undefined);
+    const svc = withHttp({ childUpdate, get: jest.fn().mockResolvedValue({ id: 5, projectID: 152 }) });
     await svc.updatePhase(5, { title: 'Renamed', parentPhaseID: 9 } as any);
-    expect(update).toHaveBeenCalledWith('Phases', 5, expect.objectContaining({ title: 'Renamed', parentPhaseID: 9 }));
+    expect(childUpdate).toHaveBeenCalledWith('Projects', 152, 'Phases', 5, expect.objectContaining({ title: 'Renamed', parentPhaseID: 9 }));
   });
 
   test('createPhase forwards parentPhaseID (nested phases)', async () => {
