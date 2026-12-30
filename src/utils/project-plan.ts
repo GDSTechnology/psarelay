@@ -45,6 +45,8 @@ export interface PlanTask {
   /** Task dates, YYYY-MM-DD or ISO (build step "dates"; e.g. from autotask_calculate_project_schedule). */
   startDate?: string;
   endDate?: string;
+  /** Task status id; default plan.status, then the tenant's "New". Used when the task is created. */
+  status?: number;
 }
 
 /** A project note written by the build (build step "notes"); a note with the same title is never written twice. */
@@ -65,6 +67,8 @@ export interface ProjectBuildPlan {
   notes?: PlanNote[];
   /** Work type (billing code id) for every task that names none. */
   billingCodeID?: number;
+  /** Status id for every new task that names none (default: the tenant's "New"). */
+  status?: number;
 }
 
 export interface PlanValidationResult {

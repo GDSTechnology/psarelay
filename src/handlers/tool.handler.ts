@@ -153,6 +153,7 @@ import { runToolCall, noteToolAudit, noteRawRequest } from '../services/call-log
 import { identifyCall } from '../services/usage.js';
 import { buildTicketCard } from './card.builder.js';
 import { AttachmentError, ingestAttachments, summarize, type FileResult, type ParentOps } from '../services/attachment-ingest.js';
+import { AttachmentContentError, readAttachmentContent, type AttachmentContent } from '../utils/attachment-content.js';
 import { matchWorkType, matchWorkTypeForClient, parseWorkTypeAliases, parseWorkTypeRegions, regionOf } from '../utils/work-type-match.js';
 
 // Default concurrency for company/resource name enrichment. Autotask allows
@@ -3612,8 +3613,15 @@ export class AutotaskToolHandler {
         const taskData = { ...a, taskType: a.taskType ?? 1 };
         const wt = await taskWorkType(taskData, null);
         if ('stop' in wt) return wt.stop;
+        // Without dates Autotask starts and ends the task today: take the project's.
+        let dates = '';
+        if (taskData.projectID != null && (!taskData.startDateTime || !taskData.endDateTime)) {
+          const filled = s.fillTaskDates(taskData, (await s.getProject(Number(taskData.projectID)).catch(() => null)) as Record<string, any> | null);
+          dates = filled.length ? ` — ${filled.join(', ')} (the project's dates)`
+            : !taskData.startDateTime && !taskData.endDateTime ? ' — no dates given and the project has none to use: Autotask starts and ends it today' : '';
+        }
         const id = await s.createTask(taskData);
-        return { result: id, ...(wt.note ? { workType: wt.workType } : {}), message: `Created ${(await taskRef(id)).label}${wt.note}` };
+        return { result: id, ...(wt.note ? { workType: wt.workType } : {}), message: `Created ${(await taskRef(id)).label}${wt.note}${dates}` };
       }],
       ['autotask_get_task', async (a) => {
         const r = await s.getTask(a.id);
@@ -3992,6 +4000,41 @@ export class AutotaskToolHandler {
       ['autotask_get_opportunity', async (a) => {
         const r = await s.getOpportunity(a.opportunityId); return { result: r, message: 'Opportunity retrieved successfully' };
       }],
+      ['autotask_search_opportunity_attachments', async (a) => {
+        const r = await s.searchOpportunityAttachments(Number(a.opportunityId ?? a.opportunityID));
+        return { result: r, message: `${r.length} attachment(s) on ${await nameOf('opportunity', a.opportunityId ?? a.opportunityID)}${r.length ? `: ${r.slice(0, 10).map((x) => x.title || x.fullPath).join('; ')}` : ''}` };
+      }],
+      ['autotask_get_opportunity_attachment', async (a) => {
+        const oppId = Number(a.opportunityId ?? a.opportunityID);
+        const open = a.includeText === true || !!a.zipEntry;
+        const max = a.maxInlineBase64Bytes ?? 750_000;
+        const r = await s.getOpportunityAttachment(oppId, Number(a.attachmentId), {
+          includeData: a.includeData === true || open, maxInlineBase64Bytes: open ? Number.MAX_SAFE_INTEGER : max,
+        });
+        if (!r) return { result: null, message: `That attachment was not found on ${await nameOf('opportunity', oppId)}` };
+        const label = `"${r.title || r.fullPath || 'attachment'}"`;
+        if (!open) {
+          return { result: r, message: r.dataOmittedReason ? `${label}: the file is too large to send inline. includeText reads the text of a PDF, also inside a zip.` : `${label}${r.data ? '' : ' (details only)'}` };
+        }
+        const { data, ...meta } = r;
+        if (!data) return { result: meta, message: `${label}: Autotask returned no file data.` };
+        let content: AttachmentContent;
+        try {
+          content = await readAttachmentContent(String(r.fullPath || r.title || 'attachment'), Buffer.from(data, 'base64'), {
+            zipEntry: a.zipEntry, includeText: a.includeText === true, includeData: a.includeData === true, pages: a.pages != null ? String(a.pages) : undefined, maxTextChars: a.maxTextChars, maxInlineBase64Bytes: max,
+          });
+        } catch (e) {
+          if (e instanceof AttachmentContentError) throw new Error(`${label}: ${e.message}`, { cause: e });
+          throw e;
+        }
+        const t = content.text;
+        const bits = [
+          content.files ? `${content.files.length} file(s) in the zip` : '',
+          t ? `text of ${content.file ? `"${content.file}"` : 'the file'}${t.totalPages ? `, page ${t.pages} of ${t.totalPages}` : ''}` : content.files && a.includeText ? 'no single PDF to read: pass zipEntry with a file name' : '',
+          t?.nextPages ? `pass pages "${t.nextPages}" for the rest` : '', content.dataOmittedReason ?? '',
+        ].filter(Boolean);
+        return { result: { ...meta, ...content }, message: `${label}: ${bits.join('; ')}` };
+      }],
       ['autotask_search_opportunities', async (a) => {
         const r = await s.searchOpportunities({ companyId: a.companyId, searchTerm: a.searchTerm, status: a.status, pageSize: a.pageSize });
         return { result: r, message: `Found ${r.length} opportunities` };
@@ -4258,15 +4301,18 @@ export class AutotaskToolHandler {
         }
         // Normalize common entity type aliases to correct Autotask REST API names
         const entityAliases: Record<string, string> = {
-          'tasks': 'ProjectTasks',
-          'task': 'ProjectTasks',
-          'projecttask': 'ProjectTasks',
+          // Field definitions live under "Tasks"; "ProjectTasks" is a 404 there.
+          'tasks': 'Tasks',
+          'task': 'Tasks',
+          'projecttask': 'Tasks',
+          'projecttasks': 'Tasks',
           'ticketnotes': 'TicketNotes',
           'projectnotes': 'ProjectNotes',
           'companynotes': 'CompanyNotes',
         };
         const entityType = entityAliases[rawEntityType.toLowerCase()] || rawEntityType;
         const fields = await this.picklistCache.getFields(entityType);
+        if (!fields.length) throw new Error(`Autotask returned no field definitions for "${rawEntityType}". Check the entity name (REST names are plural, e.g. Tickets, Tasks, Projects, TicketNotes), or try again.`);
         if (typeof rawFieldName === 'string' && rawFieldName.length > 0) {
           const field = fields.find(f => f.name?.toLowerCase() === rawFieldName.toLowerCase());
           return { result: field || null, message: field ? `Field info for ${rawEntityType}.${rawFieldName}` : `Field '${rawFieldName}' not found on ${rawEntityType}` };

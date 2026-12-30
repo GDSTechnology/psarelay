@@ -12,7 +12,7 @@ import type { McpServerConfig } from '../src/types/mcp';
 import type { ProjectBuildPlan } from '../src/utils/project-plan';
 
 const config: McpServerConfig = { name: 't', version: '0', autotask: { username: 'u@e.com', secret: 's', integrationCode: 'ic', apiUrl: 'https://x/ATServicesRest/' } };
-const mk = () => new AutotaskService(config, new Logger('error'));
+const mk = () => { const s = new AutotaskService(config, new Logger('error')); jest.spyOn(s, 'getPicklistValues').mockResolvedValue([{ value: '1', label: 'New' }]); return s; };
 const body = (res: any) => JSON.parse(res.content[0].text) as { message: string; data: any };
 afterEach(() => { jest.restoreAllMocks(); _resetSettings(); });
 

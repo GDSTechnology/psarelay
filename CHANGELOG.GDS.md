@@ -13,6 +13,23 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
+## v6.53.0 — 2026-12-30 — Project task building works again; read the signed quote
+
+- **Task dependencies can be written.** Autotask takes them only under the task that waits (`/Tasks/{successor}/Predecessors`);
+  PSArelay used a top-level address, which is a 404. Adding, changing and removing are fixed, also in `extend_project`,
+  `build_project_from_plan` and `clone_project`. The same fault is fixed for extra people on a task (which also need a role: the
+  person's default one is used) and for updating a phase.
+- **Plan tasks get a valid status.** `extend_project` and `build_project_from_plan` sent none, so Autotask refused every task. The
+  default is now the tenant's "New", read from Autotask; `status` can be given per task or per plan, and the dry run refuses a
+  status that is not active here.
+- **Task dates default to the project's.** Without dates Autotask starts and ends a task today, so it was overdue the next day.
+  The reply says which dates were used.
+- **`autotask_get_field_info` works for tasks**, and answers an error instead of an empty list when it finds nothing. A failed
+  read is no longer remembered until the next restart.
+- **New: `autotask_search_opportunity_attachments` and `autotask_get_opportunity_attachment`**, which reads the text of a PDF, also
+  inside an acceptance package (zip). `autotask_get_complete_project_context` lists them. Adds the `unpdf` library.
+- **Not yet run live:** the writes. The addresses come from Autotask's own definition, and reading a link there works.
+
 ## v6.52.1 — 2026-12-28 — UDFs: what the first live read showed
 
 - **Fields the API leaves out of records** (most likely multi-select) showed "0 records". They are now marked `notInApi`, without a

@@ -162,6 +162,17 @@ description: Example prompts for adding and searching notes and attachments.
 
 **What happens:** The server calls `autotask_get_ticket_attachment` with `ticketId: 48231` and `attachmentId: 60001`.
 
+## Opportunity attachments (signed quotes)
+
+**Prompt:**
+> "What did the customer sign on this opportunity?"
+
+**What happens:** `autotask_search_opportunity_attachments` lists the files. `autotask_get_opportunity_attachment` with `includeText: true` then reads the text of the PDF. For a zip, such as a QuoteValet acceptance package, it lists the files inside, gives the small text files (signer name, date) and reads the PDF if there is only one; with more than one, pass `zipEntry` with the file name.
+
+A long document comes in parts: the answer names the pages it holds, and `nextPages` is what to pass as `pages` for the rest. A scanned PDF has no text to read. For the file itself, use `includeData: true` (with `zipEntry` for one file from the zip); files over `maxInlineBase64Bytes` are left out with a reason.
+
+`autotask_get_complete_project_context` lists the attachments of the project's opportunity too.
+
 ## Project & Task Attachments
 
 Projects and tasks support the same binary attachment flow as tickets — upload a base64-encoded file, list metadata, and download the bytes. Useful for SOWs, drawings, as-builts, and closeout documents.

@@ -49,9 +49,9 @@ import { buildProjectHierarchy } from '../utils/project-structure';
 import { summarizeProjectLabor } from '../utils/project-labor';
 import { toProjectBlueprint } from '../utils/project-blueprint';
 import { WritePlan, WritePlanResult } from '../utils/write-plan';
-import { ProjectBuildPlan, validateBuildPlan } from '../utils/project-plan';
+import { PlanTask, ProjectBuildPlan, validateBuildPlan } from '../utils/project-plan';
 import { planProjectBuild, buildMarker, hasBuildMarker } from '../utils/project-build';
-import { dayOffset, ExistingPhase, ExistingTask, matchPhases, matchTasks, normalizeProjectDefaults, planDateTime, shiftDay } from '../utils/project-build-match';
+import { dayOffset, ExistingPhase, ExistingTask, matchPhases, matchTasks, normalizeProjectDefaults, planDateTime, shiftDay, taskDefaultsNote } from '../utils/project-build-match';
 import { pickProjectWorkType, TaskWorkType, TaskWorkTypeRequiredError } from '../utils/task-work-type';
 import { reconcileServiceCall as reconcileServiceCallPure, SCReconResult } from '../utils/service-call-reconciliation';
 import { analyzeTicketBillingGaps as analyzeTicketBillingGapsPure, TBGResult, TBGTimeEntry, COMPLETE_TICKET_STATUS } from '../utils/ticket-billing-gaps';
@@ -4155,6 +4155,9 @@ export class AutotaskService {
     // Autotask's, and the fields Autotask requires filled in (type Client, status New, dates).
     const { fields: projectFields, defaultsApplied } = this.projectCreateFields(params.projectDefaults, bp.tasks);
 
+    const st = await this.planTaskStatus(params.plan, bp.tasks);
+    if (st.errors.length) return wp.fail('task_status', { errors: st.errors });
+
     // 4. Dry run (default) — report the plan; write nothing.
     if (params.dryRun !== false) {
       let stillMissing: Record<string, number> | undefined;
@@ -4178,6 +4181,7 @@ export class AutotaskService {
         plannedNotes: bp.counts.notes,
         plannedAssignments: bp.tasks.filter((t) => t.assignedResourceID != null).length,
         plannedDatedTasks: bp.tasks.filter((t) => t.startDate || t.endDate).length,
+        ...taskDefaultsNote(bp.tasks, st),
         ...(stillMissing ? { stillMissing } : {}),
       });
     }
@@ -4201,7 +4205,8 @@ export class AutotaskService {
     }
 
     // 5b–5f: phases / tasks / resources / dates / dependencies / notes (idempotent).
-    const applied = await this.applyPlanToProject(projectId, bp, existing?.id != null, errors);
+    const dates = existing?.id != null ? await this.getProject(projectId).catch(() => null) : projectFields;
+    const applied = await this.applyPlanToProject(projectId, bp, existing?.id != null, { status: st.defaultStatus, project: dates as Record<string, any> | null }, errors);
     return wp.done(applied.errors.length > 0 ? 'built_with_errors' : 'built', {
       projectId,
       buildKey,
@@ -4260,6 +4265,7 @@ export class AutotaskService {
     projectId: number,
     bp: ReturnType<typeof planProjectBuild>,
     loadExisting: boolean,
+    defaults: { status: number | null; project: Record<string, any> | null },
     errors: Array<{ step: string; ref?: string; detail: string }> = [],
   ): Promise<{
     summary: Record<string, number>;
@@ -4357,9 +4363,12 @@ export class AutotaskService {
         if (payload.billingCodeID == null && t.billingCodeID != null) payload.billingCodeID = Number(t.billingCodeID);
         if (t.description) payload.description = t.description;
         if (t.phaseRef && phaseRefToId.has(t.phaseRef)) payload.phaseID = phaseRefToId.get(t.phaseRef);
-        if (t.taskType != null) payload.taskType = t.taskType;
+        payload.taskType = t.taskType ?? 1; // FixedWork, as autotask_create_task
         if (start) payload.startDateTime = start;
         if (end) payload.endDateTime = end;
+        const status = t.status ?? defaults.status;
+        if (status != null) payload.status = Number(status);
+        this.fillTaskDates(payload, defaults.project);
         const id = await this.createTask(payload as Partial<AutotaskTask>);
         taskRefToId.set(t.ref, id);
         taskResults.push({ ref: t.ref, id, reused: false });
@@ -4458,6 +4467,9 @@ export class AutotaskService {
     const newNotes = bp.notes.filter((n) => !noteTitles.has(n.title.trim()));
     wp.ok('diff', { newPhases: newPhases.length, newTasks: newTasks.length, newNotes: newNotes.length, reusedPhases: bp.orderedPhases.length - newPhases.length, reusedTasks: bp.tasks.length - newTasks.length });
 
+    const st = await this.planTaskStatus(params.plan, newTasks);
+    if (st.errors.length) return wp.fail('task_status', { errors: st.errors });
+
     if (params.dryRun !== false) {
       return wp.dryRun({
         projectId: params.projectID,
@@ -4465,10 +4477,11 @@ export class AutotaskService {
         wouldAddTasks: newTasks.map((t) => ({ title: t.title, estimatedHours: t.estimatedHours ?? 0, phaseRef: t.phaseRef ?? null })),
         wouldAddNotes: newNotes.map((n) => n.title),
         plannedDependencies: bp.dependencies.length,
+        ...taskDefaultsNote(newTasks, st),
       });
     }
 
-    const applied = await this.applyPlanToProject(params.projectID, bp, true);
+    const applied = await this.applyPlanToProject(params.projectID, bp, true, { status: st.defaultStatus, project: project as Record<string, any> });
     return wp.done(applied.errors.length > 0 ? 'extended_with_errors' : 'extended', {
       projectId: params.projectID,
       summary: applied.summary,
@@ -4678,6 +4691,7 @@ export class AutotaskService {
       contract,
       contractMilestones,
       opportunity,
+      opportunityAttachments,
       configurationItems,
     ] = await Promise.all([
       section('laborSummary', () => this.getProjectLaborSummary(projectID)),
@@ -4695,6 +4709,10 @@ export class AutotaskService {
         includeCommercial && opportunityID != null
           ? this.getOpportunity(opportunityID)
           : Promise.resolve(null)),
+      section('opportunityAttachments', () =>
+        includeCommercial && opportunityID != null
+          ? this.searchOpportunityAttachments(opportunityID)
+          : Promise.resolve([])),
       section('configurationItems', () =>
         options.includeConfigurationItems && companyID != null
           ? this.searchConfigurationItems({ companyID } as AutotaskQueryOptions)
@@ -4728,6 +4746,7 @@ export class AutotaskService {
             contractMilestones: contractMilestones ?? [],
             opportunityID: opportunityID ?? null,
             opportunity: opportunity ?? null,
+            opportunityAttachments: opportunityAttachments ?? [],
           }
         : null,
       configurationItems: configurationItems ?? [],
@@ -4737,6 +4756,7 @@ export class AutotaskService {
         dependencyCount: predItems.length,
         noteCount: (notes ?? []).length,
         attachmentCount: (projectAttachments ?? []).length,
+        opportunityAttachmentCount: (opportunityAttachments ?? []).length,
         milestoneCount: (contractMilestones ?? []).length,
         hasContract: !!contract,
         hasOpportunity: !!opportunity,
@@ -6520,13 +6540,55 @@ export class AutotaskService {
   private taskStatusByLabel?: Record<string, number>;
   private async resolveTaskStatusId(label: string): Promise<number | undefined> {
     if (!this.taskStatusByLabel) {
-      const fi = await this.getFieldInfo('Tasks').catch(() => [] as any[]);
-      const status = (fi as any[]).find((f) => f.name === 'status');
+      const values = await this.getPicklistValues('Tasks', 'status').catch(() => [] as PicklistValue[]);
       const map: Record<string, number> = {};
-      for (const pv of status?.picklistValues ?? []) map[String(pv.label).toLowerCase()] = Number(pv.value);
+      for (const pv of values) map[String(pv.label).toLowerCase()] = Number(pv.value);
+      if (!values.length) return undefined; // a failed read is not remembered
       this.taskStatusByLabel = map;
     }
     return this.taskStatusByLabel[label.toLowerCase()];
+  }
+
+  /**
+   * The status each NEW plan task is created with: its own, the plan's, else the tenant's "New" (Autotask
+   * refuses a task without one). `errors` lists every status that isn't an active value here, so the dry run
+   * refuses what the write would.
+   */
+  private async planTaskStatus(plan: ProjectBuildPlan, tasks: PlanTask[]): Promise<{ defaultStatus: number | null; label: string | null; errors: string[] }> {
+    if (!tasks.length) return { defaultStatus: null, label: null, errors: [] };
+    let values: PicklistValue[];
+    try {
+      values = (await this.getPicklistValues('Tasks', 'status')).filter((v) => v.isActive !== false);
+    } catch (e) {
+      return { defaultStatus: null, label: null, errors: [`Could not read the task statuses: ${(e as Error).message}. Try again.`] };
+    }
+    if (!values.length) return { defaultStatus: null, label: null, errors: ['Autotask returned no task statuses. Try again.'] };
+    const byId = new Map(values.map((v) => [Number(v.value), v.label]));
+    const choices = values.map((v) => `${v.value} = ${v.label}`).join('; ');
+    const errors: string[] = [];
+    if (plan.status != null && !byId.has(Number(plan.status))) errors.push(`plan.status ${plan.status} is not an active task status`);
+    for (const t of tasks) if (t.status != null && !byId.has(Number(t.status))) errors.push(`task "${t.ref}" has status ${t.status}, which is not an active task status`);
+    const fallback = values.find((v) => v.label.trim().toLowerCase() === 'new') ?? values.find((v) => v.isDefaultValue);
+    const defaultStatus = plan.status != null ? Number(plan.status) : fallback ? Number(fallback.value) : null;
+    if (defaultStatus == null && tasks.some((t) => t.status == null)) errors.push('there is no task status called "New" to default to — pass plan.status');
+    if (errors.length) errors.push(`Active task statuses: ${choices}`);
+    return { defaultStatus, label: defaultStatus != null ? byId.get(defaultStatus) ?? null : null, errors };
+  }
+
+  /**
+   * Fill in the dates a new task was not given, from its project. Without them Autotask starts and ends the
+   * task today, so it is overdue tomorrow. Changes `task`; answers what was filled in.
+   */
+  fillTaskDates(task: Record<string, any>, project: { startDateTime?: unknown; endDateTime?: unknown } | null): string[] {
+    const start = task.startDateTime || undefined;
+    const end = task.endDateTime || undefined;
+    const pStart = planDateTime(project?.startDateTime);
+    const pEnd = planDateTime(project?.endDateTime);
+    const filled: string[] = [];
+    const before = (a: unknown, b: unknown) => Date.parse(String(a)) <= Date.parse(String(b));
+    if (!start && pStart && before(pStart, end ?? pEnd ?? pStart)) { task.startDateTime = pStart; filled.push(`start ${pStart.slice(0, 10)}`); }
+    if (!end && pEnd && before(task.startDateTime ?? pEnd, pEnd)) { task.endDateTime = pEnd; filled.push(`end ${pEnd.slice(0, 10)}`); }
+    return filled;
   }
 
   /**
@@ -6736,17 +6798,22 @@ export class AutotaskService {
   }
   async addTaskResource(taskID: number, resourceID: number, roleID?: number): Promise<number> {
     const http = await this.ensureClient();
-    const body: Record<string, any> = { taskID, resourceID };
-    if (roleID !== undefined) body.roleID = roleID;
-    return http.create('TaskSecondaryResources', body);
+    // Autotask requires a role on the row: the resource's default one unless the caller names it.
+    const role = roleID ?? (await this.resolveResourceDefaultRole(resourceID));
+    if (role == null) throw new Error(`Resource ${resourceID} has no default role — pass roleID. Nothing was written.`);
+    // Written only under the task: a top-level POST / DELETE /TaskSecondaryResources is a 404 (Autotask's Swagger).
+    return http.childCreate('Tasks', taskID, 'SecondaryResources', { taskID, resourceID, roleID: role });
   }
   async removeTaskResource(id: number): Promise<void> {
     const http = await this.ensureClient();
-    await http.delete('TaskSecondaryResources', id);
+    const row = await http.get<{ taskID?: number }>('TaskSecondaryResources', id);
+    if (row?.taskID == null) throw new Error(`Secondary resource row ${id} not found — nothing was removed (row ids come from list_task_resources).`);
+    await http.childDelete('Tasks', Number(row.taskID), 'SecondaryResources', id);
   }
 
   // Task predecessors / dependencies (§5.5) — a TaskPredecessors row links a
-  // predecessor task to a successor task with an optional lag.
+  // predecessor task to a successor task with an optional lag. Read at the top level, written ONLY under the
+  // SUCCESSOR task (/Tasks/{successorTaskID}/Predecessors): a top-level write is a 404 (live, 2026-12-30).
   async listTaskPredecessors(taskID: number): Promise<Array<Record<string, any>>> {
     const http = await this.ensureClient();
     return http.query('TaskPredecessors', [{ op: 'eq', field: 'successorTaskID', value: taskID }], {
@@ -6758,11 +6825,18 @@ export class AutotaskService {
     const http = await this.ensureClient();
     const body: Record<string, any> = { successorTaskID, predecessorTaskID };
     if (lagDays !== undefined) body.lagDays = lagDays;
-    return http.create('TaskPredecessors', body);
+    return http.childCreate('Tasks', successorTaskID, 'Predecessors', body);
   }
   async removeTaskPredecessor(id: number): Promise<void> {
     const http = await this.ensureClient();
-    await http.delete('TaskPredecessors', id);
+    await http.childDelete('Tasks', await this.predecessorOwner(id), 'Predecessors', id);
+  }
+
+  /** The task a dependency row is written under: its successor. */
+  private async predecessorOwner(id: number): Promise<number> {
+    const row = await this.getTaskPredecessor(id);
+    if (row?.successorTaskID == null) throw new Error(`Task dependency ${id} not found — nothing was changed (ids come from list_task_predecessors).`);
+    return Number(row.successorTaskID);
   }
 
   /** Get one TaskPredecessors row by id, or null if it doesn't exist. */
@@ -6799,7 +6873,7 @@ export class AutotaskService {
    */
   async updateTaskPredecessor(id: number, lagDays: number): Promise<void> {
     const http = await this.ensureClient();
-    await http.update('TaskPredecessors', id, { lagDays });
+    await http.childUpdate('Tasks', await this.predecessorOwner(id), 'Predecessors', id, { lagDays });
   }
 
   // =====================================================
@@ -6837,7 +6911,10 @@ export class AutotaskService {
     const http = await this.ensureClient();
     try {
       this.logger.debug(`Updating phase ${id}:`, updates);
-      await http.update('Phases', id, updates as Record<string, any>);
+      // Written only under the project: there is no top-level PATCH /Phases (Autotask's Swagger).
+      const projectID = updates.projectID ?? (await http.get<AutotaskPhase>('Phases', id))?.projectID;
+      if (projectID == null) throw new Error(`Phase ${id} not found — nothing was changed.`);
+      await http.childUpdate('Projects', Number(projectID), 'Phases', id, updates as Record<string, any>);
       this.logger.info(`Phase ${id} updated successfully`);
     } catch (error) {
       this.logger.error(`Failed to update phase ${id}:`, error);
@@ -7019,6 +7096,12 @@ export class AutotaskService {
   async searchProjectAttachments(projectId: number, _options: AutotaskQueryOptionsExtended = {}): Promise<any[]> {
     const http = await this.ensureClient();
     return http.childQuery<any>('Projects', projectId, 'Attachments');
+  }
+  /** List attachment metadata on an opportunity (signed quotes, acceptance packages). */
+  async searchOpportunityAttachments(opportunityId: number): Promise<Array<Record<string, any>>> {
+    const http = await this.ensureClient();
+    const rows = await http.childQuery<Record<string, any>>('Opportunities', opportunityId, 'Attachments');
+    return rows.map(({ data: _none, ...rest }) => rest); // the list never carries the bytes
   }
   /** List attachment metadata on a project task (§5.7 read). */
   async searchTaskAttachments(taskId: number, _options: AutotaskQueryOptionsExtended = {}): Promise<any[]> {
@@ -7569,6 +7652,17 @@ export class AutotaskService {
   ): Promise<(AutotaskProjectAttachment & { dataOmittedReason?: string }) | null> {
     return this.getChildAttachmentImpl<AutotaskProjectAttachment>(
       'Projects', projectId, 'Attachments', 'ProjectAttachments', 'projectID', attachmentId, options
+    );
+  }
+
+  /** Get an opportunity attachment (metadata, or binary via includeData=true). */
+  async getOpportunityAttachment(
+    opportunityId: number,
+    attachmentId: number,
+    options: { includeData?: boolean; maxInlineBase64Bytes?: number } = {}
+  ): Promise<(Record<string, any> & { data?: string; dataOmittedReason?: string }) | null> {
+    return this.getChildAttachmentImpl<Record<string, any>>(
+      'Opportunities', opportunityId, 'Attachments', 'OpportunityAttachments', 'opportunityID', attachmentId, options
     );
   }
 

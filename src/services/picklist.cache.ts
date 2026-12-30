@@ -60,7 +60,8 @@ export class PicklistCache {
 
     try {
       const fields = await loadPromise;
-      this.cache.set(entityType, fields);
+      // A failed read comes back empty: not remembered, or the entity would have no fields until a restart.
+      if (fields.length) this.cache.set(entityType, fields);
       return fields;
     } finally {
       this.loading.delete(entityType);
