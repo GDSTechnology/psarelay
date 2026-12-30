@@ -13,6 +13,19 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
+## v6.54.0 — 2026-12-30 — Projects from blocks; a completed review releases the billing
+
+- **New: `autotask_plan_project`.** Plans a low voltage project from the quote's hours and payment draws: one task per block of
+  work, one Admin phase, dependency links, checklists, daily photos, and items sorted into in stock, to order, set up at the
+  office and from the customer. It writes nothing and asks for what is missing. Template: docs/templates/low-voltage-project.md.
+- **New: `autotask_get_project_progress`.** What can start, what is blocked and why, reviews, missing photos, and each payment
+  draw from "waiting for work" to "paid" (before tax).
+- **New: `autotask_release_project_billing`.** Moves the milestones of completed reviews to Ready to Bill, only when the work
+  before them is complete and photographed. Dry run first.
+- **New setting, off by default: Release project billing when a review is completed.** Does the same in the background, also for
+  reviews completed on Autotask's website, with three new notifications (released, held back, reopened afterwards).
+- **Not yet run live:** the milestone update itself. Guide: docs/PROJECTS.md.
+
 ## v6.53.0 — 2026-12-30 — Project task building works again; read the signed quote
 
 - **Task dependencies can be written.** Autotask takes them only under the task that waits (`/Tasks/{successor}/Predecessors`);

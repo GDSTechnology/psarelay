@@ -1,0 +1,51 @@
+---
+title: Projects from blocks
+description: Plan a low voltage project with few tasks, see what can start, and release billing when the work is reviewed.
+---
+
+Low voltage projects (cabling, network, door access, cameras, speakers, TVs) are planned from **blocks**. A task exists only
+if someone logs time on it, it holds up other work, or it releases billing. Everything smaller is a checklist line in the
+task, so most jobs come to about 15 tasks.
+
+## Plan a project
+
+Ask your AI client: *"Plan this project from the signed quote."* It calls `autotask_plan_project` with the hours per block and
+the payment draws. Nothing is written: the answer is the task list, or the questions to answer first. Hours and draws come from
+the quote and are never guessed. The plan then goes to `autotask_build_project_from_plan` (new project) or
+`autotask_extend_project` (existing one), each a dry run first.
+
+- **Deposit first.** Every task waits for it, directly or through another.
+- **One Admin phase** over the whole job: deposit, site ready, a "was it done?" review per draw, payments, close out.
+- **Items** come from the equipment ticket (`ticketID`): in stock and free, or to order. Stock held for another job never counts
+  as available. Items to set up at the office and items the customer sends become lines on "Receive and stage equipment".
+- **A block that isn't in the job** is skipped, and what followed it waits for what it waited for.
+- **Prices are refused** in task text, because technicians read it.
+
+## Where it stands
+
+`autotask_get_project_progress` answers what can start now, what is blocked and by what, which reviews can release billing, days
+on site without photos, and every draw: waiting for work, ready to bill, invoiced, overdue or paid. Amounts are before tax. An
+invoice counts as paid once its paid date has arrived.
+
+## Finishing the work releases the billing
+
+A review task carries its contract milestone as `[MILESTONE-ID:123]` in the description (the plan adds it). When the review is
+completed, the milestone can move to **Ready to Bill**, if:
+
+- every task before the review is complete, and the review is linked to that work;
+- the milestone is In Progress and belongs to the project's contract;
+- each day with time on an on-site task (`[ON-SITE]`) has a photo, on the task or on that day's time entry.
+
+Accounting still approves and posts in Autotask. There are two ways to release:
+
+- **By hand:** `autotask_release_project_billing`, a dry run first. A person can waive missing photos, but not unfinished work.
+- **By itself:** switch on *Release project billing when a review is completed* in the console (Settings → Defaults). It is
+  **off** by default and needs Postgres. PSArelay checks every 10 minutes, also for reviews completed on Autotask's website.
+  Switching it on includes reviews completed in the last 30 days. It releases a milestone once: if accounting puts it back, it
+  stays back. A notification says when billing was released or held back, and when a review was reopened afterwards.
+
+| Mark in a task's description | Meaning |
+|---|---|
+| `[MILESTONE-ID:123]` | Completing this task releases that milestone |
+| `[WAITS-FOR-PAYMENT:123]` | This task is done when that milestone's invoice is paid. A person completes it |
+| `[ON-SITE]` | Photos are expected for every day time is logged |

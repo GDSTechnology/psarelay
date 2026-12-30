@@ -70,11 +70,13 @@ const DRY_RUN_FIRST_TOOLS = new Set<string>([
   'autotask_update_contract_term',
   'autotask_delete_contract_term',
   'autotask_adjust_contract_service_price',
+  'autotask_release_project_billing',
 ]);
 import { applyBillingTreatment } from '../utils/billing-treatment.js';
 import { defaultTimeZone, durationHours, normalizeTimestamp, validTimeZone } from '../utils/timezone.js';
 import { calculateProjectSchedule } from '../utils/project-schedule.js';
 import { holidayToolHandlers } from '../holidays/tools.js';
+import { projectModuleHandlers, reviewCompletedNote } from '../projects/tools.js';
 import { udfToolHandlers } from '../udf/tools.js';
 import { holidayDates } from '../holidays/service.js';
 import { generateProjectLaborPlan } from '../utils/project-labor-plan.js';
@@ -1564,6 +1566,8 @@ export class AutotaskToolHandler {
       ...setupToolHandlers(s),
       // Holidays in Autotask: list, set up a year, change one.
       ...holidayToolHandlers(s),
+      // Projects from blocks: plan one, see where it stands, release billing for completed reviews.
+      ...projectModuleHandlers(s),
       // User-defined fields: definitions, values, and the workflow rules that use or set them.
       ...udfToolHandlers(s, () => getPool(this.logger)),
       // Capability gaps → console Requests page.
@@ -3647,7 +3651,7 @@ export class AutotaskToolHandler {
       }],
       ['autotask_complete_task', async (a) => {
         await s.completeTask(a.id, { projectID: a.projectID, statusId: a.statusId });
-        return { result: undefined, message: `Marked ${(await taskRef(a.id)).label} complete` };
+        return { result: undefined, message: `Marked ${(await taskRef(a.id)).label} complete${await reviewCompletedNote(s, Number(a.id))}` };
       }],
       ['autotask_verify_task_time_entries', async (a) => {
         if (!a.taskID) return { result: null, message: 'taskID is required.' };

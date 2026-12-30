@@ -6,6 +6,10 @@ Workflow defaults (commits, changelog, memory) come from the global `~/.claude/C
 ## Learnings
 ## Learnings - 2026-12-30
 
+- **Project billing** (`src/projects`, docs/PROJECTS.md): no webhook exists for project tasks, so a completed review is found in the
+  mirror. The links live in task descriptions (`[MILESTONE-ID:n]`, `[WAITS-FOR-PAYMENT:n]`, `[ON-SITE]`): never strip them. The way to a
+  payment is `ContractMilestones` → `BillingItems.milestoneID` → `Invoices.paidDate`, which can be in the future (not paid yet).
+
 - **Many entities can be READ at the top level but WRITTEN only under their parent**: `/Tasks/{successorTaskID}/Predecessors` (the
   successor owns the link, checked live), `/Tasks/{id}/SecondaryResources` (`roleID` required), `/Projects/{id}/Phases`. Top-level
   writes are a 404. Check `paths` in the public Swagger before adding a write. Still on routes the Swagger doesn't list: deletes of
