@@ -26,6 +26,7 @@
     { "label": "Service changes", "slug": "guides/service-changes" },
     { "label": "Staff activity", "slug": "guides/staff-activity" },
     { "label": "Holidays", "slug": "guides/holidays" },
+    { "label": "Projects from blocks", "slug": "guides/projects" },
     { "label": "User-defined fields", "slug": "guides/udfs" },
     { "label": "Deletes", "slug": "guides/deletes" },
     { "label": "Edits", "slug": "guides/edits" }

@@ -34,6 +34,7 @@ export type NotifyEventType =
   | 'service_change.logged' | 'service_change.due' | 'service_change.release_notes'
   | 'holidays.missing'
   | 'billing.repost_needed'
+  | 'project.billing_released' | 'project.billing_held' | 'project.review_reopened'
   | 'integration.outlook_sync' | 'integration.outlook_sync_ok';
 
 export const NOTIFY_EVENTS: Array<{ type: Exclude<NotifyEventType, 'test'>; label: string; severity: NotifySeverity }> = [
@@ -80,6 +81,9 @@ export const NOTIFY_EVENTS: Array<{ type: Exclude<NotifyEventType, 'test'>; labe
   { type: 'vendor.notice_due', label: 'A customer price change takes effect within 30 days with no notice recorded', severity: 'warning' },
   { type: 'holidays.missing', label: 'Next year’s holidays are not all in Autotask (monthly from October, weekly in December and January)', severity: 'warning' },
   { type: 'billing.repost_needed', label: 'A contract was changed in months that are already posted: Approve & Post has to run again', severity: 'warning' },
+  { type: 'project.billing_released', label: 'A project review was completed and its milestone is Ready to Bill', severity: 'info' },
+  { type: 'project.billing_held', label: 'A project review was completed but its billing was held back (open work, missing photos)', severity: 'warning' },
+  { type: 'project.review_reopened', label: 'A project review was reopened after its billing was released', severity: 'warning' },
   { type: 'integration.outlook_sync', label: 'Booking app: Autotask’s Outlook sync stalled, or isn’t reaching someone (calls missing from Outlook)', severity: 'warning' },
   { type: 'integration.outlook_sync_ok', label: 'Booking app: the Outlook sync works again (always sent where the stall alert went)', severity: 'info' },
 ];

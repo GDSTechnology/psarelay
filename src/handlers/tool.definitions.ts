@@ -109,6 +109,9 @@ function attachmentUploadTool(o: { name: string; parentKey: string; parentDesc: 
   };
 }
 
+/** One block of work in autotask_plan_project. */
+const PROJECT_BLOCK = { type: 'object', properties: { hours: { type: 'number', description: 'Hours the quote gives for this block' }, details: { type: 'array', items: { type: 'string' }, description: 'Checklist lines specific to this job (locations, counts, warnings). Never a price.' }, title: { type: 'string', description: 'Other title for the task' } } };
+
 const BASE_TOOL_DEFINITIONS: McpTool[] = [
   // Vendor purchasing & billing reconciliation (P0, read-only toward Autotask)
   {
@@ -3048,6 +3051,63 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
       },
       required: ['sourceProjectID', 'companyID']
     }
+  },
+  {
+    name: 'autotask_plan_project',
+    description: 'Plan a low voltage project (cabling, network, door access, cameras, speakers, TVs) from the signed quote, with FEW tasks: one per block of work, everything smaller as a checklist line. Adds one Admin phase (deposit first, site ready, a "was it done?" review per payment draw, payments, close out), the dependency links, daily photo checks on on-site work and the if/then item rules (in stock, to order, set up at the office, from the customer). Writes NOTHING: answers the plan for autotask_build_project_from_plan / autotask_extend_project, or the questions to ask first. Take hours and draws from the quote; never guess them. One block per type of work, not per door or camera: list those in details.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Project name' },
+        blocks: { type: 'object', description: 'The work in the quote. Leave out what the job does not have.', properties: {
+          staging: PROJECT_BLOCK,
+          siteWalk: PROJECT_BLOCK,
+          closet: PROJECT_BLOCK,
+          cabling: PROJECT_BLOCK,
+          panel: PROJECT_BLOCK,
+          network: PROJECT_BLOCK,
+          doors: PROJECT_BLOCK,
+          cameras: PROJECT_BLOCK,
+          speakers: PROJECT_BLOCK,
+          tvs: PROJECT_BLOCK,
+          systemTest: PROJECT_BLOCK,
+          inspections: PROJECT_BLOCK
+        } },
+        plan: { ...PROJECT_BLOCK, description: 'Planning and site readiness: hours, and details to replace the standard checklist' },
+        weekly: { ...PROJECT_BLOCK, description: 'Weekly coordination, for jobs over two weeks' },
+        closeOut: { ...PROJECT_BLOCK, description: 'Test, walkthrough and close out' },
+        ticketID: { type: 'number', description: 'The equipment ticket: its charges are sorted into in stock (free, not held for another job) and to order' },
+        stageItems: { type: 'array', items: { type: 'string' }, description: 'With ticketID: names or parts of names of items to set up at the office first' },
+        items: { type: 'array', description: 'Items not on the ticket, e.g. what the customer supplies', items: { type: 'object', properties: { name: { type: 'string' }, quantity: { type: 'number' }, source: { type: 'string', enum: ['stock', 'order', 'customer'] }, stage: { type: 'boolean', description: 'Set up at the office first' } }, required: ['name', 'source'] } },
+        draws: { type: 'array', description: 'Payment draws in the quote', items: { type: 'object', properties: { name: { type: 'string' }, milestoneIDs: { type: 'array', items: { type: 'number' }, description: 'Its contract milestones (autotask_search_contract_milestones)' }, releasedBy: { description: 'Blocks whose review releases it, e.g. ["closet","doors"]; or "signing" (deposit) or "closeOut"', anyOf: [{ type: 'array', items: { type: 'string' } }, { type: 'string', enum: ['signing', 'closeOut'] }] }, holds: { type: 'array', items: { type: 'string' }, description: 'Blocks that may not start until this draw is paid. Only when the contract says so.' } }, required: ['name', 'releasedBy'] } },
+        doorsFirst: { type: 'boolean', description: 'Doors right after the closet, before the rest of the cabling' },
+        quotedHours: { type: 'number', description: 'Total labor hours on the quote, to check the split' }
+      },
+      required: ['name', 'blocks']
+    },
+    annotations: { title: 'Plan a project from blocks', readOnlyHint: true }
+  },
+  {
+    name: 'autotask_get_project_progress',
+    description: 'Where a project stands: tasks that can start now, blocked tasks and what they wait for, reviews and whether they can release billing (open work, missing daily photos), and every payment draw: waiting for work, ready to bill, invoiced, overdue or paid, before tax. Use it for "what can I start on X?", "why is this blocked?", "did the draw come in?".',
+    inputSchema: { type: 'object', properties: { projectID: { type: 'number', description: 'Project id' } }, required: ['projectID'] },
+    annotations: { title: 'Project progress', readOnlyHint: true }
+  },
+  {
+    name: 'autotask_release_project_billing',
+    description: 'Move the milestones of COMPLETED project reviews to Ready to Bill. A review is a task with [MILESTONE-ID:n] in its description. Released only when the review and every task before it are complete, the milestone is on the project\'s contract, and each on-site day has photos. Dry run by default: shows what would be released and what is held back, with the reason. Accounting still approves and posts.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectID: { type: 'number', description: 'Project id' },
+        taskID: { type: 'number', description: 'Only this review task' },
+        allowMissingPhotos: { type: 'boolean', description: 'Release although photos are missing. Only when the user says so.' },
+        dryRun: { type: 'boolean', description: 'Default true. false (with confirm: true) writes.' },
+        confirm: { type: 'boolean', description: 'Required with dryRun:false, after the user approved the dry run' }
+      },
+      required: ['projectID']
+    },
+    annotations: { title: 'Release project billing' }
   },
   {
     name: 'autotask_extend_project',
@@ -7559,7 +7619,7 @@ export const TOOL_CATEGORIES: Record<string, { description: string; tools: strin
   },
   projects: {
     description: 'Search and create projects, tasks, phases, project notes and project charges',
-    tools: ['autotask_get_project_charge', 'autotask_search_project_charges', 'autotask_create_project_charge', 'autotask_update_project_charge', 'autotask_delete_project_charge', 'autotask_search_projects', 'autotask_get_project', 'autotask_update_project', 'autotask_get_project_structure', 'autotask_get_complete_project_context', 'autotask_get_project_labor_summary', 'autotask_export_project_blueprint', 'autotask_calculate_project_schedule', 'autotask_extract_project_scope', 'autotask_classify_project', 'autotask_calculate_bom_labor', 'autotask_generate_project_labor_plan', 'autotask_build_project_from_plan', 'autotask_clone_project', 'autotask_extend_project', 'autotask_create_project', 'autotask_link_project_commercial', 'autotask_search_tasks', 'autotask_get_task', 'autotask_get_task_by_number', 'autotask_create_task', 'autotask_update_task', 'autotask_complete_task', 'autotask_delete_task', 'autotask_delete_task_with_time', 'autotask_verify_task_time_entries', 'autotask_close_meeting_task', 'autotask_list_task_resources', 'autotask_add_task_resource', 'autotask_remove_task_resource', 'autotask_list_task_predecessors', 'autotask_add_task_predecessor', 'autotask_remove_task_predecessor', 'autotask_get_task_predecessor', 'autotask_search_task_predecessors', 'autotask_update_task_predecessor', 'autotask_list_phases', 'autotask_create_phase', 'autotask_get_phase', 'autotask_update_phase', 'autotask_get_project_note', 'autotask_search_project_notes', 'autotask_create_project_note', 'autotask_get_task_note', 'autotask_search_task_notes', 'autotask_create_task_note', 'autotask_search_project_attachments', 'autotask_search_task_attachments', 'autotask_get_project_attachment', 'autotask_create_project_attachment', 'autotask_get_task_attachment', 'autotask_create_task_attachment']
+    tools: ['autotask_get_project_charge', 'autotask_search_project_charges', 'autotask_create_project_charge', 'autotask_update_project_charge', 'autotask_delete_project_charge', 'autotask_search_projects', 'autotask_get_project', 'autotask_update_project', 'autotask_get_project_structure', 'autotask_get_complete_project_context', 'autotask_get_project_labor_summary', 'autotask_export_project_blueprint', 'autotask_calculate_project_schedule', 'autotask_extract_project_scope', 'autotask_classify_project', 'autotask_calculate_bom_labor', 'autotask_generate_project_labor_plan', 'autotask_build_project_from_plan', 'autotask_clone_project', 'autotask_extend_project', 'autotask_plan_project', 'autotask_get_project_progress', 'autotask_release_project_billing', 'autotask_create_project', 'autotask_link_project_commercial', 'autotask_search_tasks', 'autotask_get_task', 'autotask_get_task_by_number', 'autotask_create_task', 'autotask_update_task', 'autotask_complete_task', 'autotask_delete_task', 'autotask_delete_task_with_time', 'autotask_verify_task_time_entries', 'autotask_close_meeting_task', 'autotask_list_task_resources', 'autotask_add_task_resource', 'autotask_remove_task_resource', 'autotask_list_task_predecessors', 'autotask_add_task_predecessor', 'autotask_remove_task_predecessor', 'autotask_get_task_predecessor', 'autotask_search_task_predecessors', 'autotask_update_task_predecessor', 'autotask_list_phases', 'autotask_create_phase', 'autotask_get_phase', 'autotask_update_phase', 'autotask_get_project_note', 'autotask_search_project_notes', 'autotask_create_project_note', 'autotask_get_task_note', 'autotask_search_task_notes', 'autotask_create_task_note', 'autotask_search_project_attachments', 'autotask_search_task_attachments', 'autotask_get_project_attachment', 'autotask_create_project_attachment', 'autotask_get_task_attachment', 'autotask_create_task_attachment']
   },
   time_and_billing: {
     description: 'Time entries, billing items, and expense management',

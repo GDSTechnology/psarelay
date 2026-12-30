@@ -226,6 +226,7 @@ Extensions & Integrations) breaks calls down per API user. → [THROTTLING](docs
 | [docs/POSTGRES.md](docs/POSTGRES.md) | The Postgres layer: mirror, sync modes, mirror check, migrations |
 | [docs/THROTTLING.md](docs/THROTTLING.md) | Limits, cooldowns, backpressure — and how a dispatcher should react |
 | [docs/INTEGRATION.md](docs/INTEGRATION.md) | Building on the MCP from n8n / ChatGPT: result shapes, caller identity, gates, gotchas |
+| [docs/PROJECTS.md](docs/PROJECTS.md) | Projects from blocks: few tasks, what can start, billing released by the review, payments |
 | [docs/COMMERCE.md](docs/COMMERCE.md) | Selling through Autotask: offerings, orders, tracking to invoice and payment |
 | [docs/VENDOR_BILLING.md](docs/VENDOR_BILLING.md) | Vendor invoice reconciliation, pricing policy, the monthly billing process |
 | [docs/MERGE.md](docs/MERGE.md) | Safe company / contact merges and bulk placeholder / junk-contact cleanup |

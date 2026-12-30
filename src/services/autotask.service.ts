@@ -6538,7 +6538,7 @@ export class AutotaskService {
 
   /** Resolve a Tasks status picklist value by its label (§4.4 — no hard-coded IDs). Cached. */
   private taskStatusByLabel?: Record<string, number>;
-  private async resolveTaskStatusId(label: string): Promise<number | undefined> {
+  async resolveTaskStatusId(label: string): Promise<number | undefined> {
     if (!this.taskStatusByLabel) {
       const values = await this.getPicklistValues('Tasks', 'status').catch(() => [] as PicklistValue[]);
       const map: Record<string, number> = {};

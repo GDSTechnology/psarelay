@@ -127,6 +127,11 @@ export const SETTINGS: SettingDef[] = [
     envDefault: (env) => intEnv(env.AUTOTASK_TASK_WORK_TYPE_ID, 0),
   },
   {
+    key: 'projects.releaseBilling', group: 'Defaults', type: 'boolean', label: 'Release project billing when a review is completed',
+    description: 'On = when a project review task that carries a milestone ([MILESTONE-ID:…] in its description) is completed, PSArelay moves that milestone to Ready to Bill, usually within 15 minutes. Only when every task before it is complete and each on-site day has photos; otherwise a notification says why. Reviews completed in the last 30 days are included when this is switched on. Accounting still approves and posts. Off = release them by hand (autotask_release_project_billing).',
+    envDefault: (env) => boolEnv(env.MCP_PROJECT_RELEASE_BILLING, false),
+  },
+  {
     key: 'billing.accountingResourceId', group: 'Defaults', type: 'integer', min: 0, label: 'Accounting person',
     description: 'Autotask resource id of the person who runs Approve & Post. When a tool changes a contract in months that are already posted, they get a To-Do on that customer to run Approve & Post again. 0 = no To-Do; the alert "Approve & Post has to run again" (Notifications) and the tool\'s answer still say it.',
     envDefault: (env) => intEnv(env.MCP_ACCOUNTING_RESOURCE_ID, 0),
