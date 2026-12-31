@@ -80,7 +80,7 @@ describe('buildProjectFromPlan (orchestrator)', () => {
   test('dry run (default): no writes, reports planned counts', async () => {
     const s = svc();
     jest.spyOn(s, 'getCompany').mockResolvedValue({ id: 10 } as any);
-    jest.spyOn(s, 'searchProjects').mockResolvedValue({ items: [] } as any);
+    jest.spyOn(s as any, 'ensureClient').mockResolvedValue({ query: jest.fn(async () => ([])) });
     const create = jest.spyOn(s, 'createProject').mockResolvedValue(500);
     const r = await s.buildProjectFromPlan({ plan, companyID: 10 }); // dryRun defaults true
     expect(r.status).toBe('dry_run');
@@ -91,7 +91,7 @@ describe('buildProjectFromPlan (orchestrator)', () => {
   test('build: creates project → phases (parent-first) → tasks → dependency', async () => {
     const s = svc();
     jest.spyOn(s, 'getCompany').mockResolvedValue({ id: 10 } as any);
-    jest.spyOn(s, 'searchProjects').mockResolvedValue({ items: [] } as any);
+    jest.spyOn(s as any, 'ensureClient').mockResolvedValue({ query: jest.fn(async () => ([])) });
     jest.spyOn(s, 'createProject').mockResolvedValue(500);
     const phaseIds = [601, 602];
     const createPhase = jest.spyOn(s, 'createPhase').mockImplementation(async () => phaseIds.shift()!);
@@ -115,9 +115,7 @@ describe('buildProjectFromPlan (orchestrator)', () => {
   test('resume: existing project reused; only missing records created; existing predecessor skipped', async () => {
     const s = svc();
     jest.spyOn(s, 'getCompany').mockResolvedValue({ id: 10 } as any);
-    jest.spyOn(s, 'searchProjects').mockResolvedValue({
-      items: [{ id: 500, projectName: 'Deploy', description: `x\n${buildMarker('10:Deploy')}` }],
-    } as any);
+    jest.spyOn(s as any, 'ensureClient').mockResolvedValue({ query: jest.fn(async () => ([{ id: 500, projectName: 'Deploy', description: `x\n${buildMarker('10:Deploy')}` }])) });
     jest.spyOn(s, 'getProjectBuildState').mockResolvedValue({ phases: [{ id: 601, title: 'Plan' }], tasks: [{ id: 701, title: 'Survey' }], noteTitles: [] } as any);
     jest.spyOn(s, 'listTaskPredecessors').mockResolvedValue([]);
     const createProject = jest.spyOn(s, 'createProject').mockResolvedValue(999);
@@ -137,9 +135,7 @@ describe('buildProjectFromPlan (orchestrator)', () => {
   test('resume: dependency already present is not re-added', async () => {
     const s = svc();
     jest.spyOn(s, 'getCompany').mockResolvedValue({ id: 10 } as any);
-    jest.spyOn(s, 'searchProjects').mockResolvedValue({
-      items: [{ id: 500, projectName: 'Deploy', description: buildMarker('10:Deploy') }],
-    } as any);
+    jest.spyOn(s as any, 'ensureClient').mockResolvedValue({ query: jest.fn(async () => ([{ id: 500, projectName: 'Deploy', description: buildMarker('10:Deploy') }])) });
     jest.spyOn(s, 'getProjectBuildState').mockResolvedValue({ phases: [{ id: 601, title: 'Plan' }, { id: 602, title: 'Exec', parentPhaseID: 601 }], tasks: [{ id: 701, title: 'Survey' }, { id: 702, title: 'Install' }], noteTitles: [] } as any);
     jest.spyOn(s, 'listTaskPredecessors').mockResolvedValue([{ predecessorTaskID: 701 }] as any);
     const addPred = jest.spyOn(s, 'addTaskPredecessor').mockResolvedValue(9);
@@ -152,7 +148,7 @@ describe('buildProjectFromPlan (orchestrator)', () => {
   test('partial failure: a task error is reported, build continues, status built_with_errors', async () => {
     const s = svc();
     jest.spyOn(s, 'getCompany').mockResolvedValue({ id: 10 } as any);
-    jest.spyOn(s, 'searchProjects').mockResolvedValue({ items: [] } as any);
+    jest.spyOn(s as any, 'ensureClient').mockResolvedValue({ query: jest.fn(async () => ([])) });
     jest.spyOn(s, 'createProject').mockResolvedValue(500);
     const pids = [601, 602];
     jest.spyOn(s, 'createPhase').mockImplementation(async () => pids.shift()!);

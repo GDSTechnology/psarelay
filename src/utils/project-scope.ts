@@ -11,6 +11,8 @@
 // customerProvided / vendorProvided / dependencies / milestones / quantities.
 
 export interface QuantityItem { item: string; quantity: number; unit?: string | undefined; source: string }
+/** A line of an Autotask quote, without prices. */
+export interface QuoteLine { kind: 'item' | 'labor' | 'service'; item: string; quantity: number; optional?: boolean | undefined }
 export interface Milestone { text: string; date?: string | undefined }
 
 export interface ProjectScope {
@@ -25,11 +27,13 @@ export interface ProjectScope {
   dependencies: string[];
   milestones: Milestone[];
   quantities: QuantityItem[];
+  /** Hours sold on the quote's labor lines (only with a quote as the source). */
+  quotedLabor?: Array<{ item: string; hours: number }> | undefined;
   unclassified: string[];
   warnings: string[];
 }
 
-export type ScopeBucket = Exclude<keyof ProjectScope, 'source' | 'milestones' | 'quantities' | 'unclassified' | 'warnings'>;
+export type ScopeBucket = Exclude<keyof ProjectScope, 'source' | 'milestones' | 'quantities' | 'quotedLabor' | 'unclassified' | 'warnings'>;
 
 // Heading synonyms, most-specific first (so "not in scope" beats "scope").
 const HEADINGS: Array<[ScopeBucket | 'milestones', string[]]> = [
@@ -143,6 +147,10 @@ export interface ExtractScopeInput {
   source?: string | undefined;
   /** also scan these buckets' lines for quantities (default ['included']) */
   quantityBuckets?: ScopeBucket[] | undefined;
+  /** Lines of the quote; optional ones are never counted. */
+  quote?: QuoteLine[] | undefined;
+  /** Notes from reading the source (e.g. a document cut short), answered as warnings. */
+  notes?: string[] | undefined;
 }
 
 /** Parse a SOW into the normalized scope envelope. Pure/deterministic. */
@@ -190,7 +198,20 @@ export function extractProjectScope(input: ExtractScopeInput = {}): ProjectScope
     }
   }
 
-  // 4) Data-quality warnings — surface gaps, never guess.
+  // 4) Quote lines are already structured: no text parsing (a "Switch 48" is one switch, not 48).
+  for (const q of input.quote ?? []) {
+    if (q.optional) { out.warnings.push(`Optional on the quote, not counted: ${q.quantity} x ${q.item}`); continue; }
+    dedupePush(out.included, q.item);
+    if (q.kind === 'labor') (out.quotedLabor ??= []).push({ item: q.item, hours: q.quantity });
+    else if (q.kind === 'item') {
+      const same = out.quantities.find((x) => x.source === 'quote' && x.item.toLowerCase() === q.item.toLowerCase());
+      if (same) same.quantity += q.quantity; else out.quantities.push({ item: q.item, quantity: q.quantity, source: 'quote' });
+    }
+  }
+  if (input.quote && out.quantities.some((x) => x.source !== 'quote')) out.warnings.push('Quantities come from both the document and the quote: the same item may be listed twice under different names.');
+  out.warnings.push(...(input.notes ?? []));
+
+  // 5) Data-quality warnings — surface gaps, never guess.
   if (input.sowText && input.sowText.trim() && !sawHeading && !partial) {
     out.warnings.push('No recognized SOW section headings found — everything is unclassified. Add headings (Included / Excluded / Assumptions / …) or pass a structured `scope`.');
   }

@@ -13,6 +13,20 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
+## v6.56.0 — 2026-12-31 — Open issues: project builds, Postgres restarts, statement-of-work sources
+
+- **Building a new project from a plan works again (#287).** The project type was sent as `type`; Autotask's field is `projectType`, so
+  every new project was refused. Cloning uses the same code, and now copies the source project's type.
+- **A re-run says what is missing (#287).** The dry run of a build that already exists counted the whole plan ("would create 3 phases")
+  although all of them were found. It now says "0 of 3 phases", and stops if the existing project can't be read.
+- **A re-run always finds the first build.** The earlier project was looked up in the mirror, among the company's first 100 projects, with
+  descriptions cut at 500 characters. Any of the three could build it twice. It is now read fresh and in full.
+- **A Postgres restart no longer ends PSArelay (#305).** A connection in use when Postgres closed it raised an error nothing handled.
+- **`autotask_extract_project_scope` reads its source (#46):** a PDF or Word document on an opportunity, or an Autotask quote. Products and
+  charges become quantities and labor lines the quoted hours, without prices; optional lines are not counted.
+- **Word documents (.docx) can be read** with `includeText` on `autotask_get_opportunity_attachment`, also inside a zip.
+- **Security:** `uuid` (through `exceljs`) and development packages updated (#303).
+
 ## v6.55.1 — 2026-12-31 — Weekend dates, fixed price contracts, unlinking
 
 - **Tasks no longer run past a project that ends on a weekend.** Autotask moves a task date on a Saturday or Sunday to Monday, and the

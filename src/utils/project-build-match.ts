@@ -88,8 +88,9 @@ export const lastWorkday = (v: string): string => (onWeekend(v) ? `${shiftDay(v,
  */
 export function normalizeProjectDefaults(d: Record<string, any> | undefined): Record<string, any> {
   const out: Record<string, any> = { ...(d ?? {}) };
-  if (out.projectType != null && out.type == null) out.type = out.projectType;
-  delete out.projectType;
+  // Autotask's field is projectType; `type` (sent until v6.55.1) is not a Projects field, so every new project was refused.
+  if (out.type != null && out.projectType == null) out.projectType = out.type;
+  delete out.type;
   if (out.startDate != null && out.startDateTime == null) out.startDateTime = planDateTime(out.startDate);
   if (out.endDate != null && out.endDateTime == null) out.endDateTime = planDateTime(out.endDate);
   delete out.startDate; delete out.endDate;

@@ -135,7 +135,7 @@ export function initShadow(service: AutotaskService, logger: Logger, env: NodeJS
     try {
       const got = await client.query<{ ok: boolean }>('SELECT pg_try_advisory_lock($1) AS ok', [ADVISORY_KEY]);
       if (!got.rows[0]?.ok) return null;
-      try { return await fn(); } finally { await client.query('SELECT pg_advisory_unlock($1)', [ADVISORY_KEY]); }
+      try { return await fn(); } finally { await client.query('SELECT pg_advisory_unlock($1)', [ADVISORY_KEY]).catch(() => undefined); }
     } finally { client.release(); }
   };
 

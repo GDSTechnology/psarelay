@@ -2,6 +2,7 @@
 // Section parsing, quantity extraction, partial-scope merge, warnings. Pure.
 
 import { extractProjectScope } from '../src/utils/project-scope';
+import { readScopeSources } from '../src/projects/scope-sources';
 
 const SOW = `
 Scope of Work:
@@ -86,5 +87,49 @@ describe('extractProjectScope', () => {
   test('records source provenance', () => {
     const r = extractProjectScope({ sowText: 'Included:\n- A', source: 'SOW-2026-114.pdf' });
     expect(r.source).toBe('SOW-2026-114.pdf');
+  });
+});
+
+describe('scope sources: a document or a quote in Autotask', () => {
+  const ITEMS = [
+    { id: 2, quoteItemType: 3, name: 'Cabling labor', quantity: 40, sortOrderID: 2, unitPrice: 999 },
+    { id: 1, quoteItemType: 1, name: 'UniFi Switch 48', quantity: 2, sortOrderID: 1, unitPrice: 999 },
+    { id: 3, quoteItemType: 1, name: 'UniFi Switch 48', quantity: 1, sortOrderID: 3 },
+    { id: 4, quoteItemType: 1, name: 'Spare camera', quantity: 1, isOptional: true },
+    { id: 5, quoteItemType: 6, name: 'Freight', quantity: 1 }, { id: 6, quoteItemType: 10, name: 'Discount', quantity: 1 },
+    { id: 7, quoteItemType: 11, name: 'Monitoring', quantity: 3 },
+  ];
+  const make = (quotes: any[], file?: { fullPath: string; data: string }) => {
+    const query = jest.fn(async (e: string, _f: any[], _o: any) => (e === 'Quotes' ? quotes : ITEMS));
+    return { query, s: { httpClient: async () => ({ query }), getOpportunityAttachment: jest.fn(async () => file ?? null) } as any };
+  };
+  const scope = async (s: any, a: any) => { const f = await readScopeSources(s, a); return extractProjectScope({ sowText: f.sowText, quote: f.quote, notes: f.notes, source: f.source }); };
+
+  test('the primary quote: quantities and sold hours, no prices, optional lines only mentioned', async () => {
+    const { s, query } = make([{ id: 8, name: 'Old' }, { id: 9, name: 'New', primaryQuote: true }]);
+    const r = await scope(s, { opportunityId: 3 });
+    expect(query.mock.calls[1]![1]).toEqual([{ op: 'eq', field: 'quoteID', value: 9 }]);
+    expect(r).toMatchObject({ source: 'quote 9', included: ['UniFi Switch 48', 'Cabling labor', 'Monitoring'], quantities: [{ item: 'UniFi Switch 48', quantity: 3, source: 'quote' }], quotedLabor: [{ item: 'Cabling labor', hours: 40 }] });
+    expect(r.warnings).toContain('Optional on the quote, not counted: 1 x Spare camera');
+    expect(JSON.stringify(r)).not.toContain('999');
+  });
+  test('several quotes without one primary: the caller chooses; none: says so', async () => {
+    await expect(readScopeSources(make([{ id: 8, name: 'A' }, { id: 9, name: 'B' }]).s, { opportunityId: 3 })).rejects.toThrow('8 "A", 9 "B"');
+    await expect(readScopeSources(make([]).s, { opportunityId: 3 })).rejects.toThrow('no quote');
+  });
+  test('a document with a quote: exclusions from the text, quantities from both are flagged', async () => {
+    const { s } = make([], { fullPath: 'sow.txt', data: Buffer.from(SOW).toString('base64') });
+    const r = await scope(s, { opportunityId: 3, attachmentId: 4, quoteId: 9 });
+    expect(r.source).toBe('sow.txt + quote 9');
+    expect(r.excluded).toContain('Electrical work');
+    expect(r.warnings.some((w) => w.includes('both the document and the quote'))).toBe(true);
+  });
+  test('pasted text alone reads nothing; unclear input is refused', async () => {
+    const { s, query } = make([]);
+    expect(await readScopeSources(s, { sowText: SOW })).toMatchObject({ sowText: SOW, notes: [] });
+    expect(query).not.toHaveBeenCalled();
+    await expect(readScopeSources(s, { attachmentId: 4 })).rejects.toThrow('needs opportunityId');
+    await expect(readScopeSources(s, { attachmentId: 4, opportunityId: 3, sowText: 'x' })).rejects.toThrow('not both');
+    await expect(readScopeSources(s, { attachmentId: 4, opportunityId: 3 })).rejects.toThrow('not found');
   });
 });

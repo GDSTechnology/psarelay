@@ -79,6 +79,7 @@ import { calculateProjectSchedule } from '../utils/project-schedule.js';
 import { holidayToolHandlers } from '../holidays/tools.js';
 import { projectModuleHandlers, reviewCompletedNote } from '../projects/tools.js';
 import { withMilestoneCheck } from '../projects/links.js';
+import { readScopeSources } from '../projects/scope-sources.js';
 import { onWeekend } from '../utils/project-build-match.js';
 import { udfToolHandlers } from '../udf/tools.js';
 import { holidayDates } from '../holidays/service.js';
@@ -3037,10 +3038,10 @@ export class AutotaskToolHandler {
         };
       }],
       ['autotask_extract_project_scope', async (a) => {
-        // Pure/deterministic — no Autotask I/O, no reference-project inference.
-        // Section-parses a SOW into the normalized scope envelope for review.
-        const r = extractProjectScope({ sowText: a.sowText, scope: a.scope, source: a.source, quantityBuckets: a.quantityBuckets });
-        const counts = `${r.included.length} in / ${r.excluded.length} out / ${r.assumptions.length} assumption(s) / ${r.quantities.length} qty`;
+        // Deterministic, no reference-project inference. Reads Autotask only for a named document or quote.
+        const from = await readScopeSources(s, a);
+        const r = extractProjectScope({ sowText: from.sowText, scope: a.scope, source: a.source ?? from.source, quantityBuckets: a.quantityBuckets, quote: from.quote, notes: from.notes });
+        const counts = `${r.included.length} in / ${r.excluded.length} out / ${r.assumptions.length} assumption(s) / ${r.quantities.length} qty${r.quotedLabor?.length ? ` / ${r.quotedLabor.reduce((n, x) => n + x.hours, 0)} quoted hour(s)` : ''}`;
         return {
           result: r,
           message: `Scope extracted: ${counts}. ${r.unclassified.length} unclassified; ${r.warnings.length} warning(s) — review before planning.`,
@@ -3212,7 +3213,8 @@ export class AutotaskToolHandler {
         });
         const sm = r.summary as Record<string, number> | undefined;
         const msg =
-          r.status === 'dry_run' ? `Dry run OK — would create ${r.plannedPhases} phase(s), ${r.plannedTasks} task(s), ${r.plannedDependencies} dependency link(s)${r.existingProjectId ? ` (resuming project ${r.existingProjectId})` : ''}; nothing written`
+          r.status === 'dry_run' && r.stillMissing ? `Dry run OK — project ${r.existingProjectId} already exists; would add what is missing: ${(r.stillMissing as any).phases} of ${r.plannedPhases} phase(s), ${(r.stillMissing as any).tasks} of ${r.plannedTasks} task(s), ${(r.stillMissing as any).notes} of ${r.plannedNotes} note(s); nothing written`
+          : r.status === 'dry_run' ? `Dry run OK — would create ${r.plannedPhases} phase(s), ${r.plannedTasks} task(s), ${r.plannedDependencies} dependency link(s); nothing written`
           : r.status === 'validation_failed' ? `Validation failed at step "${r.step}": ${typeof r.detail === 'string' ? r.detail : JSON.stringify(r.detail)}`
           : r.status === 'built' ? `Built project ${r.projectId}: ${buildCounts(sm)}${r.resumed ? ' (resumed)' : ''}`
           : r.status === 'built_with_errors' ? `Built project ${r.projectId} with ${(r.errors as any[])?.length} error(s): ${buildCounts(sm)} — re-run to complete`
@@ -4025,7 +4027,7 @@ export class AutotaskToolHandler {
         if (!r) return { result: null, message: `That attachment was not found on ${await nameOf('opportunity', oppId)}` };
         const label = `"${r.title || r.fullPath || 'attachment'}"`;
         if (!open) {
-          return { result: r, message: r.dataOmittedReason ? `${label}: the file is too large to send inline. includeText reads the text of a PDF, also inside a zip.` : `${label}${r.data ? '' : ' (details only)'}` };
+          return { result: r, message: r.dataOmittedReason ? `${label}: the file is too large to send inline. includeText reads the text of a PDF or Word document, also inside a zip.` : `${label}${r.data ? '' : ' (details only)'}` };
         }
         const { data, ...meta } = r;
         if (!data) return { result: meta, message: `${label}: Autotask returned no file data.` };
@@ -4041,7 +4043,7 @@ export class AutotaskToolHandler {
         const t = content.text;
         const bits = [
           content.files ? `${content.files.length} file(s) in the zip` : '',
-          t ? `text of ${content.file ? `"${content.file}"` : 'the file'}${t.totalPages ? `, page ${t.pages} of ${t.totalPages}` : ''}` : content.files && a.includeText ? 'no single PDF to read: pass zipEntry with a file name' : '',
+          t ? `text of ${content.file ? `"${content.file}"` : 'the file'}${t.totalPages ? `, page ${t.pages} of ${t.totalPages}` : ''}` : content.files && a.includeText ? 'no single document to read: pass zipEntry with a file name' : '',
           t?.nextPages ? `pass pages "${t.nextPages}" for the rest` : '', content.dataOmittedReason ?? '',
         ].filter(Boolean);
         return { result: { ...meta, ...content }, message: `${label}: ${bits.join('; ')}` };

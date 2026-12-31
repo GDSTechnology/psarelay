@@ -3,6 +3,7 @@
 // a failed resume read creates nothing, and clone_project (structure + dependencies + shifted dates).
 
 import { AutotaskService } from '../src/services/autotask.service';
+import { AutotaskToolHandler } from '../src/handlers/tool.handler';
 import { TOOL_DEFINITIONS, TOOL_CATEGORIES } from '../src/handlers/tool.definitions';
 import { dayOffset, matchPhases, matchTasks, normalizeProjectDefaults, planDateTime, shiftDay } from '../src/utils/project-build-match';
 import { buildMarker } from '../src/utils/project-build';
@@ -43,7 +44,7 @@ describe('resume matching (pure)', () => {
     expect(planDateTime('2026-12-01')).toBe('2026-12-01T00:00:00Z');
     expect(planDateTime('nope')).toBeUndefined();
     expect(normalizeProjectDefaults({ projectType: 5, startDate: '2026-12-01', endDate: '2026-12-31', status: 1 }))
-      .toEqual({ type: 5, status: 1, startDateTime: '2026-12-01T00:00:00Z', endDateTime: '2026-12-31T00:00:00Z' });
+      .toEqual({ projectType: 5, status: 1, startDateTime: '2026-12-01T00:00:00Z', endDateTime: '2026-12-31T00:00:00Z' });
     expect(dayOffset('2026-01-10T00:00:00Z', '2026-12-01')).toBe(325);
     expect(shiftDay('2026-01-12T15:00:00Z', 325)).toBe('2026-12-03');
   });
@@ -77,7 +78,7 @@ function svc() {
 describe('buildProjectFromPlan with resources, dates and notes', () => {
   test('new project: required fields defaulted and listed; tasks get resource + role + dates; notes written', async () => {
     const s = svc();
-    jest.spyOn(s, 'searchProjects').mockResolvedValue({ items: [] } as any);
+    jest.spyOn(s as any, 'ensureClient').mockResolvedValue({ query: jest.fn(async () => ([])) });
     const createProject = jest.spyOn(s, 'createProject').mockResolvedValue(500);
     jest.spyOn(s, 'createPhase').mockResolvedValue(601);
     const ids = [701, 702];
@@ -85,8 +86,8 @@ describe('buildProjectFromPlan with resources, dates and notes', () => {
     const createNote = jest.spyOn(s, 'createProjectNote').mockResolvedValue(1);
     const r = await s.buildProjectFromPlan({ plan, companyID: 0, projectDefaults: { projectType: 5 }, dryRun: false });
     expect(r.status).toBe('built');
-    expect(createProject.mock.calls[0]![0]).toMatchObject({ companyID: 0, type: 5, status: 1, startDateTime: '2026-12-01T00:00:00Z', endDateTime: '2026-12-31T00:00:00Z' });
-    expect(createProject.mock.calls[0]![0]).not.toHaveProperty('projectType');
+    expect(createProject.mock.calls[0]![0]).toMatchObject({ companyID: 0, projectType: 5, status: 1, startDateTime: '2026-12-01T00:00:00Z', endDateTime: '2026-12-31T00:00:00Z' });
+    expect(createProject.mock.calls[0]![0]).not.toHaveProperty('type');
     expect(r.defaultsApplied).toEqual(['status 1 (New)', 'start 2026-12-01', 'end 2026-12-31']);
     expect(createTask.mock.calls[0]![0]).toMatchObject({ phaseID: 601, assignedResourceID: 5, assignedResourceRoleID: 29, billingCodeID: 30, startDateTime: '2026-12-01T00:00:00Z', endDateTime: '2026-12-01T00:00:00Z' });
     expect(createTask).toHaveBeenCalledTimes(2); // both "Install AP" tasks
@@ -96,7 +97,7 @@ describe('buildProjectFromPlan with resources, dates and notes', () => {
 
   test('resume: dry run says what is missing; execute fills the reused task and skips the existing note', async () => {
     const s = svc();
-    jest.spyOn(s, 'searchProjects').mockResolvedValue({ items: [{ id: 500, projectName: 'Wifi rollout', description: buildMarker('0:Wifi rollout') }] } as any);
+    jest.spyOn(s as any, 'ensureClient').mockResolvedValue({ query: jest.fn(async () => ([{ id: 500, projectName: 'Wifi rollout', description: buildMarker('0:Wifi rollout') }])) });
     jest.spyOn(s, 'getProjectBuildState').mockResolvedValue({
       phases: [{ id: 601, title: 'Site A' }], tasks: [{ id: 701, title: 'Install AP', phaseID: 601 }], noteTitles: ['Scope'],
     });
@@ -116,10 +117,30 @@ describe('buildProjectFromPlan with resources, dates and notes', () => {
     expect(r.summary).toMatchObject({ tasksReused: 1, tasksCreated: 1, tasksUpdated: 1, notesReused: 1 });
   });
 
+  test('the earlier build is looked up fresh, in full and with the whole description (a miss builds it twice)', async () => {
+    const s = svc();
+    const query = jest.fn(async (_e: string, _f: any[], _o: any) => [{ id: 500, projectName: 'Renamed since', description: 'x'.repeat(900) + buildMarker('0:Wifi rollout') }]);
+    jest.spyOn(s as any, 'ensureClient').mockResolvedValue({ query });
+    jest.spyOn(s, 'getProjectBuildState').mockResolvedValue({ phases: [{ id: 601, title: 'Site A' }], tasks: [], noteTitles: [] });
+    expect(await s.buildProjectFromPlan({ plan, companyID: 0 })).toMatchObject({ existingProjectId: 500, stillMissing: { phases: 0, tasks: 2, notes: 1 } });
+    expect(query.mock.calls[0]).toEqual(['Projects', [{ op: 'eq', field: 'companyID', value: 0 }], expect.objectContaining({ noCache: true })]);
+    expect(query.mock.calls[0]![2].maxRecords).toBeGreaterThan(500);
+  });
+
+  test('the dry run message counts what is missing, not the whole plan; an unreadable project is an error', async () => {
+    const h = new AutotaskToolHandler(svc(), logger); const s = (h as any).autotaskService as AutotaskService;
+    jest.spyOn(s as any, 'ensureClient').mockResolvedValue({ query: jest.fn(async () => [{ id: 500, projectName: 'Wifi rollout' }]) });
+    const state = jest.spyOn(s, 'getProjectBuildState').mockResolvedValue({ phases: [{ id: 601, title: 'Site A' }], tasks: [], noteTitles: [] });
+    const text = async () => JSON.stringify((await h.callTool('autotask_build_project_from_plan', { plan, companyID: 0 })).content);
+    expect(await text()).toMatch(/project 500 already exists; would add what is missing: 0 of 1 phase\(s\), 2 of 2 task\(s\)/);
+    state.mockRejectedValue(new Error('HTTP 500'));
+    expect(await text()).toMatch(/Could not read what project 500 already has/);
+  });
+
   test('a resource without a default role: task created unassigned, error reported', async () => {
     const s = svc();
     (s.resolveResourceDefaultRole as jest.Mock).mockResolvedValue(null);
-    jest.spyOn(s, 'searchProjects').mockResolvedValue({ items: [] } as any);
+    jest.spyOn(s as any, 'ensureClient').mockResolvedValue({ query: jest.fn(async () => ([])) });
     jest.spyOn(s, 'createProject').mockResolvedValue(500);
     jest.spyOn(s, 'createPhase').mockResolvedValue(601);
     const createTask = jest.spyOn(s, 'createTask').mockResolvedValue(701);
@@ -132,7 +153,7 @@ describe('buildProjectFromPlan with resources, dates and notes', () => {
 
   test('resume read fails → nothing created', async () => {
     const s = svc();
-    jest.spyOn(s, 'searchProjects').mockResolvedValue({ items: [{ id: 500, projectName: 'Wifi rollout', description: buildMarker('0:Wifi rollout') }] } as any);
+    jest.spyOn(s as any, 'ensureClient').mockResolvedValue({ query: jest.fn(async () => ([{ id: 500, projectName: 'Wifi rollout', description: buildMarker('0:Wifi rollout') }])) });
     jest.spyOn(s, 'getProjectBuildState').mockRejectedValue(new Error('HTTP 500'));
     const createPhase = jest.spyOn(s, 'createPhase').mockResolvedValue(601);
     const createTask = jest.spyOn(s, 'createTask').mockResolvedValue(701);
@@ -146,7 +167,7 @@ describe('buildProjectFromPlan with resources, dates and notes', () => {
 
 describe('cloneProject', () => {
   const structure = {
-    project: { id: 40, projectName: 'Template rollout', type: 5, startDateTime: '2026-01-10T00:00:00Z', endDateTime: '2026-02-09T00:00:00Z', projectLeadResourceID: 8 },
+    project: { id: 40, projectName: 'Template rollout', projectType: 5, startDateTime: '2026-01-10T00:00:00Z', endDateTime: '2026-02-09T00:00:00Z', projectLeadResourceID: 8 },
     phases: [{ id: 1, title: 'Site', description: 'per site', tasks: [{ id: 10, title: 'Survey', estimatedHours: 2, startDateTime: '2026-01-12T00:00:00Z', endDateTime: '2026-01-12T00:00:00Z', assignedResourceID: 5, assignedResourceRoleID: 29 }],
       children: [{ id: 2, title: 'Cabling', parentPhaseID: 1, tasks: [{ id: 11, title: 'Pull cable', estimatedHours: 6, taskType: 1 }], children: [] }] }],
     unphasedTasks: [{ id: 12, title: 'Handover', estimatedHours: 1 }],
@@ -163,7 +184,7 @@ describe('cloneProject', () => {
 
     const r = await s.cloneProject({ sourceProjectID: 40, companyID: 3, startDate: '2026-12-01' });
     const call = build.mock.calls[0]![0];
-    expect(call).toMatchObject({ companyID: 3, buildKey: 'clone:40:3:Template rollout', projectDefaults: { type: 5, status: 1, startDate: '2026-12-01', endDate: '2026-12-31' } });
+    expect(call).toMatchObject({ companyID: 3, buildKey: 'clone:40:3:Template rollout', projectDefaults: { projectType: 5, status: 1, startDate: '2026-12-01', endDate: '2026-12-31' } });
     expect(call.projectDefaults).not.toHaveProperty('projectLeadResourceID');
     expect(call.plan.phases).toEqual([{ ref: 'p1', title: 'Site', description: 'per site' }, { ref: 'p2', title: 'Cabling', parentRef: 'p1' }]);
     expect(call.plan.tasks).toEqual([

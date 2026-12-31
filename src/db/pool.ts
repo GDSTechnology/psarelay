@@ -41,6 +41,9 @@ export function getPool(logger: Logger, env: NodeJS.ProcessEnv = process.env): P
   pool = new Pool(poolConfig);
   // A pool-level error (e.g. an idle client dropped) must not crash the process.
   pool.on('error', (err) => logger.error('PG pool error (continuing)', err));
+  // The pool listens only on idle connections. A checked-out one (transaction, advisory lock) that Postgres closes
+  // would raise an unhandled 'error' and end the process (#305): its query fails, and the pool drops it on release.
+  pool.on('connect', (client) => client.on('error', (err) => logger.warn(`PG connection lost: ${err.message}`)));
   logger.info(`PG pool created: ${cfg.user}@${cfg.host}:${cfg.port}/${cfg.database} schema=${cfg.schema}`);
   return pool;
 }

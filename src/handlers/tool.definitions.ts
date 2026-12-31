@@ -2828,11 +2828,15 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
   },
   {
     name: 'autotask_extract_project_scope',
-    description: "Front of the SOW-to-project pipeline (#46 §8): deterministically parse a Statement of Work into a normalized, reviewable scope envelope — NO Autotask writes, NO AI, and it NEVER infers scope from a reference project (only from what you give it). Section-parses `sowText` into the canonical buckets — included / excluded / byOthers / assumptions / allowances / customerProvided / vendorProvided / dependencies / milestones — using heading detection (markdown headings, 'X:' labels, or known section names like 'Out of Scope', 'By Others', 'Assumptions'). Extracts BOM-style quantities from in-scope lines ('(12) drops', '12x cameras', '48 jacks') into a structured quantities list (feeds §9 BOM → calculated hours). Merges a caller-supplied partial `scope` (e.g. from an LLM) with the parsed text. Anything it can't classify goes to `unclassified` (never dropped), plus data-quality `warnings`. The output scope is the reviewable artifact to approve before generate_project_labor_plan / calculate_project_schedule / build_project_from_plan.",
+    description: "Front of the SOW-to-project pipeline (#46 §8): deterministically parse a Statement of Work into a normalized, reviewable scope envelope — NO Autotask writes, NO AI, and it NEVER infers scope from a reference project (only from what you give it). Section-parses `sowText` into the canonical buckets — included / excluded / byOthers / assumptions / allowances / customerProvided / vendorProvided / dependencies / milestones — using heading detection (markdown headings, 'X:' labels, or known section names like 'Out of Scope', 'By Others', 'Assumptions'). Extracts BOM-style quantities from in-scope lines ('(12) drops', '12x cameras', '48 jacks') into a structured quantities list (feeds §9 BOM → calculated hours). The source can also be a PDF or Word document on an opportunity (`opportunityId` + `attachmentId`) or an Autotask quote (`quoteId`, or `opportunityId` alone): its products and charges become quantities and its labor lines `quotedLabor`, without prices; optional lines are not counted. Merges a caller-supplied partial `scope` (e.g. from an LLM) with the parsed text. Anything it can't classify goes to `unclassified` (never dropped), plus data-quality `warnings`. The output scope is the reviewable artifact to approve before generate_project_labor_plan / calculate_project_schedule / build_project_from_plan.",
     inputSchema: {
       type: 'object',
       properties: {
-        sowText: { type: 'string', description: 'Raw SOW text to section-parse (headings + bullet lines). Optional if `scope` is supplied.' },
+        sowText: { type: 'string', description: 'Raw SOW text to section-parse (headings + bullet lines). Optional if `scope`, `attachmentId` or a quote is supplied.' },
+        opportunityId: { type: 'number', description: 'Read the source from this opportunity: the document in attachmentId, else its primary (or only) quote' },
+        attachmentId: { type: 'number', description: 'A PDF, Word (.docx) or text file on the opportunity (autotask_search_opportunity_attachments), read instead of sowText' },
+        zipEntry: { type: 'string', description: 'File to read when the attachment is a zip with more than one document' },
+        quoteId: { type: 'number', description: 'Take quantities and sold hours from this Autotask quote. Can be combined with a document' },
         scope: {
           type: 'object',
           description: 'A partial scope to merge with the parsed text (e.g. pre-structured by an LLM caller). Same shape as the output; string[] buckets + milestones[] + quantities[].',
@@ -4134,13 +4138,13 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
   },
   {
     name: 'autotask_get_opportunity_attachment',
-    description: 'Get an opportunity attachment, e.g. the signed quote. By default the details only. includeText: true reads the text of a PDF or text file; for a zip (QuoteValet acceptance package) it lists the files, gives small text files (signer name, date) and reads the PDF inside. Long documents come in parts: pass the returned nextPages as pages. includeData: true returns the file as base64, up to maxInlineBase64Bytes; with zipEntry, one file from the zip. Read-only.',
+    description: 'Get an opportunity attachment, e.g. the signed quote. By default the details only. includeText: true reads the text of a PDF, Word document (.docx) or text file; for a zip (QuoteValet acceptance package) it lists the files, gives small text files (signer name, date) and reads the PDF inside. Long documents come in parts: pass the returned nextPages as pages. includeData: true returns the file as base64, up to maxInlineBase64Bytes; with zipEntry, one file from the zip. Read-only.',
     inputSchema: {
       type: 'object',
       properties: {
         opportunityId: { type: 'number', description: 'The opportunity ID the attachment belongs to' },
         attachmentId: { type: 'number', description: 'The attachment ID (autotask_search_opportunity_attachments)' },
-        includeText: { type: 'boolean', description: 'Read the text of a PDF or text file, also inside a zip (default false)' },
+        includeText: { type: 'boolean', description: 'Read the text of a PDF, Word document (.docx) or text file, also inside a zip (default false)' },
         pages: { type: 'string', description: 'PDF pages for includeText: "3", "2-5" or "6-" (default: from page 1, as many as fit)' },
         maxTextChars: { type: 'number', description: 'Most characters of text in one answer (default 40000)', minimum: 1000, maximum: 200000 },
         zipEntry: { type: 'string', description: 'Name of a file inside a zip attachment (as listed in files)' },
