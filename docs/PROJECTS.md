@@ -16,6 +16,7 @@ the quote and are never guessed. The plan then goes to `autotask_build_project_f
 - **Items** come from the equipment ticket (`ticketID`): in stock and free, or to order. Stock held for another job never counts
   as available. Items to set up at the office and items the customer sends become lines on "Receive and stage equipment".
 - **A block that isn't in the job** is skipped, and what followed it waits for what it waited for.
+- **No numbers in titles.** Autotask numbers tasks itself, so a typed "1.1" is dropped.
 - **Prices are refused** in task text, because technicians read it.
 
 ## Where it stands
@@ -48,3 +49,20 @@ Accounting still approves and posts in Autotask. There are two ways to release:
 | `[ON-SITE]` | Photos are expected for every day time is logged |
 
 The blocks, their order and two worked examples: [templates/low-voltage-project.md](templates/low-voltage-project.md).
+
+## Linking a milestone to a task
+
+`autotask_link_milestone_to_task` links contract milestones to the task that releases them, moves them to another task, or removes
+the link (`unlink`). It works through the API, by keeping `[MILESTONE-ID:123]` in the task's description, and takes the milestone off
+every other task. A dry run comes first. It refuses a completed task, a milestone of another contract, and one that is no longer In
+Progress.
+
+## Milestones linked in Autotask
+
+On the website, a contract milestone can be linked to a phase or task. Completing that task moves the milestone to Ready to Bill,
+with no help from PSArelay. The API doesn't show the link. Before you complete, merge or reuse tasks on a project that has a
+contract, open the contract's milestone list and check the **Phase or Task** column. Link each milestone to its review task (or to
+close out), so both ways of releasing it agree.
+
+When a task is completed through PSArelay, the contract's milestones are read before and after. The answer names each one Autotask
+moved to Ready to Bill, with a warning if the task doesn't carry it. A task completed on the website isn't checked.

@@ -71,12 +71,14 @@ const DRY_RUN_FIRST_TOOLS = new Set<string>([
   'autotask_delete_contract_term',
   'autotask_adjust_contract_service_price',
   'autotask_release_project_billing',
+  'autotask_link_milestone_to_task',
 ]);
 import { applyBillingTreatment } from '../utils/billing-treatment.js';
 import { defaultTimeZone, durationHours, normalizeTimestamp, validTimeZone } from '../utils/timezone.js';
 import { calculateProjectSchedule } from '../utils/project-schedule.js';
 import { holidayToolHandlers } from '../holidays/tools.js';
 import { projectModuleHandlers, reviewCompletedNote } from '../projects/tools.js';
+import { withMilestoneCheck } from '../projects/links.js';
 import { udfToolHandlers } from '../udf/tools.js';
 import { holidayDates } from '../holidays/service.js';
 import { generateProjectLaborPlan } from '../utils/project-labor-plan.js';
@@ -3646,12 +3648,14 @@ export class AutotaskToolHandler {
         const { id, ...rest } = a;
         const wt = await taskWorkType(rest, id);
         if ('stop' in wt) return wt.stop;
-        await s.updateTask(id, rest);
-        return { result: undefined, ...(wt.note ? { workType: wt.workType } : {}), message: `Updated ${(await taskRef(id)).label}${wt.note}` };
+        const completes = rest.status != null && Number(rest.status) === await s.resolveTaskStatusId('Complete').catch(() => undefined);
+        const { note } = completes ? await withMilestoneCheck(s, Number(id), () => s.updateTask(id, rest)) : { note: (await s.updateTask(id, rest), '') };
+        return { result: undefined, ...(wt.note ? { workType: wt.workType } : {}), message: `Updated ${(await taskRef(id)).label}${wt.note}${note && `.${note}`}` };
       }],
       ['autotask_complete_task', async (a) => {
-        await s.completeTask(a.id, { projectID: a.projectID, statusId: a.statusId });
-        return { result: undefined, message: `Marked ${(await taskRef(a.id)).label} complete${await reviewCompletedNote(s, Number(a.id))}` };
+        const { note } = await withMilestoneCheck(s, Number(a.id), () => s.completeTask(a.id, { projectID: a.projectID, statusId: a.statusId }));
+        const review = await reviewCompletedNote(s, Number(a.id));
+        return { result: undefined, message: `Marked ${(await taskRef(a.id)).label} complete${review || (note && '.')}${note}` };
       }],
       ['autotask_verify_task_time_entries', async (a) => {
         if (!a.taskID) return { result: null, message: 'taskID is required.' };
@@ -3665,7 +3669,7 @@ export class AutotaskToolHandler {
       ['autotask_close_meeting_task', async (a) => {
         if (!a.taskID) return { result: null, message: 'taskID is required.' };
         const dryRun = a.dryRun === undefined ? true : !!a.dryRun; // dry-run first by default
-        const r = await s.closeMeetingTask({
+        const close = () => s.closeMeetingTask({
           taskID: a.taskID,
           projectID: a.projectID,
           dateWorked: a.dateWorked,
@@ -3679,11 +3683,12 @@ export class AutotaskToolHandler {
           requireCloseoutNote: a.requireCloseoutNote,
           dryRun,
         });
+        const { result: r, note } = dryRun ? { result: await close(), note: '' } : await withMilestoneCheck(s, Number(a.taskID), close);
         let msg: string;
         if (r.status === 'dry_run') msg = r.wouldClose ? `DRY RUN: task ${r.taskID} would close (no blockers). Re-run with dryRun:false to close.` : `DRY RUN: task ${r.taskID} would be BLOCKED — ${r.blockers.join('; ')}`;
         else if (r.status === 'blocked') msg = `BLOCKED — not closed: ${r.blockers.join('; ')}`;
         else if (r.status === 'already_complete') msg = `Task ${r.taskID} is already complete — nothing to do.`;
-        else if (r.status === 'closed') msg = `Task ${r.taskID} closed${r.noteId ? ` (closeout note ${r.noteId})` : ''}.`;
+        else if (r.status === 'closed') msg = `Task ${r.taskID} closed${r.noteId ? ` (closeout note ${r.noteId})` : ''}.${note}`;
         else msg = r.error || 'error';
         return { result: r, message: msg };
       }],

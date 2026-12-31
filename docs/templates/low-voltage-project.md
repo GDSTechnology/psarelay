@@ -7,6 +7,9 @@ One set of blocks for every low voltage job. Pick the blocks the signed quote ne
 A task exists only if it is a block of work someone does and logs time on, it holds up other work, or it releases billing.
 Everything smaller is a checklist line inside a task. Aim for 15 tasks or fewer, whatever the size of the job.
 
+**No numbers in task or phase titles.** Autotask numbers them itself, so ours would conflict. Refer to a task by its name, and set the
+order with dependency links, never with "After: 1.1" in the text.
+
 ## 2. Admin phase: runs for the whole project
 
 | Task | Add when |
@@ -87,40 +90,40 @@ accepts in writing, service desk told, warranty start recorded
 
 | Task | Hours | After |
 |---|---|---|
-| A1 Signed and deposit received | 0 | - |
-| A2 Plan and get site ready | 4.5 | A1 |
-| A3 Review: rack and door | 0 | B3 |
-| A4 Review: cabling and network | 0 | B5 |
-| A5 Review: devices | 0 | B6, B7, B8 |
-| A6 Close out | 3.5 | A3, A4, A5 |
-| A7 Payment draws | 0 | A1 |
-| B1 Receive and stage equipment | 10 | A1 |
-| B2 Closet and rack | 8 | A2, B1 |
-| B3 Doors | 5 | B2 |
-| B4 Cabling | 24 | A2 |
-| B5 Network and Wi-Fi | 5 | B2, B4 |
-| B6 Cameras | 12 | B1, B5 |
-| B7 Speakers | 6 | B1, B5 |
-| B8 TVs | 14 | B1, B4 |
+| Signed and deposit received | 0 | - |
+| Plan and get site ready | 4.5 | Signed and deposit received |
+| Review: rack and door | 0 | Doors |
+| Review: cabling and network | 0 | Network and Wi-Fi |
+| Review: devices | 0 | Cameras; Speakers; TVs |
+| Close out | 3.5 | Review: rack and door; Review: cabling and network; Review: devices |
+| Payment draws | 0 | Signed and deposit received |
+| Receive and stage equipment | 10 | Signed and deposit received |
+| Closet and rack | 8 | Plan and get site ready; Receive and stage equipment |
+| Doors | 5 | Closet and rack |
+| Cabling | 24 | Plan and get site ready |
+| Network and Wi-Fi | 5 | Closet and rack; Cabling |
+| Cameras | 12 | Receive and stage equipment; Network and Wi-Fi |
+| Speakers | 6 | Receive and stage equipment; Network and Wi-Fi |
+| TVs | 14 | Receive and stage equipment; Cabling |
 
 ## 8. Example: access control, six doors, hardware and programming by others
 
 | Task | Hours | After |
 |---|---|---|
-| A1 Signed and deposit received | 0 | - |
-| A2 Plan and get site ready | 8 | A1 |
-| A3 Weekly coordination | 8 | A1 |
-| A4 Review: cabling and panel | 0 | B3, B4 |
-| A5 Draw 2 received (holds the doors) | 0 | A4 |
-| A6 Review: doors tested | 0 | B6 |
-| A7 Close out | 6 | A6 |
-| A8 Payment draws | 0 | A1 |
-| B1 Receive and stage equipment | 3 | A1 |
-| B2 Site walk | 4.75 | A1 |
-| B3 Cabling | 62.5 | A2, B2 |
-| B4 Access control panel | 19.75 | B1, B3 |
-| B5 Doors | 29 | A5 |
-| B6 System test | 11 | B4, B5 |
-| B7 Inspections | 3 | B6 |
+| Signed and deposit received | 0 | - |
+| Plan and get site ready | 8 | Signed and deposit received |
+| Weekly coordination | 8 | Signed and deposit received |
+| Review: cabling and panel | 0 | Cabling; Access control panel |
+| Draw 2 received (holds the doors) | 0 | Review: cabling and panel |
+| Review: doors tested | 0 | System test |
+| Close out | 6 | Review: doors tested |
+| Payment draws | 0 | Signed and deposit received |
+| Receive and stage equipment | 3 | Signed and deposit received |
+| Site walk | 4.75 | Signed and deposit received |
+| Cabling | 62.5 | Plan and get site ready; Site walk |
+| Access control panel | 19.75 | Receive and stage equipment; Cabling |
+| Doors | 29 | Draw 2 received (holds the doors) |
+| System test | 11 | Access control panel; Doors |
+| Inspections | 3 | System test |
 
 Close out does not wait for inspections by others: an open one is listed as open, never as passed.
