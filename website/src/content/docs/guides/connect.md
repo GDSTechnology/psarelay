@@ -119,7 +119,7 @@ Then it looks up the Autotask user your login is linked to.
 
 ## Use fewer tokens: the short tool list
 
-PSArelay has more than 340 tools. A client that loads them all spends about **100,000 tokens** before the first
+PSArelay has more than 360 tools. A client that loads them all spends about **100,000 tokens** before the first
 question. On the short list it starts with about 35 everyday tools (tickets, time, companies, contacts, calendar), roughly
 **one eighth** of that, and finds the rest when it needs them:
 

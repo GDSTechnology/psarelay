@@ -58,32 +58,60 @@ describe('getChecklistLibrary (§10)', () => {
   });
 });
 
-describe('applyChecklistLibraryToTicket (§10)', () => {
-  test('expands library items into TicketChecklistItems, carrying fields', async () => {
-    const svc = withHttp({});
-    jest.spyOn(svc, 'getChecklistLibraryItems').mockResolvedValue([
-      { id: 1, itemName: 'Step 1', isImportant: true, position: 1, knowledgebaseArticleID: 77 },
-      { id: 2, itemName: 'Step 2', isImportant: false, position: 2 },
-    ]);
-    const create = jest.spyOn(svc, 'createTicketChecklistItem').mockResolvedValueOnce(11).mockResolvedValueOnce(12);
+describe('applyChecklistLibraryToTicket', () => {
+  const ITEMS = [{ id: 1, itemName: 'Step 1', isImportant: true, position: 1, knowledgebaseArticleID: 77 }, { id: 2, itemName: 'Step 2', isImportant: false, position: 2 }];
+  /** A ticket's checklist in memory; `apply` stands for Autotask's own apply. */
+  const fake = (o: { have?: string[]; library?: any; items?: any[]; apply?: (add: () => void) => void } = {}) => {
+    const items = o.items ?? ITEMS; let id = 100;
+    const rows = (o.have ?? []).map((itemName) => ({ id: id++, itemName }));
+    const add = () => { for (const x of items) rows.push({ id: id++, itemName: x.itemName }); };
+    const http = {
+      get: jest.fn(async () => (o.library === undefined ? { id: 4, isActive: true } : o.library)),
+      query: jest.fn(async (e: string) => (e === 'ChecklistLibraryChecklistItems' ? [...items] : [...rows])),
+      createWithoutId: jest.fn(async () => { (o.apply ?? ((a) => a()))(add); return { id: null, response: null }; }),
+      childCreate: jest.fn(async (_p: string, _t: number, _c: string, b: any) => { if (b.itemName === 'bad') throw new Error('nope'); return id++; }),
+    };
+    return { http, svc: withHttp(http) };
+  };
+  const refuse = (msg: string) => () => { throw new Error(msg); };
 
-    const r = await svc.applyChecklistLibraryToTicket(19502, 4);
-    expect(r.created).toEqual([11, 12]);
-    expect(r.itemErrors).toEqual([]);
-    expect(create).toHaveBeenNthCalledWith(1, 19502, { itemName: 'Step 1', isImportant: true, position: 1, knowledgebaseArticleID: 77 });
-    expect(create).toHaveBeenNthCalledWith(2, 19502, { itemName: 'Step 2', isImportant: false, position: 2 });
+  test("uses Autotask's own apply once and reads back what it added", async () => {
+    const { http, svc } = fake({ have: ['Own item'] });
+    expect(await svc.applyChecklistLibraryToTicket(500, 4)).toMatchObject({ status: 'applied', method: 'library', created: [101, 102], itemErrors: [] });
+    expect(http.createWithoutId.mock.calls).toEqual([['Tickets/500/ChecklistLibraries', { ticketID: 500, checklistLibraryID: 4 }]]);
+    expect(http.childCreate).not.toHaveBeenCalled();
   });
-
-  test('a failed item is reported without aborting the rest', async () => {
-    const svc = withHttp({});
-    jest.spyOn(svc, 'getChecklistLibraryItems').mockResolvedValue([
-      { id: 1, itemName: 'ok', position: 1 },
-      { id: 2, itemName: 'bad', position: 2 },
-    ]);
-    jest.spyOn(svc, 'createTicketChecklistItem').mockResolvedValueOnce(11).mockRejectedValueOnce(new Error('nope'));
-    const r = await svc.applyChecklistLibraryToTicket(19502, 4);
-    expect(r.created).toEqual([11]);
-    expect(r.itemErrors).toEqual([{ itemName: 'bad', error: 'nope' }]);
+  test.each([
+    ['inactive', { library: { id: 4, isActive: false } }], ['not_found', { library: null }], ['empty', { items: [] }],
+    ['limit', { have: Array.from({ length: 39 }, (_, n) => `x${n}`) }],
+  ])('%s: refused, nothing written', async (reason, o) => {
+    const { http, svc } = fake(o as any);
+    expect(await svc.applyChecklistLibraryToTicket(500, 4)).toMatchObject({ status: 'refused', reason, created: [] });
+    expect(http.createWithoutId).not.toHaveBeenCalled();
+  });
+  test('exactly 40 is allowed', async () => {
+    expect((await fake({ have: Array.from({ length: 38 }, (_, n) => `x${n}`) }).svc.applyChecklistLibraryToTicket(500, 4)).status).toBe('applied');
+  });
+  test('already on the ticket: nothing written unless repeat', async () => {
+    const { http, svc } = fake({ have: ['step 1', 'Step 2 '] });
+    expect((await svc.applyChecklistLibraryToTicket(500, 4)).status).toBe('already_there');
+    expect(http.createWithoutId).not.toHaveBeenCalled();
+    expect((await svc.applyChecklistLibraryToTicket(500, 4, { repeat: true })).created).toHaveLength(2);
+  });
+  test('refused by Autotask with nothing added: items one by one, failures reported', async () => {
+    const { http, svc } = fake({ items: [ITEMS[0], { id: 2, itemName: 'bad', position: 2 }], apply: refuse('HTTP 404') });
+    expect(await svc.applyChecklistLibraryToTicket(500, 4)).toMatchObject({ status: 'applied', method: 'items', created: [100], itemErrors: [{ itemName: 'bad', error: 'nope' }] });
+    expect(http.childCreate.mock.calls[0]).toEqual(['Tickets', 500, 'ChecklistItems', { itemName: 'Step 1', isImportant: true, position: 1, knowledgebaseArticleID: 77, ticketID: 500 }]);
+  });
+  test('an error that added the items anyway is not written again', async () => {
+    const { http, svc } = fake({ apply: (add) => { add(); throw new Error('HTTP 500'); } });
+    expect(await svc.applyChecklistLibraryToTicket(500, 4)).toMatchObject({ status: 'applied', method: 'library', created: [100, 101] });
+    expect(http.childCreate).not.toHaveBeenCalled();
+  });
+  test.each([['socket hang up', 'unknown'], ['HTTP 401', 'refused'], ['HTTP 429', 'refused']])('%s: stops there', async (msg, status) => {
+    const { http, svc } = fake({ apply: refuse(msg) });
+    expect((await svc.applyChecklistLibraryToTicket(500, 4)).status).toBe(status);
+    expect(http.childCreate).not.toHaveBeenCalled();
   });
 });
 

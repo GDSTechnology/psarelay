@@ -16,6 +16,7 @@ import { clearCode, codesInUse, productCount, tooFew, type ProductCodeRow } from
 import { AutotaskHttpClient, QueryFilter, authBlockStatus, rateLimitCooldownSeconds } from './autotask-http';
 import { usageSnapshot, ApiUsageSnapshot } from './http-cache';
 import { maxAttachmentBytes } from './attachment-ingest.js';
+import { TICKET_LIMITS } from '../utils/ticket-limits.js';
 import { classifyActor, parseRegistry, parseReference, type ActorRecord, type ClassifyContext } from '../utils/actor-classify.js';
 import { settingValue, tenantCompanyDefaults } from '../admin/settings.js';
 import { lastAutotaskAnswerAt, latestTenantUsage, noteTenantUsage } from './call-log.js';
@@ -181,6 +182,12 @@ function pushEq(filters: QueryFilter[], field: string, value: unknown): void {
 }
 
 /** Contacts.isActive is an INTEGER (0 / 1) in Autotask; accept a boolean too. */
+/** What applying a checklist library did. `created` and `itemErrors` are always there. */
+export interface ChecklistApplyResult {
+  ticketID: number; checklistLibraryID: number; created: number[]; itemErrors: Array<{ itemName: string; error: string }>;
+  status: 'applied' | 'already_there' | 'refused' | 'failed' | 'unknown'; method?: 'library' | 'items'; reason?: string; detail?: string; libraryRefusal?: string;
+}
+
 function isActiveFlag(v: unknown): boolean {
   return v === true || v === 1 || v === '1' || String(v).toLowerCase() === 'true';
 }
@@ -1635,18 +1642,40 @@ export class AutotaskService {
     return http.query<Record<string, any>>('TicketAdditionalConfigurationItems', filters, { maxRecords: 500 });
   }
 
-  /** Link an additional CI to a ticket; returns the new association id. */
-  async addTicketConfigurationItem(ticketID: number, configurationItemID: number): Promise<number> {
+  /**
+   * Link another device to a ticket. Written under the ticket: the top-level route only reads (Swagger). Autotask takes
+   * only an active device of the ticket's own company, once, not the ticket's main device, at most 100: checked first.
+   */
+  async addTicketConfigurationItem(ticketID: number, configurationItemID: number): Promise<Record<string, any>> {
     const http = await this.ensureClient();
-    const id = await http.create('TicketAdditionalConfigurationItems', { ticketID, configurationItemID });
+    const ticket = await http.get<Record<string, any>>('Tickets', ticketID);
+    if (!ticket) return { status: 'not_found', ticketID, detail: `Ticket ${ticketID} not found. Nothing written.` };
+    const ci = await http.get<Record<string, any>>('ConfigurationItems', configurationItemID);
+    if (!ci) return { status: 'device_not_found', ticketID, configurationItemID, detail: `Configuration item ${configurationItemID} not found. Nothing written.` };
+    const base = { ticketID, ticketNumber: ticket.ticketNumber ?? null, configurationItemID, deviceName: ci.referenceTitle ?? null };
+    // Company 0 is the tenant's own company: compare with != null, never truthiness.
+    if (ticket.companyID == null || ci.companyID == null || Number(ci.companyID) !== Number(ticket.companyID)) {
+      return { ...base, status: 'refused', reason: 'company_mismatch', ticketCompanyID: ticket.companyID ?? null, deviceCompanyID: ci.companyID ?? null, detail: `The device belongs to company ${ci.companyID ?? '?'}, the ticket to company ${ticket.companyID ?? '?'}. Autotask only links a device of the ticket's own company, not of its parent. Nothing written.` };
+    }
+    if (!isActiveFlag(ci.isActive)) return { ...base, status: 'refused', reason: 'inactive', detail: 'The device is inactive. Nothing written.' };
+    if (Number(ticket.configurationItemID) === configurationItemID) return { ...base, status: 'already_main_device', detail: "It is already the ticket's main device. Nothing written." };
+    const links = () => http.query<Record<string, any>>('TicketAdditionalConfigurationItems', [{ op: 'eq', field: 'ticketID', value: ticketID }], { maxRecords: 500, noCache: true });
+    const rows = await links();
+    const existing = rows.find((r) => Number(r.configurationItemID) === configurationItemID);
+    if (existing) return { ...base, status: 'already_there', associationID: existing.id, detail: 'The device is already on the ticket. Nothing written.' };
+    if (rows.length >= TICKET_LIMITS.additionalDevices) return { ...base, status: 'refused', reason: 'limit', count: rows.length, detail: `The ticket already has ${rows.length} additional devices (Autotask allows ${TICKET_LIMITS.additionalDevices}). Nothing written.` };
+    const id = await http.childCreate('Tickets', ticketID, 'AdditionalConfigurationItems', { ticketID, configurationItemID });
     this.logger.info(`Linked CI ${configurationItemID} to ticket ${ticketID} (association ${id})`);
-    return id;
+    return { ...base, status: 'added', associationID: id };
   }
 
-  /** Remove an additional-CI association by its association id (destructive). */
-  async removeTicketConfigurationItem(associationID: number): Promise<void> {
+  /** Remove an additional-CI link by its association id (destructive). Deleted under its ticket, read from the link when not given. */
+  async removeTicketConfigurationItem(associationID: number, ticketID?: number): Promise<void> {
     const http = await this.ensureClient();
-    await http.delete('TicketAdditionalConfigurationItems', associationID);
+    const link = await http.get<Record<string, any>>('TicketAdditionalConfigurationItems', associationID);
+    if (!link) throw new Error(`Link ${associationID} was not found: it may already be removed. Nothing written.`);
+    if (ticketID != null && Number(link.ticketID) !== Number(ticketID)) throw new Error(`Link ${associationID} is on ticket ${link.ticketID}, not ${ticketID}. Nothing written.`);
+    await http.childDelete('Tickets', Number(link.ticketID), 'AdditionalConfigurationItems', associationID);
     this.logger.info(`Removed ticket additional-CI association ${associationID}`);
   }
 
@@ -1654,7 +1683,7 @@ export class AutotaskService {
   // TicketAdditionalContacts (#266) — contacts on a ticket besides the Ticket
   // Contact (Tickets.contactID). Child of Tickets: {id, ticketID, contactID};
   // create / query / delete, no update (Autotask REST reference). Rules from the
-  // same reference: the contact must belong to the ticket's company; at most 30
+  // same reference: the contact must belong to the ticket's company or its parent; at most 30
   // per ticket; the Ticket Contact can't also be an additional contact (adding
   // it CLEARS the Ticket Contact field — so it is refused here).
   // Writes go through /Tickets/{id}/AdditionalContacts like the other ticket
@@ -1715,8 +1744,11 @@ export class AutotaskService {
     if (!contact) return { status: 'contact_not_found', ticketID, contactID, detail: `Contact ${contactID} not found` };
     const base = { ticketID, ticketNumber: ticket.ticketNumber ?? null, contactID, contactName: [contact.firstName, contact.lastName].filter(Boolean).join(' ') || null, email: contact.emailAddress || null };
     // Company 0 is the tenant's own company — compare with != null, never truthiness.
-    if (ticket.companyID == null || contact.companyID == null || Number(contact.companyID) !== Number(ticket.companyID)) {
-      return { ...base, status: 'refused', reason: 'company_mismatch', ticketCompanyID: ticket.companyID ?? null, contactCompanyID: contact.companyID ?? null, detail: `Contact ${contactID} belongs to company ${contact.companyID ?? '?'}, the ticket to company ${ticket.companyID ?? '?'} — Autotask only allows the ticket's own company's contacts. Nothing written.` };
+    // A contact of the parent company is allowed too (Kaseya's own skill, 2026-12).
+    const sameCompany = ticket.companyID != null && contact.companyID != null && Number(contact.companyID) === Number(ticket.companyID);
+    const parentID = sameCompany || ticket.companyID == null || contact.companyID == null ? null : (await http.get<Record<string, any>>('Companies', Number(ticket.companyID)))?.parentCompanyID ?? null;
+    if (!sameCompany && (parentID == null || Number(contact.companyID) !== Number(parentID))) {
+      return { ...base, status: 'refused', reason: 'company_mismatch', ticketCompanyID: ticket.companyID ?? null, contactCompanyID: contact.companyID ?? null, detail: `Contact ${contactID} belongs to company ${contact.companyID ?? '?'}, the ticket to company ${ticket.companyID ?? '?'} — Autotask only allows contacts of the ticket's company or its parent company. Nothing written.` };
     }
     if (!isActiveFlag(contact.isActive)) {
       return { ...base, status: 'refused', reason: 'inactive', detail: `Contact ${contactID} is inactive. Nothing written.` };
@@ -1903,7 +1935,8 @@ export class AutotaskService {
     const linkErrors: Array<{ configurationItemID: number; error: string }> = [];
     for (const ciID of additionalConfigurationItemIDs) {
       try {
-        await this.addTicketConfigurationItem(id, ciID);
+        const r = await this.addTicketConfigurationItem(id, ciID);
+        if (r.status !== 'added' && r.status !== 'already_there' && r.status !== 'already_main_device') linkErrors.push({ configurationItemID: ciID, error: String(r.detail) });
       } catch (error) {
         linkErrors.push({ configurationItemID: ciID, error: error instanceof Error ? error.message : String(error) });
       }
@@ -7203,9 +7236,7 @@ export class AutotaskService {
   // Checklist Libraries (§10) — reusable checklists (ChecklistLibraries, live
   // schema {id, name, description, isActive, entityType}) whose items live in
   // ChecklistLibraryChecklistItems ({id, checklistLibraryID, itemName,
-  // isImportant, knowledgebaseArticleID, position}). Autotask has no native
-  // "apply library" endpoint, so applying expands the library's items into
-  // per-ticket TicketChecklistItems.
+  // isImportant, knowledgebaseArticleID, position}).
   // =====================================================
 
   /** Search checklist libraries; optional isActive/entityType/searchTerm. */
@@ -7246,32 +7277,64 @@ export class AutotaskService {
   }
 
   /**
-   * Apply a checklist library to a ticket (§10): expand the library's items into
-   * TicketChecklistItems on the ticket (itemName / isImportant / position /
-   * knowledgebaseArticleID carried over). Each item is created independently; a
-   * failed item is reported rather than aborting the rest. Returns the created
-   * item ids and any per-item errors.
+   * Apply a checklist library to a ticket with Autotask's own apply (POST /Tickets/{id}/ChecklistLibraries, which returns
+   * no id: the ticket's checklist is read back). Refused first: an inactive or empty library, more than 40 items in all,
+   * and a library already on the ticket (Autotask would add every item again) unless `repeat`. When Autotask answers the
+   * apply with an error and added nothing, the items are added one by one, as before; failures are reported per item.
    */
   async applyChecklistLibraryToTicket(
     ticketID: number,
-    checklistLibraryID: number
-  ): Promise<{ ticketID: number; checklistLibraryID: number; created: number[]; itemErrors: Array<{ itemName: string; error: string }> }> {
-    const items = await this.getChecklistLibraryItems(checklistLibraryID);
-    const created: number[] = [];
-    const itemErrors: Array<{ itemName: string; error: string }> = [];
+    checklistLibraryID: number,
+    opts: { repeat?: boolean } = {}
+  ): Promise<ChecklistApplyResult> {
+    const http = await this.ensureClient();
+    const base = { ticketID, checklistLibraryID, created: [] as number[], itemErrors: [] as Array<{ itemName: string; error: string }> };
+    const max = TICKET_LIMITS.checklistItems;
+    const onTicket = () => http.query<AutotaskTicketChecklistItem>('TicketChecklistItems', [{ op: 'eq', field: 'ticketID', value: ticketID }], { maxRecords: 500, noCache: true });
+    const [library, items, before] = await Promise.all([http.get<Record<string, any>>('ChecklistLibraries', checklistLibraryID), this.getChecklistLibraryItems(checklistLibraryID), onTicket()]);
+    if (!library) return { ...base, status: 'refused', reason: 'not_found', detail: `Checklist library ${checklistLibraryID} was not found. Nothing written.` };
+    if (!isActiveFlag(library.isActive)) return { ...base, status: 'refused', reason: 'inactive', detail: 'The checklist library is inactive. Nothing written.' };
+    if (!items.length) return { ...base, status: 'refused', reason: 'empty', detail: 'The checklist library has no items. Nothing written.' };
+    const key = (v: unknown) => String(v ?? '').trim().toLowerCase();
+    const have = new Set(before.map((i) => key(i.itemName)));
+    if (!opts.repeat && items.every((i) => have.has(key(i.itemName)))) return { ...base, status: 'already_there', detail: 'Every item of this library is already on the ticket. Nothing written. Pass repeat:true to add them again.' };
+    if (before.length + items.length > max) return { ...base, status: 'refused', reason: 'limit', detail: `The ticket has ${before.length} checklist item(s) and the library ${items.length}; Autotask allows ${max} on a ticket. Nothing written.` };
+
+    const known = new Set(before.map((i) => Number(i.id)));
+    const added = async () => (await onTicket()).map((i) => Number(i.id)).filter((id) => !known.has(id));
+    let refusal: string | null = null;
+    try {
+      await http.createWithoutId(`Tickets/${ticketID}/ChecklistLibraries`, { ticketID, checklistLibraryID });
+    } catch (e) {
+      refusal = e instanceof Error ? e.message : String(e);
+      // A refused login or a full hour: more calls make it worse.
+      if (/HTTP (401|429)/.test(refusal)) return { ...base, status: 'refused', reason: 'connection', detail: `Autotask answered ${refusal}. Nothing written.` };
+      // Only an answer from Autotask says it was refused. A lost connection does not, and trying again could add everything twice.
+      if (!/HTTP [45]\d\d/.test(refusal)) return { ...base, status: 'unknown', detail: `No answer to the apply (${refusal}). Read the ticket's checklist before trying again.` };
+    }
+    let created: number[];
+    try { created = await added(); } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      return { ...base, status: refusal ? 'unknown' : 'applied', method: 'library', detail: `${refusal ? `Autotask answered ${refusal}` : 'Applied'}, but the checklist could not be read back (${why}).` };
+    }
+    if (!refusal || created.length) {
+      this.logger.info(`Applied checklist library ${checklistLibraryID} to ticket ${ticketID}: ${created.length} item(s)`);
+      return { ...base, created, status: 'applied', method: 'library', ...(created.length < items.length ? { detail: `${created.length} of ${items.length} items were on the ticket when it was read back.` } : {}) };
+    }
+    this.logger.warn(`Checklist library ${checklistLibraryID} was refused on ticket ${ticketID} (${refusal}); adding its items one by one`);
     for (const item of items) {
       const data: Partial<AutotaskTicketChecklistItem> = { itemName: item.itemName };
       if (item.isImportant !== undefined) (data as any).isImportant = item.isImportant;
       if (item.position !== undefined) (data as any).position = item.position;
       if (item.knowledgebaseArticleID != null) (data as any).knowledgebaseArticleID = item.knowledgebaseArticleID;
       try {
-        created.push(await this.createTicketChecklistItem(ticketID, data));
+        base.created.push(await this.createTicketChecklistItem(ticketID, data));
       } catch (error) {
-        itemErrors.push({ itemName: String(item.itemName), error: error instanceof Error ? error.message : String(error) });
+        base.itemErrors.push({ itemName: String(item.itemName), error: error instanceof Error ? error.message : String(error) });
       }
     }
-    this.logger.info(`Applied checklist library ${checklistLibraryID} to ticket ${ticketID}: ${created.length} item(s), ${itemErrors.length} failed`);
-    return { ticketID, checklistLibraryID, created, itemErrors };
+    this.logger.info(`Applied checklist library ${checklistLibraryID} to ticket ${ticketID}: ${base.created.length} item(s), ${base.itemErrors.length} failed`);
+    return { ...base, status: base.created.length ? 'applied' : 'failed', method: 'items', libraryRefusal: refusal };
   }
 
   // =====================================================

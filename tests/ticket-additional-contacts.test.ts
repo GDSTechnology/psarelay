@@ -65,6 +65,14 @@ describe('addTicketAdditionalContact', () => {
     expect(http.childCreate).not.toHaveBeenCalled();
   });
 
+  test("a contact of the ticket company's parent is allowed; a grandparent or an unrelated one is not", async () => {
+    const http = fakeHttp({ contacts: { 71: contact({ companyID: 9 }), 72: contact({ id: 72, companyID: 8 }) } });
+    const get = http.get.getMockImplementation()!;
+    http.get.mockImplementation(async (e: string, id: number) => (e === 'Companies' ? { id, parentCompanyID: 9 } : get(e, id)));
+    expect((await service(http).addTicketAdditionalContact(500, 71)).status).toBe('added');
+    expect(await service(http).addTicketAdditionalContact(500, 72)).toMatchObject({ status: 'refused', reason: 'company_mismatch' });
+  });
+
   test('company 0 (the tenant itself) matches company 0, not a missing company', async () => {
     const http = fakeHttp({ ticket: { ...TICKET, companyID: 0 }, contacts: { 71: contact({ companyID: 0 }), 72: contact({ id: 72, companyID: null }) } });
     expect((await service(http).addTicketAdditionalContact(500, 71)).status).toBe('added');

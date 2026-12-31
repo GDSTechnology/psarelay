@@ -1,7 +1,7 @@
 {
   "name": "@gdstechnology/psarelay",
   "version": "2.18.0",
-  "description": "PSArelay — Model Context Protocol server and automation platform for Kaseya Autotask PSA",
+  "description": "PSArelay — independent MCP server and automation platform for Autotask PSA, direct to the Autotask REST API",
   "main": "dist/entry.js",
   "bin": {
     "psarelay": "./dist/entry.js"

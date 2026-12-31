@@ -976,8 +976,27 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
     }
   },
   {
+    name: 'autotask_get_briefing',
+    description: 'Everything about ONE ticket, company, contact or device in one call, with needsAttention first. Use it for "brief me on this ticket", "catch me up", "tell me about this customer", "who is calling and what are they waiting on", "history of this laptop", and with part for "what is left on the checklist" / "who or which devices are on this ticket". Ticket: people, devices, checklist, time, notes people wrote, changes, contracts in force. Company: open tickets, contacts, contracts with services, devices. Contact / device: open tickets and those completed in the last 90 days. A section that could not be read is null and named in notRead. No prices unless includePrices. Read-only.',
+    annotations: { title: 'Briefing', readOnlyHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ticketNumber: { type: 'string', description: 'Ticket number, e.g. T20261005.0123. Give one of the five.' },
+        ticketID: { type: 'number' },
+        companyID: { type: 'number' },
+        contactID: { type: 'number' },
+        configurationItemID: { type: 'number', description: 'The device' },
+        part: { type: 'string', enum: ['all', 'checklist', 'people_and_devices'], description: 'Tickets only: read just one part (faster). Default all' },
+        notes: { type: 'number', description: 'Newest notes to include, 1 to 50 (default 10)' },
+        includePrices: { type: 'boolean', description: "Add the customer's unit price to contract services" }
+      },
+      required: []
+    }
+  },
+  {
     name: 'autotask_get_ticket_details',
-    description: 'Get full ticket details including notes, time entries, and custom fields. The result carries `ticketUrl` — a link that opens the ticket in the Autotask web UI; give it to the user when they want the full detail rather than pasting long notes into chat.',
+    description: 'Get the ticket record with custom fields, names and labels. For its notes, time, checklist and devices in one call use autotask_get_briefing. The result carries `ticketUrl` — a link that opens the ticket in the Autotask web UI; give it to the user when they want the full detail rather than pasting long notes into chat.',
     _meta: TICKET_CARD_META,
     inputSchema: {
       type: 'object',
@@ -1166,7 +1185,7 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
   },
   {
     name: 'autotask_add_ticket_configuration_item',
-    description: 'Link an additional configuration item to a ticket (creates a TicketAdditionalConfigurationItems association). Returns the new association id.',
+    description: 'Link another device (configuration item) to a ticket, besides its main one. Checked first, nothing written when refused: the device must be active and belong to the ticket\'s own company (not its parent), at most 100 per ticket. Already linked answers "already_there".',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1192,7 +1211,7 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        ticketID: { type: 'number', description: 'The parent ticket ID (for context/safety)' },
+        ticketID: { type: 'number', description: 'The ticket the link is on. When given, a link on another ticket is refused' },
         associationID: { type: 'number', description: 'The TicketAdditionalConfigurationItems association id to remove (from autotask_search_ticket_configuration_items)' }
       },
       required: ['associationID']
@@ -1212,12 +1231,12 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
   },
   {
     name: 'autotask_add_ticket_additional_contact',
-    description: 'Add a contact to a ticket\'s additional contacts. Safe to repeat: a contact already on the ticket answers "already_there" and nothing is written. Refuses (nothing written) a contact of another company than the ticket\'s, an inactive contact, the ticket\'s own Ticket Contact (Autotask would clear the Ticket Contact field — answers "already_ticket_contact"), and a 31st contact (Autotask allows 30). Reads the link back afterwards. Never creates a contact.',
+    description: 'Add a contact to a ticket\'s additional contacts. Safe to repeat: a contact already on the ticket answers "already_there" and nothing is written. Refuses (nothing written) a contact of another company than the ticket\'s or its parent company, an inactive contact, the ticket\'s own Ticket Contact (Autotask would clear the Ticket Contact field — answers "already_ticket_contact"), and a 31st contact (Autotask allows 30). Reads the link back afterwards. Never creates a contact.',
     inputSchema: {
       type: 'object',
       properties: {
         ticketID: { type: 'number', description: 'The ticket id' },
-        contactID: { type: 'number', description: 'The contact to add — must belong to the ticket\'s company and be active' }
+        contactID: { type: 'number', description: 'The contact to add — must belong to the ticket\'s company or its parent company, and be active' }
       },
       required: ['ticketID', 'contactID']
     },
@@ -3515,7 +3534,8 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
         isCompleted: {
           type: 'boolean',
           description: 'Whether the item starts in the completed state (default: false)'
-        }
+        },
+        isImportant: { type: 'boolean', description: 'Mark the item important' }
       },
       required: ['ticketId', 'itemName']
     }
@@ -3545,7 +3565,8 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
         position: {
           type: 'number',
           description: 'New ordering position for the item'
-        }
+        },
+        isImportant: { type: 'boolean', description: 'Mark the item important, or not' }
       },
       required: ['ticketId', 'itemId']
     }
@@ -3604,12 +3625,13 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
   },
   {
     name: 'autotask_apply_checklist_library_to_ticket',
-    description: 'Apply a checklist library to a ticket — expands the library\'s items into checklist items on the ticket (itemName / isImportant / position / knowledgebaseArticleID carried over). Autotask has no native apply endpoint, so this creates one TicketChecklistItem per library item. Each item is created independently; failures are reported per-item without aborting the rest.',
+    description: 'Apply a checklist library to a ticket: its items are added after those already there. Refused before anything is written: an inactive or empty library, and more than 40 items on the ticket in all (Autotask\'s limit). A library whose items are all on the ticket already answers "already_there"; repeat:true adds them again.',
     inputSchema: {
       type: 'object',
       properties: {
         ticketID: { type: 'number', description: 'The ticket to add the checklist items to' },
-        checklistLibraryID: { type: 'number', description: 'The checklist library to apply' }
+        checklistLibraryID: { type: 'number', description: 'The checklist library to apply' },
+        repeat: { type: 'boolean', description: 'Add the items again although they are already on the ticket (default false)' }
       },
       required: ['ticketID', 'checklistLibraryID']
     }
@@ -7607,7 +7629,7 @@ export const META_TOOLS = ['autotask_find_tools', 'autotask_run_lookup', 'autota
  */
 export const EVERYDAY_TOOLS = [
   'autotask_find_tools', 'autotask_run_lookup', 'autotask_execute_tool', 'autotask_whoami', 'autotask_report_gap',
-  'autotask_get_my_day', 'autotask_search_tickets', 'autotask_get_ticket_by_number', 'autotask_get_ticket_details', 'autotask_search_ticket_notes',
+  'autotask_get_my_day', 'autotask_get_briefing', 'autotask_search_tickets', 'autotask_get_ticket_by_number', 'autotask_get_ticket_details', 'autotask_search_ticket_notes',
   'autotask_create_ticket', 'autotask_update_ticket', 'autotask_add_ticket_update', 'autotask_start_work_on_ticket',
   'autotask_log_my_time', 'autotask_search_time_entries',
   'autotask_search_companies', 'autotask_get_company', 'autotask_search_contacts', 'autotask_get_contact', 'autotask_create_contact',
@@ -7636,7 +7658,7 @@ export const TOOL_CATEGORIES: Record<string, { description: string; tools: strin
   },
   tickets: {
     description: 'Search, create, update tickets and manage ticket notes, attachments, charges, audit history, and the notification e-mails Autotask sent',
-    tools: ['autotask_search_tickets', 'autotask_get_ticket_details', 'autotask_set_ticket_contract', 'autotask_get_ticket_by_number', 'autotask_get_ticket_change_history', 'autotask_get_ticket_email_context', 'autotask_create_ticket', 'autotask_update_ticket', 'autotask_start_work_on_ticket', 'autotask_add_ticket_update', 'autotask_move_ticket_to_company', 'autotask_find_ticket_by_external_id', 'autotask_search_ticket_configuration_items', 'autotask_add_ticket_configuration_item', 'autotask_remove_ticket_configuration_item', 'autotask_list_ticket_additional_contacts', 'autotask_add_ticket_additional_contact', 'autotask_remove_ticket_additional_contact', 'autotask_notify_ticket', 'autotask_get_ticket_note', 'autotask_search_ticket_notes', 'autotask_create_ticket_note', 'autotask_get_ticket_attachment', 'autotask_search_ticket_attachments', 'autotask_create_ticket_attachment', 'autotask_get_ticket_charge', 'autotask_search_ticket_charges', 'autotask_add_ticket_materials', 'autotask_create_ticket_charge', 'autotask_update_ticket_charge', 'autotask_delete_ticket_charge', 'autotask_get_ticket_history', 'autotask_search_ticket_history', 'autotask_search_notification_history', 'autotask_report_ticket_throughput', 'autotask_report_request_segmentation', 'autotask_search_checklist_libraries', 'autotask_get_checklist_library', 'autotask_apply_checklist_library_to_ticket', 'autotask_create_maintenance_ticket', 'autotask_search_ticket_checklist_items', 'autotask_create_ticket_checklist_item', 'autotask_update_ticket_checklist_item', 'autotask_delete_ticket_checklist_item']
+    tools: ['autotask_get_briefing', 'autotask_search_tickets', 'autotask_get_ticket_details', 'autotask_set_ticket_contract', 'autotask_get_ticket_by_number', 'autotask_get_ticket_change_history', 'autotask_get_ticket_email_context', 'autotask_create_ticket', 'autotask_update_ticket', 'autotask_start_work_on_ticket', 'autotask_add_ticket_update', 'autotask_move_ticket_to_company', 'autotask_find_ticket_by_external_id', 'autotask_search_ticket_configuration_items', 'autotask_add_ticket_configuration_item', 'autotask_remove_ticket_configuration_item', 'autotask_list_ticket_additional_contacts', 'autotask_add_ticket_additional_contact', 'autotask_remove_ticket_additional_contact', 'autotask_notify_ticket', 'autotask_get_ticket_note', 'autotask_search_ticket_notes', 'autotask_create_ticket_note', 'autotask_get_ticket_attachment', 'autotask_search_ticket_attachments', 'autotask_create_ticket_attachment', 'autotask_get_ticket_charge', 'autotask_search_ticket_charges', 'autotask_add_ticket_materials', 'autotask_create_ticket_charge', 'autotask_update_ticket_charge', 'autotask_delete_ticket_charge', 'autotask_get_ticket_history', 'autotask_search_ticket_history', 'autotask_search_notification_history', 'autotask_report_ticket_throughput', 'autotask_report_request_segmentation', 'autotask_search_checklist_libraries', 'autotask_get_checklist_library', 'autotask_apply_checklist_library_to_ticket', 'autotask_create_maintenance_ticket', 'autotask_search_ticket_checklist_items', 'autotask_create_ticket_checklist_item', 'autotask_update_ticket_checklist_item', 'autotask_delete_ticket_checklist_item']
   },
   projects: {
     description: 'Search and create projects, tasks, phases, project notes and project charges',

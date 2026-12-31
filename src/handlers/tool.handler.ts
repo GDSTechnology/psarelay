@@ -9,6 +9,7 @@ import { PicklistCache, PicklistValue } from '../services/picklist.cache.js';
 import { Logger } from '../utils/logger.js';
 import { formatCompactResponse, detectEntityType, COMPACT_SEARCH_TOOLS, PageMeta } from '../utils/response.formatter.js';
 import { PagedResult } from '../types/autotask.js';
+import { briefingMessage, getBriefing } from '../briefing/briefing.js';
 import { isAutomation, leanReply, toolListMode } from '../utils/connection-mode.js';
 import { changesText, MilestoneRefused } from '../utils/contract-milestone.js';
 import { searchTools } from '../utils/tool-search.js';
@@ -1992,6 +1993,11 @@ export class AutotaskToolHandler {
         await this.labelTickets(p.items as Array<Record<string, unknown>>);
         return paged(p, 'tickets');
       }],
+      ['autotask_get_briefing', async (a) => {
+        const num = (v: unknown) => (v == null || v === '' ? undefined : Number(v));
+        const r = await getBriefing(s, { ticketID: num(a.ticketID), ticketNumber: a.ticketNumber, companyID: num(a.companyID), contactID: num(a.contactID), configurationItemID: num(a.configurationItemID), part: a.part, notes: num(a.notes), includePrices: a.includePrices === true });
+        return { result: r, message: briefingMessage(r) };
+      }],
       ['autotask_get_ticket_details', async (a) => {
         const r = await s.getTicket(a.ticketID, a.fullDetails);
         // A plain-text "open in Autotask" link the model can hand the tech, so the
@@ -2125,11 +2131,11 @@ export class AutotaskToolHandler {
         return { result: r, message: `Found ${r.length} additional configuration item(s) on ${(await ticketRef(a.ticketID)).label}${r.length ? `: ${(await Promise.all((r as Array<Record<string, any>>).slice(0, 10).map((x) => nameOf('ci', x.configurationItemID, { bare: true })))).join(', ')}` : ''}` };
       }],
       ['autotask_add_ticket_configuration_item', async (a) => {
-        const id = await s.addTicketConfigurationItem(a.ticketID, a.configurationItemID);
-        return { result: id, message: `Linked ${await nameOf('ci', a.configurationItemID)} to ${(await ticketRef(a.ticketID)).label}.` };
+        const r = await s.addTicketConfigurationItem(Number(a.ticketID), Number(a.configurationItemID));
+        return { result: r, message: r.status === 'added' ? `Linked ${r.deviceName ? `"${r.deviceName}"` : 'the device'} to ${(await ticketRef(a.ticketID)).label}.` : `Not linked: ${r.detail}` };
       }],
       ['autotask_remove_ticket_configuration_item', async (a) => {
-        await s.removeTicketConfigurationItem(a.associationID);
+        await s.removeTicketConfigurationItem(Number(a.associationID), a.ticketID != null ? Number(a.ticketID) : undefined);
         return { result: a.associationID, message: 'Removed the configuration item from the ticket.' };
       }],
       // TicketAdditionalContacts (#266)
@@ -3805,7 +3811,8 @@ export class AutotaskToolHandler {
         const id = await s.createTicketChecklistItem(a.ticketId, {
           itemName: a.itemName,
           position: a.position,
-          isCompleted: a.isCompleted
+          isCompleted: a.isCompleted,
+          ...(a.isImportant !== undefined ? { isImportant: a.isImportant } : {})
         });
         return { result: id, message: `Added checklist item "${a.itemName ?? id}" to ${(await ticketRef(a.ticketID ?? a.ticketId)).label}.` };
       }],
@@ -3813,7 +3820,8 @@ export class AutotaskToolHandler {
         await s.updateTicketChecklistItem(a.ticketId, a.itemId, {
           itemName: a.itemName,
           isCompleted: a.isCompleted,
-          position: a.position
+          position: a.position,
+          ...(a.isImportant !== undefined ? { isImportant: a.isImportant } : {})
         });
         return { result: a.itemId, message: `Updated checklist item${a.itemName ? ` "${a.itemName}"` : ''}${a.isCompleted === true ? ' — done' : ''} on ${(await ticketRef(a.ticketId ?? a.ticketID)).label}.` };
       }],
@@ -3833,7 +3841,9 @@ export class AutotaskToolHandler {
         return { result: r, message: `Checklist library "${r.name ?? a.id}" with ${(r.items as any[])?.length ?? 0} item(s)` };
       }],
       ['autotask_apply_checklist_library_to_ticket', async (a) => {
-        const r = await s.applyChecklistLibraryToTicket(a.ticketID, a.checklistLibraryID);
+        const r = await s.applyChecklistLibraryToTicket(Number(a.ticketID), Number(a.checklistLibraryID), { repeat: a.repeat === true });
+        if (r.status === 'failed') throw new Error(`Autotask refused the checklist library (${r.libraryRefusal}) and every item: ${r.itemErrors[0]?.error}`);
+        if (r.status !== 'applied') return { result: r, message: `${r.status === 'unknown' ? 'Not certain' : 'Not applied'}: ${r.detail}` };
         const failed = r.itemErrors.length;
         return { result: r, message: `Applied ${await nameOf('checklistLibrary', a.checklistLibraryID)} to ${(await ticketRef(a.ticketID)).label}: created ${r.created.length} item(s)` + (failed ? `, ${failed} failed` : '') };
       }],

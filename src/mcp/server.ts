@@ -585,7 +585,7 @@ export class PsarelayServer {
     return `
 # PSArelay
 
-This server provides access to Kaseya Autotask PSA data and operations through the Model Context Protocol.
+PSArelay is GDS Technology's own MCP server for Autotask PSA. It works directly with the Autotask REST API and is not Kaseya's MCP server.
 
 ## Available Resources:
 - **autotask://companies/{id}** - Get company details by ID

@@ -3,8 +3,8 @@
   "name": "psarelay",
   "version": "2.2.3",
   "display_name": "PSArelay",
-  "description": "PSArelay — Kaseya Autotask PSA for AI assistants: tickets, time, projects, contracts, billing and reports",
-  "long_description": "Provides AI assistants with structured access to your Kaseya Autotask PSA data. Search and manage companies, contacts, tickets, time entries, and more through the Model Context Protocol. Features intelligent caching, ID-to-name resolution, and comprehensive error handling.",
+  "description": "PSArelay — Autotask PSA for AI assistants, direct to the Autotask REST API: tickets, time, projects, contracts, billing and reports",
+  "long_description": "Provides AI assistants with structured access to your Autotask PSA data, directly through the Autotask REST API. An independent product of GDS Technology, not Kaseya's MCP server. Search and manage companies, contacts, tickets, time entries, and more through the Model Context Protocol. Features intelligent caching, ID-to-name resolution, and comprehensive error handling.",
   "author": {
     "name": "GDS Technology",
     "url": "https://github.com/GDSTechnology/psarelay"

@@ -13,6 +13,26 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
+## Unreleased — One-call briefings; ticket devices and checklists done Autotask's way
+
+PSArelay works directly with the Autotask REST API. It doesn't use or connect to Kaseya's MCP server. The briefing and some of the checks
+below follow ideas from Kaseya's Apache-2.0 skills (credited in NOTICE); the code is our own.
+
+- **`autotask_get_briefing`** (new, also in the short tool list): everything about one ticket, company, contact or device in one call, with
+  what needs attention first (overdue, nobody assigned, open checklist items, no contract in force, a recurring fault, an ended warranty).
+  `part` reads just a ticket's checklist, or its people and devices. A section that can't be read is named, never shown as "none".
+  Contract services show the units of this period; prices only with `includePrices`.
+- **Linking and unlinking extra devices on a ticket is fixed.** Both used a route that only reads; they are now written under the ticket. The
+  device is checked first: active, of the ticket's own company, not there already, at most 100. No one had used it in production.
+- **Checklist libraries use Autotask's own apply**, which adds all items at once. Checked first: inactive or empty library, more than 40
+  items on the ticket, or a library that is already there (`repeat: true` adds it again). If Autotask refuses it and nothing was added,
+  items are added one by one as before.
+- **A contact of the parent company can be an additional contact** on a ticket. PSArelay refused it.
+- **Checklist items can be marked important** when they are created or updated.
+- **The docs, app descriptions and server instructions say what PSArelay is:** GDS Technology's own MCP server, direct to the Autotask REST
+  API. Tool counts are current, and the sample `AUTOTASK_API_URL` in `docker-compose.yml` is a REST address (it was the old SOAP one).
+  They also say who it is for, MSPs and IT professionals, and that connectors for other PSA platforms are being evaluated.
+
 ## v6.56.0 — 2026-12-31 — Open issues: project builds, Postgres restarts, statement-of-work sources
 
 - **Building a new project from a plan works again (#287).** The project type was sent as `type`; Autotask's field is `projectType`, so

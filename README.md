@@ -5,13 +5,20 @@
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.24-brightgreen.svg)](https://nodejs.org/)
 
-**Your Autotask, relayed to AI and automation — safely.**
+**The MCP server for MSPs and IT professionals: your PSA, relayed to AI and automation — safely.**
 
-PSArelay is a [Model Context Protocol](https://modelcontextprotocol.io/) server and automation platform for Kaseya Autotask PSA. ChatGPT, Claude,
-n8n and any other MCP client get **~340 tools** across tickets, time, projects, contracts, billing, CRM and
+PSArelay is a [Model Context Protocol](https://modelcontextprotocol.io/) server and automation platform for Autotask PSA. ChatGPT, Claude,
+n8n and any other MCP client get **more than 360 tools** across tickets, time, projects, contracts, billing, CRM and
 reporting — plus the parts that make it safe to run against a live tenant: a Postgres mirror that answers
 most reads without touching Autotask, change plans that a person approves by hash, paced bulk jobs, tenant-wide
 throttling and a web portal.
+
+**Direct to the Autotask REST API.** PSArelay is GDS Technology's own MCP server. It reads and writes Autotask only through the
+REST API, with an API user you control. It doesn't use, need or connect to Kaseya's MCP server.
+
+**Autotask today, other PSAs under evaluation.** PSArelay is built for MSPs and IT professionals. Autotask PSA is the one platform it
+supports now; we're evaluating connectors for others. Tell us which PSA you use in
+[GitHub Issues](https://github.com/GDSTechnology/psarelay/issues).
 
 **Free to self-host** (AGPL-3.0), or **let us host it** for you — the same model MSPs know from CIPP.
 
@@ -44,22 +51,22 @@ Claude), hardened against real tenant data.
 
 | Area | Highlights |
 |---|---|
-| **Tickets & service desk** (43) | Search, create, update (partial `PATCH` — never blanks fields), additional contacts, notes, e-mail a note to the contact and tagged people from any chat (`notify_ticket`, [docs/NOTIFICATIONS.md](docs/NOTIFICATIONS.md)), attachments and the originating email, charges, checklists, ticket history and who-changed-what, `get_ticket_by_number`, move a ticket to another company with its routing in one write, an interactive ticket card in MCP Apps hosts. |
-| **Time & billing** (26) | Time entries (incl. bulk and "log my time"), billing items approve-and-post, expense reports, timesheet-lock aware errors, `my_day`. |
-| **Calendar & appointments** (7) | Book, move and cancel appointments in local time (stored in UTC, answered in both), overlap checks against other appointments and service calls, rerun-safe booking, free time across up to 10 people for finding a meeting slot, and "schedule a sales follow-up" on an opportunity or contact. |
-| **Projects** (57) | Projects, phases, tasks, predecessors, notes, project charges; generate a labour plan and build a project from it (resources, dates and notes included; resumable), or clone an existing project. |
-| **Contracts & financial** (51) | Contracts, services, bundles, adjustments, charges, contract terms (prepaid blocks, block-hour factors, role rates and costs, exclusions, retainers, ticket purchases), quotes, opportunities (incl. close won / lost with the delivery project, and a sales-cycle check of opportunity → quote → contract / project links with a dry-run repair), invoices — including the contract writes the API makes awkward (adjustments verified by effect). |
-| **Commerce** (3) | Sell through Autotask: an offering catalog (recurring plans and add-ons per user, one-time services), quotes, and orders that set up company, users, contract, services, delivery ticket and charges in one approved plan — then track each order to its invoice and payment. → [COMMERCE](docs/COMMERCE.md) |
-| **Vendor billing reconciliation** (21) | Import vendor invoices (Pax8 first), map them to contracts, find what isn't billed / billed wrong / priced under cost, a pricing policy (retail uplift with a margin floor), pre-invoice checks, customer price-change notices, and change plans that fix it. → [VENDOR_BILLING](docs/VENDOR_BILLING.md) |
-| **Companies & contacts** (23) | Search / create / update with name guards (no "Gmail" or "Hi John" companies), company locations / sites, duplicate finders, a **safe merge** workflow (ID-only plans of Autotask UI steps, verified afterwards) and **bulk cleanup** of placeholder companies and junk contacts. → [MERGE](docs/MERGE.md) |
-| **Reports** (26) | Unbilled work / revenue leakage, block-hour usage, contract labour by month (covered vs excluded, block-hour factors, burn and forecast), SLA compliance, ticket throughput, project P&L, contract recurring revenue, time-entry compliance, activity without time, inventory reorder / stale stock. |
-| **Audit & activity** (10) | A ticket-history index, an activity feed, resource daily audits; actors classified as person / integration / system so automation is never mistaken for a technician. |
-| **Products & catalog** (33) | Products, services, bundles; duplicate products, catalog standardisation plans; inventory fulfillment of charges — which stocked items belong to each charge, and a purchasing-backlog reconciliation (ready to deliver / on order / from stock / needs purchase / non-stock; read-only). → [INVENTORY-FULFILLMENT](docs/INVENTORY-FULFILLMENT.md) |
-| **Service calls, to-dos, CIs, resources** (36) | Dispatching, company to-dos, configuration items with entitlement, resources and roles. |
-| **Webhooks** (7) | Create and manage Autotask outbound webhooks; signed delivery to n8n. → [N8N_WEBHOOKS](docs/N8N_WEBHOOKS.md) |
+| **Tickets & service desk** | Search, create, update (partial `PATCH` — never blanks fields), additional contacts, notes, e-mail a note to the contact and tagged people from any chat (`notify_ticket`, [docs/NOTIFICATIONS.md](docs/NOTIFICATIONS.md)), attachments and the originating email, charges, checklists, ticket history and who-changed-what, `get_ticket_by_number`, move a ticket to another company with its routing in one write, an interactive ticket card in MCP Apps hosts. |
+| **Time & billing** | Time entries (incl. bulk and "log my time"), billing items approve-and-post, expense reports, timesheet-lock aware errors, `my_day`. |
+| **Calendar & appointments** | Book, move and cancel appointments in local time (stored in UTC, answered in both), overlap checks against other appointments and service calls, rerun-safe booking, free time across up to 10 people for finding a meeting slot, and "schedule a sales follow-up" on an opportunity or contact. |
+| **Projects** | Projects, phases, tasks, predecessors, notes, project charges; generate a labour plan and build a project from it (resources, dates and notes included; resumable), or clone an existing project. |
+| **Contracts & financial** | Contracts, services, bundles, adjustments, charges, contract terms (prepaid blocks, block-hour factors, role rates and costs, exclusions, retainers, ticket purchases), quotes, opportunities (incl. close won / lost with the delivery project, and a sales-cycle check of opportunity → quote → contract / project links with a dry-run repair), invoices — including the contract writes the API makes awkward (adjustments verified by effect). |
+| **Commerce** | Sell through Autotask: an offering catalog (recurring plans and add-ons per user, one-time services), quotes, and orders that set up company, users, contract, services, delivery ticket and charges in one approved plan — then track each order to its invoice and payment. → [COMMERCE](docs/COMMERCE.md) |
+| **Vendor billing reconciliation** | Import vendor invoices (Pax8 first), map them to contracts, find what isn't billed / billed wrong / priced under cost, a pricing policy (retail uplift with a margin floor), pre-invoice checks, customer price-change notices, and change plans that fix it. → [VENDOR_BILLING](docs/VENDOR_BILLING.md) |
+| **Companies & contacts** | Search / create / update with name guards (no "Gmail" or "Hi John" companies), company locations / sites, duplicate finders, a **safe merge** workflow (ID-only plans of Autotask UI steps, verified afterwards) and **bulk cleanup** of placeholder companies and junk contacts. → [MERGE](docs/MERGE.md) |
+| **Reports** | Unbilled work / revenue leakage, block-hour usage, contract labour by month (covered vs excluded, block-hour factors, burn and forecast), SLA compliance, ticket throughput, project P&L, contract recurring revenue, time-entry compliance, activity without time, inventory reorder / stale stock. |
+| **Audit & activity** | A ticket-history index, an activity feed, resource daily audits; actors classified as person / integration / system so automation is never mistaken for a technician. |
+| **Products & catalog** | Products, services, bundles; duplicate products, catalog standardisation plans; inventory fulfillment of charges — which stocked items belong to each charge, and a purchasing-backlog reconciliation (ready to deliver / on order / from stock / needs purchase / non-stock; read-only). → [INVENTORY-FULFILLMENT](docs/INVENTORY-FULFILLMENT.md) |
+| **Service calls, to-dos, CIs, resources** | Dispatching, company to-dos, configuration items with entitlement, resources and roles. |
+| **Webhooks** | Create and manage Autotask outbound webhooks; signed delivery to n8n. → [N8N_WEBHOOKS](docs/N8N_WEBHOOKS.md) |
 | **Platform** | Postgres mirror tools (`shadow_query`, `shadow_aggregate` — 0 Autotask calls), `get_backpressure` for dispatchers, `report_gap` (agents report what's missing), `execute_tool` / `list_category_tools` for clients with a stale tool list. |
 
-Counts are tools per area; the exact list is in [`src/handlers/tool.definitions.ts`](src/handlers/tool.definitions.ts).
+The exact list is in [`src/handlers/tool.definitions.ts`](src/handlers/tool.definitions.ts).
 
 ## How it fits together
 
@@ -71,7 +78,7 @@ flowchart LR
     N8N[n8n / cron]
   end
   subgraph MCP[PSArelay server]
-    T[~340 tools<br/>+ safety gates]
+    T[360+ tools<br/>+ safety gates]
     W[Bulk-job worker]
     C[Admin console]
   end
@@ -275,3 +282,5 @@ those changes with its users. Portions from the original project remain availabl
 ([LICENSES/Apache-2.0.txt](LICENSES/Apache-2.0.txt)); releases up to v3.87.x were Apache-2.0. Details in [NOTICE](NOTICE).
 Contributions are accepted under the [CLA](CLA.md), which also lets us offer PSArelay as a hosted service.
 Issues and ideas: [GitHub Issues](https://github.com/GDSTechnology/psarelay/issues).
+
+PSArelay is an independent product of GDS Technology. Autotask is a trademark of Kaseya; PSArelay is not affiliated with or endorsed by Kaseya.
