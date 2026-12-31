@@ -57,6 +57,11 @@ describe('link milestones to a task', () => {
     expect((await link(w, { taskID: null, milestoneIDs: [11, 12] })).status).toBe('linked');
     expect([w.on(1), w.on(2)]).toEqual([[], [112]]);
   });
+  test('taking the first of two marks on a line leaves no stray space', async () => {
+    const w = world(); w.tasks[1]!.description = 'Text\n\n[MILESTONE-ID:11] [MILESTONE-ID:12]\n  - indented';
+    await link(w, { taskID: 1 });
+    expect(w.tasks[1]!.description).toBe('Text\n\n[MILESTONE-ID:12]\n  - indented');
+  });
   test.each([
     ['a completed task', {}, { taskID: 3 }, /already complete/], ['a task of another project', {}, { taskID: 8 }, /not on this project/],
     ['a milestone of another contract', {}, { milestoneIDs: [99] }, /not on the project's contract/], ['released already', { status: 2 }, {}, /already Ready to Bill/],
@@ -114,6 +119,12 @@ describe('through the tools', () => {
     expect(w.s.updateTask).not.toHaveBeenCalled();
     expect(await text('autotask_link_milestone_to_task', { ...a, dryRun: false, confirm: true })).toMatch(/Linked on Site/);
     expect(await text('autotask_link_milestone_to_task', { projectID: 9, milestoneIDs: [11] })).toMatch(/unlink: true/);
+  });
+  test('unlinking says so', async () => {
+    const { text } = make(), a = { projectID: 9, unlink: true, milestoneIDs: [11] };
+    expect(await text('autotask_link_milestone_to_task', a)).toMatch(/no longer be released/);
+    expect(await text('autotask_link_milestone_to_task', { ...a, dryRun: false, confirm: true })).toMatch(/Unlinked on Site/);
+    expect(await text('autotask_link_milestone_to_task', { ...a, dryRun: true })).toMatch(/no task carries it/);
   });
   test('complete_task and update_task to Complete both warn; another update does not look', async () => {
     expect(await make({ web: { 112: 2 } }).text('autotask_complete_task', { id: 2, projectID: 9 })).toMatch(/complete\. WARNING/);

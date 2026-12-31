@@ -12,6 +12,8 @@ Workflow defaults (commits, changelog, memory) come from the global `~/.claude/C
   statuses before and after. Setting one back to In Progress works: `PATCH /Contracts/{id}/Milestones` (first live update).
 - PSArelay's own link is `[MILESTONE-ID:n]` (`src/projects/links.ts`); every tool that completes a task must go through
   `withMilestoneCheck`, which reports the milestones the hidden link moved.
+- **A task start or end on a weekend is moved to Monday on create, and the project's end follows** (live, 2026-12-31): not a time zone bug.
+- Fixed Price contracts (type 3) require `estimatedHours` (0 is fine). `Tasks.isTaskBillable` is read-only and reads false under one.
 - Project tasks can't be deleted (`canDelete: false`): retire one by completing it, after the check above.
 
 - **Project billing** (`src/projects`, docs/PROJECTS.md): no webhook exists for project tasks, so a completed review is found in the

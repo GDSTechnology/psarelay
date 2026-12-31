@@ -20,6 +20,8 @@ the quote and are never guessed. The plan then goes to `autotask_build_project_f
   as available. Items to set up at the office and items the customer sends become lines on "Receive and stage equipment".
 - **A block that isn't in the job** is skipped, and what followed it waits for what it waited for.
 - **No numbers in titles.** Autotask numbers tasks itself, so a typed "1.1" is dropped.
+- **Weekend dates.** Autotask moves a task date on a weekend to Monday. A task without dates takes the project's, ending on the Friday
+  before if the project ends on a weekend.
 - **Prices are refused** in task text, because technicians read it.
 
 ## Where it stands

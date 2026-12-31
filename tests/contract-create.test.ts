@@ -29,6 +29,13 @@ test('a recurring contract gets setupFee 0 and any other type estimatedRevenue 0
   expect(create).toHaveBeenCalledTimes(4);
 });
 
+test('a fixed price contract gets estimated hours and cost 0 when none are given; given hours are kept', async () => {
+  const create = jest.fn(async () => 9), s = service({ create });
+  await s.createContract({ contractType: 3, timeReportingRequiresStartAndStopTimes: 0 } as any);
+  await s.createContract({ contractType: 3, timeReportingRequiresStartAndStopTimes: 0, estimatedHours: 92 } as any);
+  expect(create.mock.calls.map((c: any[]) => c[1])).toEqual([0, 92].map((estimatedHours) => ({ contractType: 3, timeReportingRequiresStartAndStopTimes: 0, estimatedRevenue: 0, estimatedCost: 0, estimatedHours })));
+});
+
 describe('createContractService', () => {
   const ARGS = { contractID: 5, serviceID: 125, unitPrice: 190, unitCost: 140, invoiceDescription: 'Kiosks', effectiveDate: '2026-12-01' };
   const RUNNING = { id: 5, contractName: 'Managed', contractType: 7, status: 1, startDate: '2024-01-01T00:00:00Z', endDate: '2027-12-31T00:00:00Z' };
