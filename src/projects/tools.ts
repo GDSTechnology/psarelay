@@ -3,6 +3,7 @@
 import type { AutotaskService } from '../services/autotask.service.js';
 import type { CallerContext } from '../types/context.js';
 import { planFromBlocks, type ItemInput, type ProjectBlocksInput } from './blocks.js';
+import { linkMilestones } from './links.js';
 import { projectProgress } from './progress.js';
 import { billingReleaseOn, releaseProjectBilling } from './release.js';
 import { milestoneIds } from './tags.js';
@@ -63,6 +64,20 @@ export function projectModuleHandlers(s: AutotaskService): Array<[string, H]> {
         ...r.warnings,
       ];
       return { result: r, message: parts.filter(Boolean).join('\n') };
+    }],
+    ['autotask_link_milestone_to_task', async (a) => {
+      if (a.taskID == null && a.unlink !== true) return { result: { status: 'refused' }, message: 'Give the task that releases the milestone, or unlink: true to remove the link. Nothing was changed.' };
+      if (a.taskID != null && a.unlink === true) return { result: { status: 'refused' }, message: 'Give a task or unlink: true, not both. Nothing was changed.' };
+      const r = await linkMilestones(s, { projectID: Number(a.projectID), taskID: a.unlink === true ? null : Number(a.taskID), milestoneIDs: a.milestoneIDs ?? [], dryRun: a.dryRun !== false });
+      const to = r.task ? `"${r.task.title}"` : 'no task';
+      const rows = r.milestones.map((m) => `- "${m.title}" ${money(m.amount)}${m.dateDue ? `, due ${m.dateDue}` : ''}: ${m.from.length ? `${m.from.map((t) => `"${t}"`).join(', ')} → ` : ''}${to}`).join('\n');
+      const web = '\nAutotask\'s own link ("Phase or Task" on the contract\'s milestone list) is separate: the API can\'t read or change it. If one is set there, it still releases billing when that task is completed.';
+      const head = r.status === 'refused' ? `Not linked: ${r.problems.join(' ')} Nothing was changed.`
+        : r.status === 'unchanged' ? `No change on ${r.project.name}: already linked like this.\n${rows}`
+        : r.status === 'dry_run' ? `DRY RUN (nothing written). On ${r.project.name}, completing the task on the right would release:\n${rows}${web}\nShow this to the user; after they approve, call again with dryRun:false and confirm:true.`
+        : r.status === 'linked' ? `Linked on ${r.project.name}:\n${rows}${web}`
+        : `${r.status === 'partial' ? 'Only partly linked' : 'Not linked'} on ${r.project.name}: ${r.failed.map((f) => `"${f.task}": ${f.error}`).join('; ')}. Run it again: it finishes what is left.`;
+      return { result: r, message: head };
     }],
     ['autotask_release_project_billing', async (a) => {
       const r = await releaseProjectBilling(s, { projectID: Number(a.projectID), taskID: a.taskID != null ? Number(a.taskID) : undefined, allowMissingPhotos: a.allowMissingPhotos === true, dryRun: a.dryRun !== false });

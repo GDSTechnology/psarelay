@@ -6,6 +6,14 @@ Workflow defaults (commits, changelog, memory) come from the global `~/.claude/C
 ## Learnings
 ## Learnings - 2026-12-30
 
+- **Autotask can link a contract milestone to a phase or task itself, and completing that task moves the milestone to Ready to Bill**
+  (live). The link is set on the website and is NOT in the API (no field on ContractMilestones, Tasks or Phases). So before completing,
+  merging or reusing project tasks, have a person check the contract's Milestones list ("Phase or Task" column), and read the milestone
+  statuses before and after. Setting one back to In Progress works: `PATCH /Contracts/{id}/Milestones` (first live update).
+- PSArelay's own link is `[MILESTONE-ID:n]` (`src/projects/links.ts`); every tool that completes a task must go through
+  `withMilestoneCheck`, which reports the milestones the hidden link moved.
+- Project tasks can't be deleted (`canDelete: false`): retire one by completing it, after the check above.
+
 - **Project billing** (`src/projects`, docs/PROJECTS.md): no webhook exists for project tasks, so a completed review is found in the
   mirror. The links live in task descriptions (`[MILESTONE-ID:n]`, `[WAITS-FOR-PAYMENT:n]`, `[ON-SITE]`): never strip them. The way to a
   payment is `ContractMilestones` → `BillingItems.milestoneID` → `Invoices.paidDate`, which can be in the future (not paid yet).

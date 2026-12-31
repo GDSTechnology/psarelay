@@ -65,6 +65,11 @@ describe('plan from blocks', () => {
       expect(Object.keys(p).filter((x) => !up(x))).toEqual([]);
     }
   });
+  test('numbers typed into a title are dropped; quantities stay', () => {
+    const r = planFromBlocks({ ...office(), blocks: { ...office().blocks, cabling: { hours: 24, title: '3.1 Cable rough-in' }, cameras: { hours: 12, title: '6 cameras' } } });
+    expect(r.tasks.map((t) => t.task)).toEqual(expect.arrayContaining(['Cable rough-in', '6 cameras']));
+    expect(r.tasks.filter((t) => /^\d+\./.test(t.task))).toEqual([]);
+  });
   test('missing facts become questions, never guesses', () => {
     const r = planFromBlocks({ name: 'x', blocks: { cabling: {} }, draws: [{ name: 'Draw 1', releasedBy: ['cabling'] }] });
     expect(r.status).toBe('needs_input');

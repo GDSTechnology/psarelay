@@ -19,6 +19,7 @@ the quote and are never guessed. The plan then goes to `autotask_build_project_f
 - **Items** come from the equipment ticket (`ticketID`): in stock and free, or to order. Stock held for another job never counts
   as available. Items to set up at the office and items the customer sends become lines on "Receive and stage equipment".
 - **A block that isn't in the job** is skipped, and what followed it waits for what it waited for.
+- **No numbers in titles.** Autotask numbers tasks itself, so a typed "1.1" is dropped.
 - **Prices are refused** in task text, because technicians read it.
 
 ## Where it stands
@@ -49,3 +50,16 @@ Accounting still approves and posts in Autotask. There are two ways to release:
 | `[MILESTONE-ID:123]` | Completing this task releases that milestone |
 | `[WAITS-FOR-PAYMENT:123]` | This task is done when that milestone's invoice is paid. A person completes it |
 | `[ON-SITE]` | Photos are expected for every day time is logged |
+
+## Linking a milestone to a task
+
+`autotask_link_milestone_to_task` links contract milestones to the task that releases them, moves them to another task, or removes
+the link (`unlink`). It works through the API, by keeping `[MILESTONE-ID:123]` in the task's description, and takes the milestone off
+every other task. A dry run comes first. It refuses a completed task, a milestone of another contract, and one that is no longer In
+Progress.
+
+On Autotask's website a milestone can also be linked to a phase or task ("Phase or Task" on the contract's milestone list). The API
+can't show or change that link, and it still releases billing when that task is completed. Point both links at the same task.
+
+When a task is completed through PSArelay, the contract's milestones are read before and after. The answer names each one Autotask
+moved to Ready to Bill, with a warning if the task doesn't carry it. A task completed on the website isn't checked.

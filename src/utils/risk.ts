@@ -23,6 +23,7 @@ export const FINANCIAL_TOOLS = new Set<string>([
   'autotask_adjust_contract_service_price', // dry-run first; the write needs confirm:true
   'autotask_create_contract_milestone',
   'autotask_update_contract_milestone',
+  'autotask_link_milestone_to_task', // dry-run first; the write needs confirm:true
   'autotask_release_project_billing', // dry-run first; the write needs confirm:true
   'autotask_create_contract_term', // dry-run first; the write needs confirm:true
   'autotask_update_contract_term',

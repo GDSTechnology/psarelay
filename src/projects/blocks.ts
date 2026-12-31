@@ -56,6 +56,8 @@ export interface ProjectBlocksResult {
 
 const PRICE = /(?:\$|USD\s?)\s?\d/i;
 const list = (a: string[]): string => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}`);
+/** Autotask numbers tasks itself: a number typed into the title ("1.1 Order equipment") would clash with it. */
+const unnumbered = (title: string): string => title.replace(/^\s*\d+(?:\.\d+)+[.):]?\s+/, '').trim();
 const checks = (lines: string[]): string => lines.map((l) => `- [ ] ${l}`).join('\n');
 
 /** The if/then rules for items, as checklist lines: one line per kind, never one task per item. */
@@ -90,7 +92,8 @@ export function planFromBlocks(input: ProjectBlocksInput): ProjectBlocksResult {
   if (!has.size) problems.push('Give at least one work block.');
 
   const tasks: PlanTask[] = [], after = new Map<string, string[]>(), releases = new Map<string, string[]>();
-  const add = (ref: Ref, phase: keyof typeof PHASES, title: string, role: string, lines: string[], preds: string[], o: { hours?: number | undefined; needHours?: boolean; onSite?: boolean | undefined; tags?: string[] } = {}) => {
+  const add = (ref: Ref, phase: keyof typeof PHASES, rawTitle: string, role: string, lines: string[], preds: string[], o: { hours?: number | undefined; needHours?: boolean; onSite?: boolean | undefined; tags?: string[] } = {}) => {
+    const title = unnumbered(rawTitle);
     const bad = o.hours != null && !(Number.isFinite(Number(o.hours)) && Number(o.hours) >= 0);
     if (bad) problems.push(`Hours for "${title}" must be 0 or more.`);
     else if (o.needHours && o.hours == null) questions.push(`How many hours does the quote give for "${title}"?`);
@@ -133,7 +136,7 @@ export function planFromBlocks(input: ProjectBlocksInput): ProjectBlocksResult {
 
   let n = 0;
   for (const r of reviews.values()) {
-    const names = r.blocks.filter((k) => has.has(k)).map((k) => (given[k]?.title ?? BLOCKS[k].title).toLowerCase());
+    const names = r.blocks.filter((k) => has.has(k)).map((k) => unnumbered(given[k]?.title ?? BLOCKS[k].title).toLowerCase());
     add(r.ref, 'admin', `Review: ${list(names)}`, 'Reviewer', ['Is the work done?', 'Are there photos for every day on site?', 'Is any damage noted, and does someone own it?', `Yes to all: complete this task. That releases ${list(r.draws.map((d) => `"${d.name}"`))} for billing`], resolve(r.blocks), { tags: tagsOf(r.draws) });
     releases.set(r.ref, r.draws.map((d) => d.name));
   }

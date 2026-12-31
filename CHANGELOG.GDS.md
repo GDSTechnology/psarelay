@@ -13,6 +13,18 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
+## v6.55.0 — 2026-12-30 — Link milestones to tasks through the API
+
+- **New: `autotask_link_milestone_to_task`.** Links contract milestones to the project task that releases them, moves them to another
+  task, or unlinks them. Autotask's API can't show or set the link on its website, so the link is the `[MILESTONE-ID:n]` mark on the
+  task. Dry run first.
+- **Completing a task says which milestones Autotask moved to Ready to Bill** (`autotask_complete_task`, `autotask_update_task`,
+  `autotask_close_meeting_task`), and warns when the task doesn't carry that milestone: it is linked on Autotask's website.
+- Docs: milestones linked on Autotask's website, and what to check before merging or completing tasks. The low voltage template
+  refers to tasks by name.
+- `autotask_plan_project` drops numbers typed into titles ("1.1 Order equipment"), because Autotask numbers tasks itself. The build and
+  extend tools now say so too.
+
 ## v6.54.0 — 2026-12-30 — Projects from blocks; a completed review releases the billing
 
 - **New: `autotask_plan_project`.** Plans a low voltage project from the quote's hours and payment draws: one task per block of
