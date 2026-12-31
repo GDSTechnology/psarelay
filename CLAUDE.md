@@ -4,6 +4,20 @@ Task management: Task Master (`task-master` CLI; config in `.taskmaster/`).
 Workflow defaults (commits, changelog, memory) come from the global `~/.claude/CLAUDE.md`.
 
 ## Learnings
+## Learnings - 2026-12-31
+
+- **Kaseya's own Autotask MCP** (github.com/kaseya/mcp-servers, pre-release): 11 general tools, no impersonation. Docs and skills are Apache-2.0;
+  the `.mcpb` bundle and scripts are proprietary, and the terms bar using the connector to develop a competing product: read only the docs
+  and skills, never copy or open the rest. Say it the same way everywhere: PSArelay is GDS Technology's own MCP server, direct to the
+  Autotask REST API; it doesn't use or connect to Kaseya's MCP server. Write "Autotask PSA", not "Kaseya Autotask PSA".
+- **Positioning** (user, 2026-12-31): an MCP server for MSPs and IT professionals. Autotask is supported today; connectors for other PSAs are
+  only being EVALUATED: say so, never name or date a platform until one ships.
+- **A checklist library has a native apply**: `POST /Tickets/{id}/ChecklistLibraries` (Swagger; returns no id, a repeat adds every item
+  again). Limits per ticket: 40 checklist items, 30 additional contacts, 100 additional devices. Not yet run live.
+- An additional contact may be of the ticket's company **or its parent**; an additional device only of the ticket's own company. Autotask's
+  refusal of a device names the ticket and device ids the wrong way round.
+- `TicketAdditionalConfigurationItems` is written under the ticket (`/Tickets/{id}/AdditionalConfigurationItems`); the top level only reads.
+
 ## Learnings - 2026-12-30
 
 - **Autotask can link a contract milestone to a phase or task itself, and completing that task moves the milestone to Ready to Bill**
@@ -27,7 +41,7 @@ Workflow defaults (commits, changelog, memory) come from the global `~/.claude/C
   successor owns the link, checked live), `/Tasks/{id}/SecondaryResources` (`roleID` required), `/Projects/{id}/Phases`. Top-level
   writes are a 404. Check `paths` in the public Swagger before adding a write. Still on routes the Swagger doesn't list: deletes of
   service call tickets / tasks / resources, `ExpenseItems`, `QuoteItems` updates, `InventoryStockedItemsAdd` / `Remove`,
-  `TicketAdditionalConfigurationItems`, `CompanySiteConfigurations`, task deletes.
+  `CompanySiteConfigurations`, task deletes.
 - Field definitions for project tasks are under `Tasks`; `ProjectTasks` is a 404. Task status ids differ from project status ids.
 - `unpdf` is pinned and loaded with `require` (ESM, types only through `exports`); jest injects a fake reader, so check a real PDF
   against `dist` after upgrading it.

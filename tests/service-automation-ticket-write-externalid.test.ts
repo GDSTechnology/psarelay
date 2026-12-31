@@ -52,21 +52,6 @@ describe('TicketAdditionalConfigurationItems (§8)', () => {
       expect.anything()
     );
   });
-
-  test('addTicketConfigurationItem creates {ticketID, configurationItemID}', async () => {
-    const create = jest.fn().mockResolvedValue(555);
-    const svc = withHttp({ create });
-    const id = await svc.addTicketConfigurationItem(19502, 100);
-    expect(id).toBe(555);
-    expect(create).toHaveBeenCalledWith('TicketAdditionalConfigurationItems', { ticketID: 19502, configurationItemID: 100 });
-  });
-
-  test('removeTicketConfigurationItem deletes by association id', async () => {
-    const del = jest.fn().mockResolvedValue(undefined);
-    const svc = withHttp({ delete: del });
-    await svc.removeTicketConfigurationItem(555);
-    expect(del).toHaveBeenCalledWith('TicketAdditionalConfigurationItems', 555);
-  });
 });
 
 describe('createTicketWithConfigurationItems convenience (§7/§12)', () => {
@@ -74,7 +59,7 @@ describe('createTicketWithConfigurationItems convenience (§7/§12)', () => {
     const svc = withHttp({});
     jest.spyOn(svc, 'createTicket').mockResolvedValue(19502);
     const add = jest.spyOn(svc, 'addTicketConfigurationItem')
-      .mockResolvedValueOnce(1)
+      .mockResolvedValueOnce({ status: 'added', associationID: 1 })
       .mockRejectedValueOnce(new Error('CI 200 not in company'));
     jest.spyOn(svc, 'getTicket').mockResolvedValue({ id: 19502, title: 'Maint' } as any);
     jest.spyOn(svc, 'searchTicketConfigurationItems').mockResolvedValue([{ id: 1, ticketID: 19502, configurationItemID: 100 }]);
@@ -135,7 +120,7 @@ describe('remove_ticket_configuration_item is confirmation-gated (destructive)',
     const spy = jest.spyOn(service, 'removeTicketConfigurationItem').mockResolvedValue(undefined);
     const handler = new AutotaskToolHandler(service, logger);
     await handler.callTool('autotask_remove_ticket_configuration_item', { associationID: 555, confirm: true });
-    expect(spy).toHaveBeenCalledWith(555);
+    expect(spy).toHaveBeenCalledWith(555, undefined);
   });
 });
 

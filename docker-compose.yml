@@ -95,6 +95,6 @@ volumes:
 # AUTOTASK_USERNAME=your-api-user@example.com
 # AUTOTASK_SECRET=your-secret-key
 # AUTOTASK_INTEGRATION_CODE=your-integration-code
-# AUTOTASK_API_URL=https://webservices.autotask.net/atservices/1.6/atws.asmx
+# AUTOTASK_API_URL=https://webservices3.autotask.net/ATServicesRest/
 # LOG_LEVEL=info
 # LOG_FORMAT=json 

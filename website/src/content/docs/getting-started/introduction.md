@@ -3,12 +3,26 @@ title: Introduction
 description: What PSArelay is, who it is for, and how it is put together.
 ---
 
-PSArelay connects AI assistants and automation to **Kaseya Autotask PSA** through the
+PSArelay connects AI assistants and automation to **Autotask PSA** through the
 [Model Context Protocol](https://modelcontextprotocol.io/). ChatGPT, Claude, n8n — anything that speaks MCP — gets
-nearly 300 typed tools for the work an MSP does in Autotask every day.
+more than 360 typed tools for the work an MSP does in Autotask every day.
 
 It runs in production as the automation layer of an Autotask MSP, so most of what sits around the tools exists
 because a live tenant needed it: Autotask's API quirks, its shared hourly limit, and clients that sometimes guess.
+
+## How it connects
+
+`AI client or automation → PSArelay → Autotask REST API`
+
+- **Direct.** PSArelay reads and writes Autotask only through the Autotask REST API, with an API user you create and can revoke.
+- **Its own MCP server.** It doesn't use, need or connect to Kaseya's MCP server.
+- **Same API limit.** Its calls count toward your tenant's normal hourly limit. The [mirror](/guides/mirror/) keeps them low.
+
+PSArelay is an independent product of GDS Technology. Autotask is a trademark of Kaseya; PSArelay is not affiliated with or
+endorsed by Kaseya.
+
+**Autotask today, other PSAs under evaluation.** PSArelay is built for MSPs and IT professionals. Autotask PSA is the one platform it
+supports now; we're evaluating connectors for others.
 
 ## Who it is for
 
@@ -34,4 +48,5 @@ because a live tenant needed it: Autotask's API quirks, its shared hourly limit,
 - [Prompt examples](/examples/overview/) — what to ask.
 
 The project began as a fork of [WYRE-AI/autotask-mcp](https://github.com/WYRE-AI/autotask-mcp) by WYRE Technology
-and Aaron Sachs, the baseline this work is founded on. Apache-2.0.
+and Aaron Sachs, the baseline this work is founded on. PSArelay is AGPL-3.0; portions from the
+original project remain available under Apache-2.0.

@@ -67,6 +67,25 @@ This calls `autotask_list_ticket_priorities` and returns the valid values for yo
 
 ---
 
+## Getting a Briefing
+
+**Prompts:**
+> "Brief me on T20240115.0023"
+> "What's left on the checklist for this ticket?"
+> "Tell me about Northwind Traders before I call them"
+> "What's the history on this laptop?"
+
+**What happens:** The server calls `autotask_get_briefing` once, with a ticket, company, contact or device. The answer starts with what needs
+attention, such as an overdue ticket, nobody assigned, open checklist items, no contract in force or a device that keeps failing. After that:
+
+- **Ticket:** people, devices, checklist, time, the notes people wrote (automatic ones are only counted), latest changes, contracts in force.
+- **Company:** open tickets, contacts, contracts with this period's service quantities, devices.
+- **Contact or device:** open tickets, and those completed in the last 90 days.
+
+If a part can't be read, the answer says so. Prices are left out unless you ask for them.
+
+---
+
 ## Getting Ticket Details
 
 ### View full ticket information

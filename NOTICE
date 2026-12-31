@@ -19,6 +19,15 @@ derived from it remain available under the Apache License 2.0, and their
 copyright and attribution notices are retained. Full credit for the groundwork
 belongs to those authors. See the README "Credits & license" section.
 
+The ticket, company, contact and device briefing, and some checks before ticket
+devices, contacts and checklists are written, follow ideas from the Autotask
+skills in Kaseya's mcp-servers repository, licensed under the Apache License,
+Version 2.0: https://github.com/kaseya/mcp-servers
+No Kaseya server, bundle or script is included or used: PSArelay works directly
+with the Autotask REST API and does not connect to Kaseya's MCP server.
+PSArelay is an independent product, not affiliated with or endorsed by Kaseya.
+Autotask is a trademark of Kaseya.
+
 History: this repository was published as "autotask-mcp" under the Apache
 License 2.0 up to and including release v3.87.x. Those releases remain available
 under Apache 2.0. From release v4.0.0 (the PSArelay rename), new versions are

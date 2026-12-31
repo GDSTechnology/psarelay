@@ -138,7 +138,7 @@ describe('createMaintenanceTicket (§13)', () => {
     jest.spyOn(svc, 'findTicketByExternalId').mockResolvedValue([]);
     jest.spyOn(svc, 'createTicket').mockResolvedValue(1234);
     jest.spyOn(svc, 'getTicket').mockResolvedValue({ id: 1234, title: 't' } as any);
-    const applyChecklist = jest.spyOn(svc, 'applyChecklistLibraryToTicket').mockResolvedValue({ ticketID: 1234, checklistLibraryID: 4, created: [1, 2], itemErrors: [] });
+    const applyChecklist = jest.spyOn(svc, 'applyChecklistLibraryToTicket').mockResolvedValue({ status: 'applied', ticketID: 1234, checklistLibraryID: 4, created: [1, 2], itemErrors: [] });
     const r = await svc.createMaintenanceTicket({ companyID: 1, title: 't', description: 'd', configurationItemID: 7, checklistLibraryID: 4 });
     expect(r).toMatchObject({ status: 'created', id: 1234, item: { id: 1234 } });
     expect(applyChecklist).toHaveBeenCalledWith(1234, 4);
