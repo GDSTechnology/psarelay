@@ -79,6 +79,7 @@ import { calculateProjectSchedule } from '../utils/project-schedule.js';
 import { holidayToolHandlers } from '../holidays/tools.js';
 import { projectModuleHandlers, reviewCompletedNote } from '../projects/tools.js';
 import { withMilestoneCheck } from '../projects/links.js';
+import { onWeekend } from '../utils/project-build-match.js';
 import { udfToolHandlers } from '../udf/tools.js';
 import { holidayDates } from '../holidays/service.js';
 import { generateProjectLaborPlan } from '../utils/project-labor-plan.js';
@@ -3626,6 +3627,7 @@ export class AutotaskToolHandler {
           dates = filled.length ? ` — ${filled.join(', ')} (the project's dates)`
             : !taskData.startDateTime && !taskData.endDateTime ? ' — no dates given and the project has none to use: Autotask starts and ends it today' : '';
         }
+        if (onWeekend(a.startDateTime) || onWeekend(a.endDateTime)) dates += '. A date you gave is on a weekend: Autotask moves it to Monday';
         const id = await s.createTask(taskData);
         return { result: id, ...(wt.note ? { workType: wt.workType } : {}), message: `Created ${(await taskRef(id)).label}${wt.note}${dates}` };
       }],

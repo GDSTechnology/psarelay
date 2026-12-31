@@ -51,7 +51,7 @@ import { toProjectBlueprint } from '../utils/project-blueprint';
 import { WritePlan, WritePlanResult } from '../utils/write-plan';
 import { PlanTask, ProjectBuildPlan, validateBuildPlan } from '../utils/project-plan';
 import { planProjectBuild, buildMarker, hasBuildMarker } from '../utils/project-build';
-import { dayOffset, ExistingPhase, ExistingTask, matchPhases, matchTasks, normalizeProjectDefaults, planDateTime, shiftDay, taskDefaultsNote } from '../utils/project-build-match';
+import { dayOffset, ExistingPhase, ExistingTask, lastWorkday, matchPhases, matchTasks, normalizeProjectDefaults, planDateTime, shiftDay, taskDefaultsNote } from '../utils/project-build-match';
 import { pickProjectWorkType, TaskWorkType, TaskWorkTypeRequiredError } from '../utils/task-work-type';
 import { reconcileServiceCall as reconcileServiceCallPure, SCReconResult } from '../utils/service-call-reconciliation';
 import { analyzeTicketBillingGaps as analyzeTicketBillingGapsPure, TBGResult, TBGTimeEntry, COMPLETE_TICKET_STATUS } from '../utils/ticket-billing-gaps';
@@ -5507,8 +5507,11 @@ export class AutotaskService {
       if ((contract as Record<string, unknown>).timeReportingRequiresStartAndStopTimes == null) throw new Error('timeReportingRequiresStartAndStopTimes is required: 1 = time entries need a start and stop time, 0 = they don\'t. Nothing was created');
       // Autotask refuses a Recurring Service contract (type 7) without a setup fee, even a zero one.
       // Other types can be refused without an estimated revenue (live: type 1); 0 is what Autotask keeps for "not estimated".
-      const need = Number(contract.contractType) === 7 ? 'setupFee' : 'estimatedRevenue';
-      const body = (contract as Record<string, unknown>)[need] == null ? { ...contract, [need]: 0 } : contract;
+      // Fixed Price (type 3) is also refused without estimated hours (live 2026-12-31).
+      const type = Number(contract.contractType);
+      const need = type === 7 ? ['setupFee'] : type === 3 ? ['estimatedRevenue', 'estimatedHours', 'estimatedCost'] : ['estimatedRevenue'];
+      const body: Record<string, unknown> = { ...contract };
+      for (const f of need) body[f] ??= 0;
       const id = await http.create('Contracts', body);
       this.logger.info(`Contract created with ID: ${id}`);
       return id;
@@ -6587,7 +6590,12 @@ export class AutotaskService {
     const filled: string[] = [];
     const before = (a: unknown, b: unknown) => Date.parse(String(a)) <= Date.parse(String(b));
     if (!start && pStart && before(pStart, end ?? pEnd ?? pStart)) { task.startDateTime = pStart; filled.push(`start ${pStart.slice(0, 10)}`); }
-    if (!end && pEnd && before(task.startDateTime ?? pEnd, pEnd)) { task.endDateTime = pEnd; filled.push(`end ${pEnd.slice(0, 10)}`); }
+    if (!end && pEnd && before(task.startDateTime ?? pEnd, pEnd)) {
+      // A weekend end would be moved to Monday, past the project's end: use the Friday before, unless the task starts later.
+      const friday = lastWorkday(pEnd);
+      task.endDateTime = before(task.startDateTime ?? friday, friday) ? friday : pEnd;
+      filled.push(`end ${String(task.endDateTime).slice(0, 10)}`);
+    }
     return filled;
   }
 

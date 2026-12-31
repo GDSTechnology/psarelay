@@ -83,6 +83,22 @@ describe('dates of new tasks', () => {
   });
 });
 
+describe('weekends (Autotask moves a weekend date to Monday)', () => {
+  const s = new AutotaskService(config, logger);
+  const end = (endDateTime: string, task: Record<string, any> = {}) => { s.fillTaskDates(task, { startDateTime: '2026-12-30T00:00:00Z', endDateTime }); return task.endDateTime; };
+  test('a project that ends on a weekend gives its tasks the Friday before', () => {
+    expect(end('2027-01-31T00:00:00.000Z')).toBe('2027-01-29T00:00:00Z'); // Sunday
+    expect(end('2027-01-30T00:00:00.000Z')).toBe('2027-01-29T00:00:00Z'); // Saturday
+    expect(end('2027-01-29T00:00:00.000Z')).toBe('2027-01-29T00:00:00Z');
+    expect(end('2027-01-31T00:00:00.000Z', { startDateTime: '2027-01-30T00:00:00Z' })).toBe('2027-01-31T00:00:00Z'); // never before it starts
+  });
+  test('a given weekend date is kept and pointed out', async () => {
+    const x = setup();
+    expect(await x.s.extendProject({ projectID: 500, plan: plan({}, { startDate: '2026-03-06', endDate: '2026-03-07' }) })).toMatchObject({ weekendDates: expect.stringContaining('1 task(s)') });
+    expect(await x.s.extendProject({ projectID: 500, plan: plan() })).not.toHaveProperty('weekendDates');
+  });
+});
+
 describe('tools', () => {
   const call = async (svc: AutotaskService, name: string, args: Record<string, unknown>) => {
     const r = await (new AutotaskToolHandler(svc, logger) as any).callTool(name, args);

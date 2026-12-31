@@ -13,6 +13,13 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
+## v6.55.1 — 2026-12-31 — Weekend dates, fixed price contracts, unlinking
+
+- **Tasks no longer run past a project that ends on a weekend.** Autotask moves a task date on a Saturday or Sunday to Monday, and the
+  project's end with it. A task without dates now ends on the Friday before; a weekend date you give is kept and pointed out.
+- **Fixed price contracts can be created without estimated hours:** Autotask requires them, so 0 is sent (also for estimated cost).
+- `autotask_link_milestone_to_task` says "Unlinked" when it removes a link, and leaves no stray space in the description.
+
 ## v6.55.0 — 2026-12-30 — Link milestones to tasks through the API
 
 - **New: `autotask_link_milestone_to_task`.** Links contract milestones to the project task that releases them, moves them to another

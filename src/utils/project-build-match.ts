@@ -75,6 +75,12 @@ export function planDateTime(v: unknown): string | undefined {
   return Number.isNaN(d.getTime()) ? undefined : d.toISOString().replace(/\.\d{3}Z$/, 'Z');
 }
 
+const weekday = (v: unknown): number => new Date(`${t(v).slice(0, 10)}T00:00:00Z`).getUTCDay();
+/** Autotask moves a task date on a weekend to Monday, and the project's end with it (live 2026-12-31). */
+export const onWeekend = (v: unknown): boolean => [0, 6].includes(weekday(v));
+/** The date itself, or the Friday before when it is on a weekend. */
+export const lastWorkday = (v: string): string => (onWeekend(v) ? `${shiftDay(v, weekday(v) === 0 ? -2 : -1)}T00:00:00Z` : v);
+
 /**
  * projectDefaults as callers write them (projectType, startDate, endDate — the tool's documented names) →
  * Autotask's Projects fields (type, startDateTime, endDateTime). They were sent as-is, so a build never got
@@ -93,9 +99,11 @@ export function normalizeProjectDefaults(d: Record<string, any> | undefined): Re
 /** What a plan's dry run says about the status and dates its tasks will get. */
 export function taskDefaultsNote(tasks: Array<{ status?: number | undefined; startDate?: string | undefined; endDate?: string | undefined }>, st: { defaultStatus: number | null; label: string | null }): Record<string, unknown> {
   const undated = tasks.filter((t) => !t.startDate || !t.endDate).length;
+  const weekend = tasks.filter((t) => onWeekend(t.startDate) || onWeekend(t.endDate)).length;
   return {
     ...(st.defaultStatus != null && tasks.some((t) => t.status == null) ? { taskStatus: { value: st.defaultStatus, label: st.label } } : {}),
     ...(undated ? { undatedTasks: `${undated} task(s) without a start or end date take the project's` } : {}),
+    ...(weekend ? { weekendDates: `${weekend} task(s) start or end on a weekend: Autotask moves those dates to Monday` } : {}),
   };
 }
 

@@ -16,5 +16,5 @@ export const milestoneIds = (description: unknown): number[] => ids(description,
 export const paymentIds = (description: unknown): number[] => ids(description, 'WAITS-FOR-PAYMENT');
 /** The description without the mark of one milestone. */
 export const withoutMilestone = (description: string, id: number): string =>
-  description.replace(new RegExp(`[ \\t]*\\[MILESTONE-ID:\\s*0*${id}\\s*\\]`, 'gi'), '').trimEnd();
+  description.replace(new RegExp(`[ \\t]*\\[MILESTONE-ID:\\s*0*${id}\\s*\\]`, 'gi'), '').replace(/^[ \t]+(?=\[(?:MILESTONE-ID|WAITS-FOR-PAYMENT|ON-SITE)\b)/gim, '').trimEnd();
 export const isOnSite = (description: unknown): boolean => String(description ?? '').toUpperCase().includes(ON_SITE);

@@ -71,12 +71,13 @@ export function projectModuleHandlers(s: AutotaskService): Array<[string, H]> {
       const r = await linkMilestones(s, { projectID: Number(a.projectID), taskID: a.unlink === true ? null : Number(a.taskID), milestoneIDs: a.milestoneIDs ?? [], dryRun: a.dryRun !== false });
       const to = r.task ? `"${r.task.title}"` : 'no task';
       const rows = r.milestones.map((m) => `- "${m.title}" ${money(m.amount)}${m.dateDue ? `, due ${m.dateDue}` : ''}: ${m.from.length ? `${m.from.map((t) => `"${t}"`).join(', ')} → ` : ''}${to}`).join('\n');
+      const off = a.unlink === true;
       const web = '\nAutotask\'s own link ("Phase or Task" on the contract\'s milestone list) is separate: the API can\'t read or change it. If one is set there, it still releases billing when that task is completed.';
       const head = r.status === 'refused' ? `Not linked: ${r.problems.join(' ')} Nothing was changed.`
-        : r.status === 'unchanged' ? `No change on ${r.project.name}: already linked like this.\n${rows}`
-        : r.status === 'dry_run' ? `DRY RUN (nothing written). On ${r.project.name}, completing the task on the right would release:\n${rows}${web}\nShow this to the user; after they approve, call again with dryRun:false and confirm:true.`
-        : r.status === 'linked' ? `Linked on ${r.project.name}:\n${rows}${web}`
-        : `${r.status === 'partial' ? 'Only partly linked' : 'Not linked'} on ${r.project.name}: ${r.failed.map((f) => `"${f.task}": ${f.error}`).join('; ')}. Run it again: it finishes what is left.`;
+        : r.status === 'unchanged' ? `No change on ${r.project.name}: ${off ? 'no task carries it' : 'already linked like this'}.\n${rows}`
+        : r.status === 'dry_run' ? `DRY RUN (nothing written). On ${r.project.name}, ${off ? 'these would no longer be released by a task' : 'completing the task on the right would release'}:\n${rows}${web}\nShow this to the user; after they approve, call again with dryRun:false and confirm:true.`
+        : r.status === 'linked' ? `${off ? 'Unlinked' : 'Linked'} on ${r.project.name}:\n${rows}${web}`
+        : `${r.status === 'partial' ? `Only partly ${off ? 'unlinked' : 'linked'}` : `Not ${off ? 'unlinked' : 'linked'}`} on ${r.project.name}: ${r.failed.map((f) => `"${f.task}": ${f.error}`).join('; ')}. Run it again: it finishes what is left.`;
       return { result: r, message: head };
     }],
     ['autotask_release_project_billing', async (a) => {
