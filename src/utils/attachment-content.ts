@@ -1,4 +1,4 @@
-// Read what is inside an attachment: the files in a zip, and the text of a PDF or a text file. An acceptance
+// Read what is inside an attachment: the files in a zip, and the text of a PDF, a Word document or a text file. An acceptance
 // package (a zip with the signed PDF) is too big to send to a chat client as base64; its text is not.
 // The files come from outside, so every size is capped before anything is unpacked.
 
@@ -68,6 +68,45 @@ export function pageRange(spec: string | undefined, total: number): { from: numb
   return { from, to: Math.min(to, total) };
 }
 
+const DOCX_BODY = 'word/document.xml';
+/** A .docx is itself a zip; its text is in one XML file. */
+const docxBody = (b: Buffer): ZipEntry | undefined => (isZip(b) ? listZip(b).find((e) => e.name === DOCX_BODY) : undefined);
+
+const XML_ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+const decodeXml = (s: string): string => s.replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|(amp|lt|gt|quot|apos));/gi, (all, hex, dec, name) => {
+  if (name) return XML_ENTITIES[String(name).toLowerCase()]!;
+  const n = hex ? parseInt(hex, 16) : Number(dec);
+  return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : all;
+});
+
+/**
+ * Text of word/document.xml: a line per paragraph, "# " before a heading, "- " before a list item, and a table row
+ * on one line with tabs between its cells. Deleted (tracked) text and the duplicate copy of a text box are left out.
+ */
+export function docxText(xml: string): string {
+  const lines: string[] = [];
+  const rows: string[][] = []; // open table rows; a table can sit inside a cell
+  let para = ''; let prefix = ''; let fallback = 0;
+  for (const m of xml.matchAll(/<(\/?)(w:p|w:t|w:tab|w:br|w:cr|w:tr|w:tc|w:pStyle|w:numPr|mc:Fallback)(?=[\s/>])([^>]*)>([^<]*)/g)) {
+    const close = m[1] === '/'; const tag = m[2]!; const attrs = m[3]!; const empty = attrs.endsWith('/');
+    if (tag === 'mc:Fallback') { if (!empty) fallback += close ? -1 : 1; continue; }
+    if (fallback > 0) continue;
+    if (tag === 'w:t') { if (!close && !empty) para += decodeXml(m[4]!); }
+    else if (tag === 'w:tab' || tag === 'w:br' || tag === 'w:cr') { if (!close && !/w:(?:val|pos)=/.test(attrs)) para += tag === 'w:tab' ? '\t' : '\n'; }
+    else if (tag === 'w:pStyle') { if (/w:val="(?:Heading\s*\d|Title)/i.test(attrs)) prefix = '# '; }
+    else if (tag === 'w:numPr') { if (!close && !prefix) prefix = '- '; }
+    else if (tag === 'w:tr') { if (!close) rows.push([]); else { const r = rows.pop(); if (r?.some(Boolean)) (rows.length ? rows[rows.length - 1]! : lines).push(r.join('\t').trim()); } }
+    else if (tag === 'w:tc') { if (!close && rows.length) rows[rows.length - 1]!.push(''); }
+    else if (tag === 'w:p' && (close || empty)) {
+      const text = para.trim(); para = ''; const row = rows[rows.length - 1];
+      if (row) { if (text) row[Math.max(row.length - 1, 0)] = [row[row.length - 1], text].filter(Boolean).join(' '); }
+      else if (text) lines.push(prefix + text);
+      prefix = '';
+    }
+  }
+  return lines.join('\n');
+}
+
 export interface PdfPages { totalPages: number; page(n: number): Promise<string>; close(): Promise<void> }
 
 async function openPdf(bytes: Buffer): Promise<PdfPages> {
@@ -96,13 +135,18 @@ export interface TextResult {
   note?: string;
 }
 
-/** Text of a PDF (page by page, up to `maxChars`) or of a text file. */
+/** Text of a PDF (page by page, up to `maxChars`), of a Word document (.docx) or of a text file. */
 export async function extractText(name: string, bytes: Buffer, o: { pages?: string | undefined; maxChars?: number | undefined } = {}, open: (b: Buffer) => Promise<PdfPages> = openPdf): Promise<TextResult> {
   const max = o.maxChars ?? DEFAULT_MAX_TEXT_CHARS;
+  const clip = (text: string): TextResult => (text.length > max ? { text: text.slice(0, max), truncated: true } : { text });
+  const body = isPdf(bytes) ? undefined : docxBody(bytes);
+  if (body) {
+    const r = clip(docxText(readZipEntry(bytes, body).toString('utf8')));
+    return r.text ? r : { ...r, note: 'This document holds no text; it may be pictures only.' };
+  }
   if (!isPdf(bytes)) {
-    if (!/\.(txt|csv|log|md|json|xml|html?|eml)$/i.test(name) || bytes.includes(0)) throw new AttachmentContentError(`Text can be read from PDF and text files; "${name}" is neither. Use includeData for its bytes.`);
-    const text = bytes.toString('utf8');
-    return text.length > max ? { text: text.slice(0, max), truncated: true } : { text };
+    if (!/\.(txt|csv|log|md|json|xml|html?|eml)$/i.test(name) || bytes.includes(0)) throw new AttachmentContentError(`Text can be read from PDF, Word (.docx) and text files; "${name}" is none of them.${/\.doc$/i.test(name) ? ' Save the old .doc as .docx first.' : ''} Use includeData for its bytes.`);
+    return clip(bytes.toString('utf8'));
   }
   let pdf: PdfPages;
   try { pdf = await open(bytes); } catch (e) { throw new AttachmentContentError(`"${name}" could not be opened as a PDF: ${(e as Error).message}`); }
@@ -140,12 +184,12 @@ export interface AttachmentContent {
   dataOmittedReason?: string;
 }
 
-/** Open an attachment: list a zip and pick a file in it (`zipEntry`, else its only PDF), then answer text and / or bytes. */
+/** Open an attachment: list a zip and pick a file in it (`zipEntry`, else its only PDF or Word document), then answer text and / or bytes. */
 export async function readAttachmentContent(name: string, bytes: Buffer, o: {
   zipEntry?: string | undefined; includeText?: boolean | undefined; includeData?: boolean | undefined; pages?: string | undefined; maxTextChars?: number | undefined; maxInlineBase64Bytes: number;
 }, open?: (b: Buffer) => Promise<PdfPages>): Promise<AttachmentContent> {
   const text = (n: string, b: Buffer) => extractText(n, b, { pages: o.pages, maxChars: o.maxTextChars }, open);
-  if (!isZip(bytes)) {
+  if (!isZip(bytes) || (!o.zipEntry && docxBody(bytes))) {
     if (o.zipEntry) throw new AttachmentContentError(`"${name}" is not a zip file, so zipEntry does not apply.`);
     return o.includeText ? { text: await text(name, bytes) } : {};
   }
@@ -155,7 +199,8 @@ export async function readAttachmentContent(name: string, bytes: Buffer, o: {
     return { name: e.name, size: e.size, ...(small ? { text: readZipEntry(bytes, e).toString('utf8').trim() } : {}) };
   });
   const pdfs = entries.filter((e) => /\.pdf$/i.test(e.name));
-  const pick = o.zipEntry ? entries.find((e) => e.name === o.zipEntry) ?? entries.find((e) => e.name.toLowerCase() === o.zipEntry!.toLowerCase()) : o.includeText && pdfs.length === 1 ? pdfs[0] : undefined;
+  const docs = pdfs.length ? pdfs : entries.filter((e) => /\.docx$/i.test(e.name));
+  const pick = o.zipEntry ? entries.find((e) => e.name === o.zipEntry) ?? entries.find((e) => e.name.toLowerCase() === o.zipEntry!.toLowerCase()) : o.includeText && docs.length === 1 ? docs[0] : undefined;
   if (o.zipEntry && !pick) throw new AttachmentContentError(`The zip has no file "${o.zipEntry}". It holds: ${entries.map((e) => e.name).join(', ') || 'nothing'}`);
   if (!pick) return { files };
   const content = readZipEntry(bytes, pick);

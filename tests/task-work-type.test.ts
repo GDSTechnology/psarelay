@@ -108,7 +108,7 @@ describe('project plan builds', () => {
     const s = mk();
     jest.spyOn(s, 'getCompany').mockResolvedValue({ id: 0 } as any);
     jest.spyOn(s, 'resolveResourceDefaultRole').mockResolvedValue(29);
-    jest.spyOn(s, 'searchProjects').mockResolvedValue({ items: [] } as any);
+    jest.spyOn(s as any, 'ensureClient').mockResolvedValue({ query: jest.fn(async () => ([])) });
     jest.spyOn(s, 'createProject').mockResolvedValue(500);
     const ids = [701, 702];
     const createTask = jest.spyOn(s, 'createTask').mockImplementation(async () => ids.shift()!);

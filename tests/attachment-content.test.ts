@@ -1,6 +1,6 @@
 // Reading inside an attachment: zip listing / unpacking, size limits, page ranges, long documents.
 import { deflateRawSync } from 'zlib';
-import { extractText, listZip, pageRange, readAttachmentContent, readZipEntry, type PdfPages } from '../src/utils/attachment-content';
+import { docxText, extractText, listZip, pageRange, readAttachmentContent, readZipEntry, type PdfPages } from '../src/utils/attachment-content';
 
 function zip(files: Array<{ name: string; data: string | Buffer; flags?: number; size?: number; method?: number }>): Buffer {
   const local: Buffer[] = []; const central: Buffer[] = []; let at = 0;
@@ -71,6 +71,24 @@ describe('text', () => {
     for (const bad of ['0', '5-2', 'x', '10']) expect(() => pageRange(bad, 9)).toThrow();
   });
   test('other file types are refused', async () => {
-    await expect(extractText('photo.jpg', Buffer.from([1, 0, 2]))).rejects.toThrow('PDF and text files');
+    await expect(extractText('photo.jpg', Buffer.from([1, 0, 2]))).rejects.toThrow('PDF, Word (.docx) and text files');
   });
+});
+
+describe('Word documents', () => {
+  const p = (text: string, pr = '') => `<w:p w:rsidR="1"><w:pPr>${pr}</w:pPr><w:r><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
+  const cell = (t: string) => `<w:tc><w:tcPr/>${p(t)}</w:tc>`;
+  const xml = `<w:document><w:body>${p('Scope of Work', '<w:pStyle w:val="Heading1"/>')}${p('Install (48) drops &amp; test', '<w:numPr><w:ilvl w:val="0"/></w:numPr>')}<w:p/>`
+    + `<w:tbl><w:tr>${cell('Camera')}${cell('')}${cell('12')}</w:tr></w:tbl>`
+    + '<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr><w:r><w:t>Kept</w:t></w:r><w:del><w:r><w:delText>gone</w:delText></w:r></w:del><w:r><w:t> text &#8211; end</w:t></w:r></w:p>'
+    + `<mc:AlternateContent><mc:Choice>${p('Box')}</mc:Choice><mc:Fallback>${p('Box')}</mc:Fallback></mc:AlternateContent></w:body></w:document>`;
+  const text = '# Scope of Work\n- Install (48) drops & test\nCamera\t\t12\nKept text – end\nBox';
+  const docx = zip([{ name: '[Content_Types].xml', data: '<x/>' }, { name: 'word/document.xml', data: xml }]);
+  test('headings, lists, table rows; tracked deletions and text box copies left out', () => { expect(docxText(xml)).toBe(text); });
+  test('a .docx reads as a document, not as a list of zip files; also inside a package', async () => {
+    expect(await readAttachmentContent('sow.docx', docx, { includeText: true, ...LIMIT })).toEqual({ text: { text } });
+    expect(await readAttachmentContent('p.zip', zip([{ name: 'SOW.docx', data: docx }, { name: 'a.txt', data: 'x' }]), { includeText: true, ...LIMIT })).toMatchObject({ file: 'SOW.docx', text: { text } });
+    expect(await extractText('sow.docx', docx, { maxChars: 10 })).toEqual({ text: '# Scope of', truncated: true });
+  });
+  test('an old .doc says what to do', async () => { await expect(extractText('sow.doc', Buffer.from([0xd0, 0xcf, 0]))).rejects.toThrow('as .docx first'); });
 });

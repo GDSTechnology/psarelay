@@ -4101,7 +4101,12 @@ export class AutotaskService {
   private async findProjectByBuildKey(
     companyID: number, buildKey: string, projectName: string
   ): Promise<AutotaskProject | null> {
-    const { items } = await this.searchProjects({ companyID, pageSize: 500 } as AutotaskQueryOptions);
+    // Read fresh and in full: the mirror can miss a project built minutes ago, and searchProjects stops at 100
+    // projects and cuts descriptions at 500 characters (the marker is at the end). Each would build it twice.
+    const http = await this.ensureClient();
+    const items = await http.query<AutotaskProject>('Projects', [{ op: 'eq', field: 'companyID', value: companyID }], {
+      includeFields: ['id', 'projectName', 'description'], maxRecords: 10_000, noCache: true,
+    });
     const marked = items.find((p) => hasBuildMarker((p as Record<string, any>).description, buildKey));
     if (marked) return marked;
     return items.find((p) => (p.projectName ?? '').trim() === projectName.trim()) ?? null;
@@ -4151,7 +4156,7 @@ export class AutotaskService {
     const existing = await this.findProjectByBuildKey(params.companyID, buildKey, params.plan.name);
     wp.ok('idempotency', existing ? { existingProjectId: existing.id, resume: true } : { willCreateProject: true });
 
-    // Project fields for a new project: the documented names (projectType, startDate, endDate) mapped to
+    // Project fields for a new project: the documented names (startDate, endDate) mapped to
     // Autotask's, and the fields Autotask requires filled in (type Client, status New, dates).
     const { fields: projectFields, defaultsApplied } = this.projectCreateFields(params.projectDefaults, bp.tasks);
 
@@ -4162,13 +4167,13 @@ export class AutotaskService {
     if (params.dryRun !== false) {
       let stillMissing: Record<string, number> | undefined;
       if (existing?.id != null) {
-        const state = await this.getProjectBuildState(existing.id, bp.notes.length > 0).catch(() => null);
-        if (state) {
-          const ph = matchPhases(bp.orderedPhases, state.phases);
-          const tk = matchTasks(bp.tasks, ph, state.tasks);
-          const titles = new Set(state.noteTitles);
-          stillMissing = { phases: bp.orderedPhases.length - ph.size, tasks: bp.tasks.length - tk.size, notes: bp.notes.filter((n) => !titles.has(n.title.trim())).length };
-        }
+        let state: Awaited<ReturnType<AutotaskService['getProjectBuildState']>>;
+        try { state = await this.getProjectBuildState(existing.id, bp.notes.length > 0); }
+        catch (e) { return wp.fail('load-existing', `Could not read what project ${existing.id} already has: ${(e as Error).message}`); }
+        const ph = matchPhases(bp.orderedPhases, state.phases);
+        const tk = matchTasks(bp.tasks, ph, state.tasks);
+        const titles = new Set(state.noteTitles);
+        stillMissing = { phases: bp.orderedPhases.length - ph.size, tasks: bp.tasks.length - tk.size, notes: bp.notes.filter((n) => !titles.has(n.title.trim())).length };
       }
       return wp.dryRun({
         buildKey,
@@ -4223,7 +4228,7 @@ export class AutotaskService {
   private projectCreateFields(defaults: Record<string, any> | undefined, tasks: Array<{ startDate?: string | undefined; endDate?: string | undefined }>): { fields: Record<string, any>; defaultsApplied: string[] } {
     const fields = normalizeProjectDefaults(defaults);
     const defaultsApplied: string[] = [];
-    if (fields.type == null) { fields.type = 5; defaultsApplied.push('type 5 (Client)'); }
+    if (fields.projectType == null) { fields.projectType = 5; defaultsApplied.push('type 5 (Client)'); }
     if (fields.status == null) { fields.status = 1; defaultsApplied.push('status 1 (New)'); }
     if (fields.startDateTime == null) {
       const first = tasks.map((t) => planDateTime(t.startDate)).filter((x): x is string => !!x).sort()[0];
@@ -4553,7 +4558,7 @@ export class AutotaskService {
     const plan: ProjectBuildPlan = { name, source: `Cloned from project ${src.id} "${src.projectName ?? ''}"`, phases, tasks };
     const newEnd = src.endDateTime && src.startDateTime ? shiftDay(String(src.endDateTime), shift) : undefined;
     const projectDefaults: Record<string, any> = {
-      ...(src.type != null ? { type: Number(src.type) } : {}), status: 1, startDate: newStart,
+      ...(src.projectType != null ? { projectType: Number(src.projectType) } : {}), status: 1, startDate: newStart,
       ...(newEnd && newEnd >= newStart ? { endDate: newEnd } : {}),
       ...(o.includeResources && src.projectLeadResourceID != null ? { projectLeadResourceID: Number(src.projectLeadResourceID) } : {}),
       ...(src.department != null ? { department: Number(src.department) } : {}),

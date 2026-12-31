@@ -71,6 +71,7 @@ export async function runMigrations(
     ssl: cfg.ssl === 'require' ? { rejectUnauthorized: false } : false,
   });
 
+  client.on('error', () => undefined); // the running query reports a lost connection
   await client.connect();
   try {
     // Own everything we create so the app role's default privileges apply.

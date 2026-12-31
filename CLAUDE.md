@@ -10,6 +10,9 @@ Workflow defaults (commits, changelog, memory) come from the global `~/.claude/C
   (live). The link is set on the website and is NOT in the API (no field on ContractMilestones, Tasks or Phases). So before completing,
   merging or reusing project tasks, have a person check the contract's Milestones list ("Phase or Task" column), and read the milestone
   statuses before and after. Setting one back to In Progress works: `PATCH /Contracts/{id}/Milestones` (first live update).
+- `Projects.projectType`, never `type` (not a field: HTTP 500 "does not reference an existing entity for projectType"). Tests had pinned the wrong name.
+- **Before creating something "if it isn't there yet", look it up with `noCache` and no page cap**: `searchProjects` reads the mirror, stops at
+  100 and cuts descriptions at 500 characters, so a build marker can be missed and the project built twice.
 - PSArelay's own link is `[MILESTONE-ID:n]` (`src/projects/links.ts`); every tool that completes a task must go through
   `withMilestoneCheck`, which reports the milestones the hidden link moved.
 - **A task start or end on a weekend is moved to Monday on create, and the project's end follows** (live, 2026-12-31): not a time zone bug.
