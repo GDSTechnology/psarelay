@@ -10,8 +10,8 @@ Workflow defaults (commits, changelog, memory) come from the global `~/.claude/C
   the `.mcpb` bundle and scripts are proprietary, and the terms bar using the connector to develop a competing product: read only the docs
   and skills, never copy or open the rest. Say it the same way everywhere: PSArelay is GDS Technology's own MCP server, direct to the
   Autotask REST API; it doesn't use or connect to Kaseya's MCP server. Write "Autotask PSA", not "Kaseya Autotask PSA".
-- **Positioning** (user, 2026-12-31): an MCP server for MSPs and IT professionals. Autotask is supported today; connectors for other PSAs are
-  only being EVALUATED: say so, never name or date a platform until one ships.
+- **Positioning** (user, 2026-12-31): an MCP server for MSPs and IT professionals. independent of any PSA vendor. Main copy
+  says "your PSA". Autotask is supported today; ConnectWise PSA, HaloPSA and Syncro are only being EVALUATED: always say so, no dates.
 - **A checklist library has a native apply**: `POST /Tickets/{id}/ChecklistLibraries` (Swagger; returns no id, a repeat adds every item
   again). Limits per ticket: 40 checklist items, 30 additional contacts, 100 additional devices. Not yet run live.
 - An additional contact may be of the ticket's company **or its parent**; an additional device only of the ticket's own company. Autotask's

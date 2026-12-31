@@ -3,9 +3,9 @@ title: Introduction
 description: What PSArelay is, who it is for, and how it is put together.
 ---
 
-PSArelay connects AI assistants and automation to **Autotask PSA** through the
+PSArelay connects AI assistants and automation to your PSA through the
 [Model Context Protocol](https://modelcontextprotocol.io/). ChatGPT, Claude, n8n — anything that speaks MCP — gets
-more than 360 typed tools for the work an MSP does in Autotask every day.
+more than 360 typed tools for the work an MSP does every day.
 
 It runs in production as the automation layer of an Autotask MSP, so most of what sits around the tools exists
 because a live tenant needed it: Autotask's API quirks, its shared hourly limit, and clients that sometimes guess.
@@ -21,8 +21,8 @@ because a live tenant needed it: Autotask's API quirks, its shared hourly limit,
 PSArelay is an independent product of GDS Technology. Autotask is a trademark of Kaseya; PSArelay is not affiliated with or
 endorsed by Kaseya.
 
-**Autotask today, other PSAs under evaluation.** PSArelay is built for MSPs and IT professionals. Autotask PSA is the one platform it
-supports now; we're evaluating connectors for others.
+**Independent of any PSA vendor.** PSArelay is built for MSPs and IT professionals. Autotask PSA is supported today. Connectors for
+ConnectWise PSA, HaloPSA and Syncro are under evaluation and aren't available yet.
 
 ## Who it is for
 

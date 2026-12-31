@@ -7,7 +7,7 @@
 
 **The MCP server for MSPs and IT professionals: your PSA, relayed to AI and automation — safely.**
 
-PSArelay is a [Model Context Protocol](https://modelcontextprotocol.io/) server and automation platform for Autotask PSA. ChatGPT, Claude,
+PSArelay is a [Model Context Protocol](https://modelcontextprotocol.io/) server and automation platform for MSPs and IT professionals. ChatGPT, Claude,
 n8n and any other MCP client get **more than 360 tools** across tickets, time, projects, contracts, billing, CRM and
 reporting — plus the parts that make it safe to run against a live tenant: a Postgres mirror that answers
 most reads without touching Autotask, change plans that a person approves by hash, paced bulk jobs, tenant-wide
@@ -16,8 +16,8 @@ throttling and a web portal.
 **Direct to the Autotask REST API.** PSArelay is GDS Technology's own MCP server. It reads and writes Autotask only through the
 REST API, with an API user you control. It doesn't use, need or connect to Kaseya's MCP server.
 
-**Autotask today, other PSAs under evaluation.** PSArelay is built for MSPs and IT professionals. Autotask PSA is the one platform it
-supports now; we're evaluating connectors for others. Tell us which PSA you use in
+**Independent of any PSA vendor.** Autotask PSA is supported today. Connectors for ConnectWise PSA, HaloPSA and Syncro are under
+evaluation and aren't available yet. Tell us which PSA you use in
 [GitHub Issues](https://github.com/GDSTechnology/psarelay/issues).
 
 **Free to self-host** (AGPL-3.0), or **let us host it** for you — the same model MSPs know from CIPP.
