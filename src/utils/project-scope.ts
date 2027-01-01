@@ -11,8 +11,8 @@
 // customerProvided / vendorProvided / dependencies / milestones / quantities.
 
 export interface QuantityItem { item: string; quantity: number; unit?: string | undefined; source: string }
-/** A line of an Autotask quote, without prices. */
-export interface QuoteLine { kind: 'item' | 'labor' | 'service'; item: string; quantity: number; optional?: boolean | undefined }
+/** A line of an Autotask quote (or contract), without prices. */
+export interface QuoteLine { kind: 'item' | 'labor' | 'service'; item: string; quantity: number; optional?: boolean | undefined; /** Default 'quote'. */ source?: 'quote' | 'contract' | undefined }
 export interface Milestone { text: string; date?: string | undefined }
 
 export interface ProjectScope {
@@ -27,7 +27,7 @@ export interface ProjectScope {
   dependencies: string[];
   milestones: Milestone[];
   quantities: QuantityItem[];
-  /** Hours sold on the quote's labor lines (only with a quote as the source). */
+  /** Hours sold: the quote's labor lines, or the contract's estimated hours (only with one of them as the source). */
   quotedLabor?: Array<{ item: string; hours: number }> | undefined;
   unclassified: string[];
   warnings: string[];
@@ -204,11 +204,13 @@ export function extractProjectScope(input: ExtractScopeInput = {}): ProjectScope
     dedupePush(out.included, q.item);
     if (q.kind === 'labor') (out.quotedLabor ??= []).push({ item: q.item, hours: q.quantity });
     else if (q.kind === 'item') {
-      const same = out.quantities.find((x) => x.source === 'quote' && x.item.toLowerCase() === q.item.toLowerCase());
-      if (same) same.quantity += q.quantity; else out.quantities.push({ item: q.item, quantity: q.quantity, source: 'quote' });
+      const source = q.source ?? 'quote';
+      const same = out.quantities.find((x) => x.source === source && x.item.toLowerCase() === q.item.toLowerCase());
+      if (same) same.quantity += q.quantity; else out.quantities.push({ item: q.item, quantity: q.quantity, source });
     }
   }
-  if (input.quote && out.quantities.some((x) => x.source !== 'quote')) out.warnings.push('Quantities come from both the document and the quote: the same item may be listed twice under different names.');
+  const lines = input.quote?.some((q) => q.source === 'contract') ? 'contract' : 'quote';
+  if (out.quantities.some((x) => x.source === lines) && out.quantities.some((x) => x.source !== lines)) out.warnings.push(`Quantities come from both the document and the ${lines}: the same item may be listed twice under different names.`);
   out.warnings.push(...(input.notes ?? []));
 
   // 5) Data-quality warnings — surface gaps, never guess.

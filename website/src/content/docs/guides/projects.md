@@ -21,10 +21,24 @@ the quote and are never guessed. The plan then goes to `autotask_build_project_f
 - **A block that isn't in the job** is skipped, and what followed it waits for what it waited for.
 - **No numbers in titles.** Autotask numbers tasks itself, so a typed "1.1" is dropped.
 - **Statement of work.** `autotask_extract_project_scope` sorts a scope into included, excluded, by others and so on. It reads pasted text,
-  a PDF or Word document on an opportunity, or an Autotask quote (quantities and quoted hours, no prices). It never guesses.
+  a PDF or Word document on an opportunity, an Autotask quote (quantities and quoted hours, no prices), or a contract (description,
+  estimated hours, charges, services and milestones, no amounts). With a quote and a contract, hours and items come from the quote. It
+  never guesses.
 - **Weekend dates.** Autotask moves a task date on a weekend to Monday. A task without dates takes the project's, ending on the Friday
   before if the project ends on a weekend.
 - **Prices are refused** in task text, because technicians read it.
+
+## Plan before the deal is won
+
+Build the project from the quote while the deal is open, as a **Proposal**: `autotask_build_project_from_plan` with
+`projectDefaults.projectType: 2`, then link it with `autotask_link_to_opportunity`. When the deal is won, `autotask_close_opportunity`
+with `createProject: true` takes that project live: its type becomes Client, and its phases, tasks and dates stay as planned. It is a
+dry run first, and never makes a second project.
+
+- **Won on Autotask's website, or by your quoting tool?** Run the same call. The deal isn't changed, only the project.
+- **Dates are not moved.** If the planned start is before the close date, the answer says so.
+- **An inactive proposal** becomes New. A completed one is left alone, unless you name it with `projectID`.
+- `autotask_report_sales_cycle` lists won deals whose project is still a proposal.
 
 ## Where it stands
 

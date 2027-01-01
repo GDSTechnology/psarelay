@@ -4,7 +4,7 @@
 import { AutotaskService } from '../src/services/autotask.service';
 import { TOOL_DEFINITIONS, TOOL_CATEGORIES } from '../src/handlers/tool.definitions';
 import { classifyRisk } from '../src/utils/risk';
-import { alreadyAt, pickOutcomeStatus } from '../src/utils/opportunity-close';
+import { alreadyAt, pickDeliveryProject, pickOutcomeStatus } from '../src/utils/opportunity-close';
 import { Logger } from '../src/utils/logger';
 import type { McpServerConfig } from '../src/types/mcp';
 
@@ -26,15 +26,15 @@ const FIELDS = [
 function world(opp: Record<string, any>, linkedProjects: Array<Record<string, any>> = []) {
   let stored = { ...opp };
   const http = {
-    get: jest.fn(async (e: string, id: number) => (e === 'Opportunities' && id === stored.id ? { ...stored } : null)),
-    update: jest.fn(async (_e: string, _id: number, patch: any) => { stored = { ...stored, ...patch }; }),
+    get: jest.fn(async (e: string, id: number) => (e === 'Opportunities' && id === stored.id ? { ...stored } : e === 'Projects' ? linkedProjects.find((p) => p.id === id) ?? null : null)),
+    update: jest.fn(async (e: string, id: number, patch: any, _o?: any) => { if (e === 'Projects') Object.assign(linkedProjects.find((p) => p.id === id)!, patch); else stored = { ...stored, ...patch }; }),
     query: jest.fn(async (e: string) => (e === 'Projects' ? linkedProjects : [])),
   };
   const svc = new AutotaskService(config, logger);
   jest.spyOn(svc as any, 'ensureClient').mockResolvedValue(http);
   jest.spyOn(svc, 'getFieldInfo').mockResolvedValue(FIELDS as any);
   jest.spyOn(svc, 'getPicklistValues').mockImplementation(async (_e: string, field: string) =>
-    (field === 'type' ? [{ value: '5', label: 'Client' }] : [{ value: '1', label: 'New' }]) as any);
+    (field === 'projectType' ? [{ value: '5', label: 'Client' }] : [{ value: '1', label: 'New' }]) as any);
   const createProject = jest.spyOn(svc, 'createProject').mockResolvedValue(777);
   return { svc, http, createProject };
 }
@@ -84,7 +84,7 @@ describe('closeOpportunity', () => {
     const { svc, createProject } = world(OPP);
     const r = await svc.closeOpportunity({ opportunityID: 50, outcome: 'won', closedDate: '2026-11-17', createProject: true, dryRun: false });
     expect(createProject).toHaveBeenCalledWith({
-      projectName: 'Firewall refresh', companyID: 0, type: 5, status: 1, startDateTime: '2026-11-17T00:00:00Z', endDateTime: '2026-12-17T00:00:00Z',
+      projectName: 'Firewall refresh', companyID: 0, projectType: 5, status: 1, startDateTime: '2026-11-17T00:00:00Z', endDateTime: '2026-12-17T00:00:00Z',
       opportunityID: 50, projectLeadResourceID: 5,
     });
     expect(r.project).toEqual({ status: 'created', projectID: 777, projectName: 'Firewall refresh' });
@@ -93,6 +93,47 @@ describe('closeOpportunity', () => {
     const r2 = await w2.svc.closeOpportunity({ opportunityID: 50, outcome: 'won', createProject: true, dryRun: false });
     expect(r2).toMatchObject({ status: 'unchanged', project: { status: 'exists', projectID: 31 } });
     expect(w2.createProject).not.toHaveBeenCalled();
+  });
+  test('a proposal built before the win goes live: dry run first, then type Client, without a second project', async () => {
+    const PROPOSAL = { id: 31, projectName: 'Cabling', projectType: 2, status: 0, startDateTime: '2026-11-01T00:00:00Z' };
+    const { svc, http, createProject } = world(OPP, [{ id: 30, projectType: 8 }, { ...PROPOSAL }]);
+    const o = { opportunityID: 50, outcome: 'won' as const, closedDate: '2026-11-17', createProject: true };
+    const plan = await svc.closeOpportunity(o);
+    expect(plan).toMatchObject({ status: 'planned', project: { status: 'go_live_planned', projectID: 31, body: { projectType: 5, status: 1, projectLeadResourceID: 5 } } });
+    expect(plan.project.datesNote).toContain('2026-11-01');
+    expect(http.update).not.toHaveBeenCalled();
+    const r = await svc.closeOpportunity({ ...o, dryRun: false });
+    expect(http.update).toHaveBeenCalledWith('Projects', 31, { projectType: 5, status: 1, projectLeadResourceID: 5 }, { patchOnly: true });
+    expect(r).toMatchObject({ status: 'closed', project: { status: 'live', projectID: 31, verified: true } });
+    expect(createProject).not.toHaveBeenCalled();
+    // Again: the deal is won and the project is live, so nothing is written.
+    expect(await svc.closeOpportunity({ ...o, dryRun: false })).toMatchObject({ status: 'unchanged', project: { status: 'exists', projectID: 31 } });
+    expect(http.update).toHaveBeenCalledTimes(2);
+  });
+  test('a deal already won on the website: only the project is changed; a refusal is reported as partial', async () => {
+    const w = world({ ...OPP, status: 3 }, [{ id: 31, projectName: 'Cabling', projectType: 2, status: 2, projectLeadResourceID: 9 }]);
+    expect(await w.svc.closeOpportunity({ opportunityID: 50, outcome: 'won', dryRun: false })).toMatchObject({ status: 'unchanged', proposalNote: expect.stringContaining('createProject:true') });
+    expect(w.http.update).not.toHaveBeenCalled();
+    w.http.update.mockRejectedValueOnce(new Error('HTTP 500 no'));
+    expect(await w.svc.closeOpportunity({ opportunityID: 50, outcome: 'won', createProject: true, dryRun: false })).toMatchObject({ status: 'partial', project: { status: 'failed', projectID: 31, error: 'HTTP 500 no' } });
+    expect(await w.svc.closeOpportunity({ opportunityID: 50, outcome: 'won', createProject: true, dryRun: false })).toMatchObject({ status: 'closed', project: { status: 'live' } });
+    expect(w.http.update.mock.calls.every((c) => c[0] === 'Projects' && JSON.stringify(c[2]) === '{"projectType":5}')).toBe(true);
+  });
+  test('which linked project: a live one wins, several proposals ask, a completed one is only taken live by name', () => {
+    const p = (id: number, projectType: number, status = 1) => ({ id, projectName: `P${id}`, projectType, status });
+    expect(pickDeliveryProject([])).toEqual({ kind: 'none' });
+    expect(pickDeliveryProject([p(1, 3), p(2, 8)])).toEqual({ kind: 'none' });
+    expect(pickDeliveryProject([p(1, 2), p(2, 5)])).toMatchObject({ kind: 'exists', project: { id: 2 } });
+    expect(pickDeliveryProject([p(1, 2), p(2, 2)])).toMatchObject({ kind: 'invalid', error: expect.stringContaining('1 "P1", 2 "P2"') });
+    expect(pickDeliveryProject([p(1, 2), p(2, 2)], 2)).toMatchObject({ kind: 'go_live', project: { id: 2 } });
+    expect(pickDeliveryProject([p(1, 2, 5)])).toMatchObject({ kind: 'exists' });
+    expect(pickDeliveryProject([p(1, 2, 5)], 1)).toMatchObject({ kind: 'go_live' });
+    expect(pickDeliveryProject([p(1, 2)], 7)).toMatchObject({ kind: 'invalid' });
+  });
+  test('dates given for a proposal are refused, not ignored', async () => {
+    const { svc, http } = world(OPP, [{ id: 31, projectName: 'Cabling', projectType: 2, status: 1 }]);
+    expect(await svc.closeOpportunity({ opportunityID: 50, outcome: 'won', createProject: true, projectStartDate: '2026-12-01', dryRun: false })).toMatchObject({ status: 'invalid', error: expect.stringContaining('planned with') });
+    expect(http.update).not.toHaveBeenCalled();
   });
   test('project failure after the close is reported as partial', async () => {
     const { svc, createProject } = world(OPP);

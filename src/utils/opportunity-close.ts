@@ -44,3 +44,29 @@ export function alreadyAt(values: PicklistValue[] | undefined, current: unknown,
 export function closeDateTime(day: string): string {
   return `${day}T12:00:00Z`;
 }
+
+/** Projects.projectType and status (system values). */
+const PROPOSAL = 2, TEMPLATE = 3, BASELINE = 8, COMPLETE = 5;
+export interface LinkedProject { id: number; projectName?: string | null; projectType?: number | null; status?: number | null; startDateTime?: string | null; projectLeadResourceID?: number | null }
+/** Planned before the deal was won and not live yet. A completed proposal was finished as it is. */
+export const isOpenProposal = (p: { projectType?: number | null | undefined; status?: unknown }): boolean => Number(p.projectType) === PROPOSAL && Number(p.status) !== COMPLETE;
+
+export type DeliveryPick =
+  | { kind: 'none' } | { kind: 'exists'; project: LinkedProject } | { kind: 'go_live'; project: LinkedProject } | { kind: 'invalid'; error: string };
+
+/** What a won deal does with the projects already linked to it: reuse the live one, take its proposal live, or ask. */
+export function pickDeliveryProject(linked: LinkedProject[], projectID?: number | undefined): DeliveryPick {
+  const own = linked.filter((p) => ![TEMPLATE, BASELINE].includes(Number(p.projectType)));
+  const list = (ps: LinkedProject[]) => ps.map((p) => `${p.id} "${p.projectName ?? ''}"`).join(', ');
+  if (projectID != null) {
+    const p = own.find((x) => Number(x.id) === Number(projectID));
+    if (!p) return { kind: 'invalid', error: `Project ${projectID} is not linked to this opportunity${own.length ? ` (linked: ${list(own)})` : ''}. Link it first with autotask_link_to_opportunity.` };
+    return Number(p.projectType) === PROPOSAL ? { kind: 'go_live', project: p } : { kind: 'exists', project: p };
+  }
+  const live = own.find((p) => Number(p.projectType) !== PROPOSAL);
+  if (live) return { kind: 'exists', project: live };
+  const open = own.filter(isOpenProposal);
+  if (open.length > 1) return { kind: 'invalid', error: `${open.length} proposal projects are linked to this opportunity: ${list(open)}. Pass projectID with the one to take live.` };
+  if (open[0]) return { kind: 'go_live', project: open[0] };
+  return own[0] ? { kind: 'exists', project: own[0] } : { kind: 'none' };
+}

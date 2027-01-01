@@ -28,7 +28,7 @@ import {
 import { checkProtectedCompanyMutation, isUnsafeCompanyName } from '../utils/company-guard';
 import { resolveActionType } from '../utils/company-todo';
 import { pickSalesActionType, resolveFollowupDue } from '../utils/sales-followup';
-import { alreadyAt as oppAlreadyAt, closeDateTime, pickOutcomeStatus, type Outcome } from '../utils/opportunity-close';
+import { alreadyAt as oppAlreadyAt, closeDateTime, pickDeliveryProject, pickOutcomeStatus, type LinkedProject, type Outcome } from '../utils/opportunity-close';
 import { correlateSalesCycle, salesPhase, type SalesRecord } from '../utils/sales-cycle';
 import { buildContactSearchFilter, normalizeContactNote } from '../utils/contact';
 import { resolveCompanyOwnerResourceID } from '../utils/company-owner';
@@ -8158,13 +8158,14 @@ export class AutotaskService {
    * Close an opportunity as won or lost (#20 §7). Status, win / loss reason come from live picklists by label;
    * only fields this tenant has and can write are sent (closedDate, lostDate, win/lossReason(+Detail),
    * probability 100 / 0). Rerun-safe: an opportunity already at the outcome writes nothing. A won opportunity
-   * can also get its delivery project (type Client, status New, linked by opportunityID); a project already
-   * linked to the opportunity is reused, never duplicated. dryRun returns the plan.
+   * can also get its delivery project (type Client, status New, linked by opportunityID); a live project already
+   * linked to the opportunity is reused, never duplicated, and a Proposal project built before the win goes live
+   * (type Client, with its phases, tasks and dates as they are). dryRun returns the plan.
    */
   async closeOpportunity(o: {
     opportunityID: number; outcome: Outcome; reason?: string | number | undefined; reasonDetail?: string | undefined; status?: string | number | undefined;
     closedDate?: string | undefined; createProject?: boolean | undefined; projectName?: string | undefined; projectStartDate?: string | undefined;
-    projectEndDate?: string | undefined; projectLeadResourceID?: number | undefined; dryRun?: boolean | undefined;
+    projectEndDate?: string | undefined; projectLeadResourceID?: number | undefined; projectID?: number | undefined; dryRun?: boolean | undefined;
   }): Promise<Record<string, any>> {
     const outcome = String(o.outcome ?? '').toLowerCase() as Outcome;
     if (outcome !== 'won' && outcome !== 'lost') return { status: 'invalid', error: 'outcome must be "won" or "lost".' };
@@ -8207,10 +8208,32 @@ export class AutotaskService {
 
     // Delivery project (won only): reuse one already linked to this opportunity.
     let project: Record<string, any> | undefined;
+    let proposalNote: string | undefined;
+    const linkedProjects = () => http.query<LinkedProject>('Projects', [{ op: 'eq', field: 'opportunityID', value: id }], { includeFields: ['id', 'projectName', 'projectType', 'status', 'startDateTime', 'projectLeadResourceID'], maxRecords: 200, noCache: true });
+    if (outcome === 'won' && !o.createProject) {
+      const waiting = pickDeliveryProject(await linkedProjects().catch(() => []));
+      if (waiting.kind === 'go_live') proposalNote = `Its proposal project "${waiting.project.projectName ?? waiting.project.id}" stays a proposal: pass createProject:true to take it live.`;
+    }
     if (o.createProject) {
-      const linked = (await http.query<Record<string, any>>('Projects', [{ op: 'eq', field: 'opportunityID', value: id }], { includeFields: ['id', 'projectName', 'status'], maxRecords: 5, noCache: true }))[0];
-      if (linked) project = { status: 'exists', projectID: linked.id, projectName: linked.projectName ?? null };
-      else {
+      const found = pickDeliveryProject(await linkedProjects(), o.projectID);
+      if (found.kind === 'invalid') return { status: 'invalid', opportunityID: id, error: found.error };
+      if (found.kind === 'exists') project = { status: 'exists', projectID: found.project.id, projectName: found.project.projectName ?? null };
+      else if (found.kind === 'go_live') {
+        const p = found.project;
+        if (o.projectStartDate || o.projectEndDate) return { status: 'invalid', opportunityID: id, error: `The proposal project "${p.projectName ?? p.id}" goes live with the dates it was planned with. Leave out projectStartDate and projectEndDate, and change the dates on the project.` };
+        const lead = o.projectLeadResourceID ?? (p.projectLeadResourceID == null ? opp.ownerResourceID : null);
+        const planned = String(p.startDateTime ?? '').slice(0, 10);
+        project = {
+          status: 'go_live_planned', projectID: p.id, projectName: o.projectName ?? p.projectName ?? null,
+          body: {
+            projectType: 5,
+            ...([0, 5].includes(Number(p.status ?? 1)) ? { status: 1 } : {}),
+            ...(o.projectName ? { projectName: String(o.projectName).slice(0, 100) } : {}),
+            ...(lead != null && String(lead) !== '' ? { projectLeadResourceID: Number(lead) } : {}),
+          },
+          ...(planned && planned < day ? { datesNote: `It was planned to start ${planned}, before the close date. Its dates are not moved: check the project and task dates.` } : {}),
+        };
+      } else {
         const pick = async (fieldName: string, label: string, fallback: number) => {
           const m = matchPicklist(await this.getPicklistValues('Projects', fieldName).catch(() => [] as PicklistValue[]), label);
           return m.ok ? m.value : fallback;
@@ -8221,7 +8244,7 @@ export class AutotaskService {
         const lead = o.projectLeadResourceID ?? opp.ownerResourceID;
         const body: Record<string, any> = {
           projectName: String(o.projectName ?? opp.title ?? `Opportunity ${id}`).slice(0, 100),
-          companyID: opp.companyID, type: await pick('type', 'Client', 5), status: await pick('status', 'New', 1),
+          companyID: opp.companyID, projectType: await pick('projectType', 'Client', 5), status: await pick('status', 'New', 1),
           startDateTime: `${start}T00:00:00Z`, endDateTime: `${end}T00:00:00Z`, opportunityID: id,
           ...(lead != null && String(lead) !== '' ? { projectLeadResourceID: Number(lead) } : {}),
         };
@@ -8231,7 +8254,10 @@ export class AutotaskService {
 
     const summary = { opportunityID: id, title: opp.title ?? null, companyID: opp.companyID ?? null, outcome, statusLabel: st.label, closedDate: day };
     const changes = Object.fromEntries(Object.entries(patch).map(([k, v]) => [k, { from: opp[k] ?? null, to: v }]));
-    const extras = notSent.length ? { notSent, notSentNote: `This tenant has no writable ${notSent.join(', ')} on Opportunities — not sent.` } : {};
+    const extras = {
+      ...(notSent.length ? { notSent, notSentNote: `This tenant has no writable ${notSent.join(', ')} on Opportunities — not sent.` } : {}),
+      ...(proposalNote ? { proposalNote } : {}),
+    };
     if (!Object.keys(patch).length && (!project || project.status === 'exists')) {
       return { status: 'unchanged', ...summary, ...(project ? { project } : {}), ...extras, message: `Opportunity "${opp.title ?? id}" is already ${outcome}${project ? ` and has its project${project.projectName ? ` "${project.projectName}"` : ''}` : ''} — nothing written.` };
     }
@@ -8248,6 +8274,16 @@ export class AutotaskService {
         return { status: 'partial', ...summary, changes, notApplied, ...extras, project: { status: 'failed', error: e instanceof Error ? e.message : String(e), body: project.body },
           message: `Opportunity "${opp.title ?? id}" was closed as ${outcome}, but creating the delivery project failed. A re-run skips the close and retries the project.` };
       }
+    } else if (project?.status === 'go_live_planned') {
+      const { body, ...rest } = project;
+      try {
+        await http.update('Projects', Number(project.projectID), body, { patchOnly: true });
+      } catch (e) {
+        return { status: 'partial', ...summary, changes, notApplied, ...extras, project: { ...rest, status: 'failed', error: e instanceof Error ? e.message : String(e), body },
+          message: `Opportunity "${opp.title ?? id}" was closed as ${outcome}, but its proposal project could not be taken live. A re-run skips the close and retries the project.` };
+      }
+      const now = await http.get<Record<string, any>>('Projects', Number(project.projectID)).catch(() => null);
+      project = { ...rest, status: 'live', verified: Number(now?.projectType) === body.projectType };
     }
     this.logger.info(`Opportunity ${id} closed as ${outcome}${project?.projectID ? ` (project ${project.projectID})` : ''}`);
     return { status: 'closed', ...summary, changes, notApplied, verified: !!after, ...(project ? { project } : {}), ...extras };
@@ -8290,12 +8326,12 @@ export class AutotaskService {
     ] as const;
     const rows: Record<string, SalesRecord[]> = { quote: [], contract: [], project: [] };
     const unlinked: Record<string, SalesRecord[]> = { contract: [], project: [] };
-    const shape = (s: (typeof specs)[number], x: Record<string, any>): SalesRecord => ({ id: Number(x.id), companyID: x.companyID ?? null, opportunityID: x.opportunityID ?? null, name: x[s.name] ?? null, startDate: x[s.start] ?? null, status: x.status ?? null });
+    const shape = (s: (typeof specs)[number], x: Record<string, any>): SalesRecord => ({ ...(x.projectType != null ? { projectType: Number(x.projectType) } : {}), id: Number(x.id), companyID: x.companyID ?? null, opportunityID: x.opportunityID ?? null, name: x[s.name] ?? null, startDate: x[s.start] ?? null, status: x.status ?? null });
     const wonCompanies = [...new Set(opps.filter((x) => salesPhase(x.statusLabel) === 'won' && x.companyID != null).map((x) => Number(x.companyID)))];
     for (const s of specs) {
       const have = new Set((await this.getFieldInfo(s.entity)).map((f) => f.name));
       if (!have.has('opportunityID')) { skipped.push(`${s.entity} has no opportunityID field in this tenant`); continue; }
-      const include = pick(have, ['id', 'companyID', 'opportunityID', s.name, s.start, 'status']);
+      const include = pick(have, ['id', 'companyID', 'opportunityID', s.name, s.start, 'status', ...(s.kind === 'project' ? ['projectType'] : [])]);
       for (let i = 0; i < oppIDs.length; i += 200) {
         const chunk = oppIDs.slice(i, i + 200);
         const got = await http.query<Record<string, any>>(s.entity, [{ op: 'in', field: 'opportunityID', value: chunk }], { includeFields: include, maxRecords: 2000, noCache: true });

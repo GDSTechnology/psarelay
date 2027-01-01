@@ -6,6 +6,7 @@
 // Findings:
 //   company_mismatch     (error)   a linked quote / contract / project is on another company
 //   won_no_delivery      (warning) a won opportunity with no contract and no project
+//   won_proposal_not_live (warning) a won opportunity whose project is still the proposal built before the win
 //   lost_with_delivery   (warning) a lost opportunity that still has a contract or project
 //   unlinked_delivery    (warning) a contract / project with no opportunity, on a company that
 //                                  has a won opportunity lacking that kind of delivery — the
@@ -16,14 +17,16 @@
 // anything starting "Lost" or "Closed lost" = lost, else open. Company 0 is a real company
 // (the tenant's own), so ids are compared with `!= null`, never truthiness.
 
+import { isOpenProposal } from './opportunity-close';
+
 export type SalesPhase = 'won' | 'lost' | 'open';
 export type LinkKind = 'quote' | 'contract' | 'project';
 
 export interface SalesOpportunity { id: number; title?: string | null; companyID?: number | null; status?: number | null; statusLabel?: string | null; closedDate?: string | null; createDate?: string | null }
-export interface SalesRecord { id: number; companyID?: number | null; opportunityID?: number | null; name?: string | null; startDate?: string | null; status?: number | string | null }
+export interface SalesRecord { id: number; companyID?: number | null; opportunityID?: number | null; name?: string | null; startDate?: string | null; status?: number | string | null; /** Projects only. */ projectType?: number | null }
 
 export interface SalesFinding {
-  code: 'company_mismatch' | 'won_no_delivery' | 'lost_with_delivery' | 'unlinked_delivery' | 'won_no_quote';
+  code: 'company_mismatch' | 'won_no_delivery' | 'won_proposal_not_live' | 'lost_with_delivery' | 'unlinked_delivery' | 'won_no_quote';
   severity: 'error' | 'warning' | 'info';
   opportunityID: number | null;
   kind?: LinkKind;
@@ -106,9 +109,17 @@ export function correlateSalesCycle(input: {
         }
       }
     }
-    const delivered = ch.contracts.length + ch.projects.length > 0;
-    if (ch.phase === 'won' && !delivered) findings.push({ code: 'won_no_delivery', severity: 'warning', opportunityID: ch.opportunityID, message: `Opportunity ${said(ch)} is won (${ch.statusLabel}) but no contract or project is linked to it.` });
-    if (ch.phase === 'lost' && delivered) findings.push({ code: 'lost_with_delivery', severity: 'warning', opportunityID: ch.opportunityID, message: `Opportunity ${said(ch)} is lost but has ${ch.contracts.length} contract(s) and ${ch.projects.length} project(s) linked — the outcome or the links are wrong.` });
+    // A proposal project is a plan, not delivery: normal on an open or lost deal, and waiting to go live on a won one.
+    const proposals = ch.projects.filter(isOpenProposal), live = ch.projects.length - proposals.length;
+    const delivered = ch.contracts.length + live > 0;
+    if (ch.phase === 'won' && proposals.length && !live) {
+      findings.push({
+        code: 'won_proposal_not_live', severity: 'warning', opportunityID: ch.opportunityID, kind: 'project', recordID: proposals[0]!.id,
+        message: `Opportunity ${said(ch)} is won, but its project ${proposals[0]!.name ? `"${proposals[0]!.name}"` : proposals[0]!.id} is still a proposal. Take it live.`,
+        repair: { tool: 'autotask_close_opportunity', args: { opportunityId: ch.opportunityID, outcome: 'won', createProject: true } },
+      });
+    } else if (ch.phase === 'won' && !delivered) findings.push({ code: 'won_no_delivery', severity: 'warning', opportunityID: ch.opportunityID, message: `Opportunity ${said(ch)} is won (${ch.statusLabel}) but no contract or project is linked to it.` });
+    if (ch.phase === 'lost' && delivered) findings.push({ code: 'lost_with_delivery', severity: 'warning', opportunityID: ch.opportunityID, message: `Opportunity ${said(ch)} is lost but has ${ch.contracts.length} contract(s) and ${live} project(s) linked — the outcome or the links are wrong.` });
     if (ch.phase === 'won' && ch.quotes.length === 0) findings.push({ code: 'won_no_quote', severity: 'info', opportunityID: ch.opportunityID, message: `Opportunity ${said(ch)} is won with no quote.` });
   }
 
