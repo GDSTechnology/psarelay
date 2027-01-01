@@ -13,10 +13,12 @@ Workflow defaults (commits, changelog, memory) come from the global `~/.claude/C
 - **Positioning** (user, 2026-12-31): an MCP server for MSPs and IT professionals. independent of any PSA vendor. Main copy
   says "your PSA". Autotask is supported today; ConnectWise PSA, HaloPSA and Syncro are only being EVALUATED: always say so, no dates.
 - **A checklist library has a native apply**: `POST /Tickets/{id}/ChecklistLibraries` (Swagger; returns no id, a repeat adds every item
-  again). Limits per ticket: 40 checklist items, 30 additional contacts, 100 additional devices. Not yet run live.
+  again). Limits per ticket: 40 checklist items, 30 additional contacts, 100 additional devices. Apply and repeat work live (2026-12-31);
+  the limits and the item-by-item fallback are only covered by tests.
 - An additional contact may be of the ticket's company **or its parent**; an additional device only of the ticket's own company. Autotask's
-  refusal of a device names the ticket and device ids the wrong way round.
+  refusal of a device names the ticket and device ids the wrong way round. Parent-company contact: add and remove work live.
 - `TicketAdditionalConfigurationItems` is written under the ticket (`/Tickets/{id}/AdditionalConfigurationItems`); the top level only reads.
+  Add and remove work live (2026-12-31).
 
 ## Learnings - 2026-12-30
 
