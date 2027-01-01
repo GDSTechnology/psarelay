@@ -59,6 +59,16 @@ describe('correlateSalesCycle', () => {
     expect(r.summary).toMatchObject({ opportunities: 4, won: 2, lost: 1, open: 1, company_mismatch: 1 });
   });
 
+  test('a proposal project is not delivery: a won deal still on its proposal is flagged, a lost one is fine', () => {
+    const r = correlateSalesCycle({
+      opportunities: OPPS, quotes: [], contracts: [],
+      projects: [{ id: 30, companyID: 0, opportunityID: 1, projectType: 2, status: 1 }, { id: 31, companyID: 5, opportunityID: 2, projectType: 2, status: 5 }, { id: 32, companyID: 5, opportunityID: 3, projectType: 2, status: 1 }],
+    });
+    const codes = r.findings.filter((f) => f.code !== 'won_no_quote').map((f) => `${f.code}:${f.opportunityID}`);
+    expect(codes).toEqual(['won_proposal_not_live:1']);
+    expect(r.findings.find((f) => f.code === 'won_proposal_not_live')!.repair).toEqual({ tool: 'autotask_close_opportunity', args: { opportunityId: 1, outcome: 'won', createProject: true } });
+  });
+
   test('an unlinked contract on a company with exactly one won deal lacking one gets a suggested repair', () => {
     const r = correlateSalesCycle({
       opportunities: OPPS, quotes: [], contracts: [], projects: [],

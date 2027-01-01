@@ -124,6 +124,45 @@ describe('scope sources: a document or a quote in Autotask', () => {
     expect(r.excluded).toContain('Electrical work');
     expect(r.warnings.some((w) => w.includes('both the document and the quote'))).toBe(true);
   });
+  const contract = (c: any, rows: Record<string, any[]> = {}) => {
+    const query = jest.fn(async (e: string, _f: any[], _o: any) => (e === 'Contracts' ? (c ? [c] : []) : e === 'QuoteItems' ? ITEMS : rows[e] ?? []));
+    return { query, s: { httpClient: async () => ({ query }), getOpportunityAttachment: jest.fn(async () => null) } as any };
+  };
+  const withStones = async (s: any, a: any) => { const f = await readScopeSources(s, a); return extractProjectScope({ sowText: f.sowText, quote: f.quote, notes: f.notes, source: f.source, scope: f.milestones?.length ? { milestones: f.milestones } : undefined }); };
+  test('a contract: text, hours, charges and milestones in date order, never amounts', async () => {
+    const { s, query } = contract({ id: 7, contractName: 'Office move', contractType: 3, description: SOW, estimatedHours: 24, opportunityID: 3, estimatedRevenue: 999 }, {
+      ContractCharges: [{ id: 1, name: 'Camera', unitQuantity: 4, status: 3, unitPrice: 999 }, { id: 2, name: 'Old camera', unitQuantity: 4, status: 8 }],
+      ContractMilestones: [{ id: 2, title: 'Final', dateDue: '2027-03-01T00:00:00Z', amount: 999 }, { id: 1, title: 'Deposit', dateDue: '2027-01-05T00:00:00Z' }],
+    });
+    const r = await withStones(s, { contractId: 7 });
+    expect(r.source).toBe('contract 7');
+    expect(r.excluded).toContain('Electrical work');
+    expect(r.quotedLabor).toEqual([{ item: 'Office move', hours: 24 }]);
+    expect(r.quantities).toContainEqual({ item: 'Camera', quantity: 4, source: 'contract' });
+    expect(r.milestones.slice(0, 2)).toEqual([{ text: 'Deposit', date: '2027-01-05' }, { text: 'Final', date: '2027-03-01' }]);
+    expect(r.warnings.some((w) => w.includes('opportunity 3'))).toBe(true);
+    expect(JSON.stringify(r)).not.toMatch(/999|Old camera/);
+    const asked = query.mock.calls.flatMap((c) => c[2].includeFields);
+    expect(asked.filter((f: string) => /amount|price|cost|revenue|fee|rate/i.test(f))).toEqual([]);
+  });
+  test('a block hours contract: the hours bought are not items', async () => {
+    const r = await withStones(contract({ id: 7, contractType: 4, description: SOW }, { ContractCharges: [{ id: 1, name: 'Block Purchase', unitQuantity: 25, status: 6 }] }).s, { contractId: 7 });
+    expect(JSON.stringify(r)).not.toContain('Block Purchase');
+  });
+  test('a contract with a quote: hours and items are counted once, from the quote', async () => {
+    const { s } = contract({ id: 7, contractName: 'Move', contractType: 3, description: 'x', estimatedHours: 40 }, { ContractCharges: [{ id: 1, name: 'UniFi Switch 48', unitQuantity: 3, status: 3 }] });
+    const r = await withStones(s, { contractId: 7, quoteId: 9, sowText: SOW });
+    expect(r.source).toBe('quote 9 + contract 7');
+    expect(r.quotedLabor).toEqual([{ item: 'Cabling labor', hours: 40 }]);
+    expect(r.quantities.some((q) => q.source === 'contract')).toBe(false);
+    expect(r.warnings).toEqual(expect.arrayContaining([expect.stringContaining('come from the quote'), expect.stringContaining('description was not read')]));
+  });
+  test('a recurring contract names its services; an empty or unknown one says so', async () => {
+    const r = await withStones(contract({ id: 8, contractType: 7 }, { ContractServices: [{ id: 1, serviceID: 5 }], Services: [{ id: 5, name: 'Managed backup' }] }).s, { contractId: 8 });
+    expect(r.included).toEqual(['Managed backup']);
+    expect((await readScopeSources(contract({ id: 8, contractType: 1 }).s, { contractId: 8 })).notes[0]).toContain('no description');
+    await expect(readScopeSources(contract(null).s, { contractId: 8 })).rejects.toThrow('not found');
+  });
   test('pasted text alone reads nothing; unclear input is refused', async () => {
     const { s, query } = make([]);
     expect(await readScopeSources(s, { sowText: SOW })).toMatchObject({ sowText: SOW, notes: [] });

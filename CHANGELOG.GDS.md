@@ -13,7 +13,19 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
-## Unreleased — One-call briefings; ticket devices and checklists done Autotask's way
+## Unreleased — Contracts as a scope source; proposal projects go live when the deal is won
+
+- **Closing a won deal can create its project again.** The project type was sent as `type`, but Autotask's field is `projectType`, so
+  the deal was closed and the project refused. This is the same mistake as #287, in `autotask_close_opportunity`.
+- **A project planned before the win goes live (#46).** With `createProject: true`, a Proposal project linked to the opportunity becomes a
+  Client project with its phases, tasks and dates, instead of being reported as "already there" and left a proposal. This also works when
+  the deal was won elsewhere. With several proposals, `projectID` says which. Templates and baselines are no longer taken for the project.
+- **`autotask_report_sales_cycle` finds won deals whose project is still a proposal** (`won_proposal_not_live`). An open proposal no longer
+  counts as delivery, so a lost deal with one isn't flagged.
+- **`autotask_extract_project_scope` reads a contract (#46):** description, estimated hours, charges, services and milestones, never
+  amounts. With a quote as well, hours and items are counted once, from the quote.
+
+## v6.57.0 — 2026-12-31 — One-call briefings; ticket devices and checklists done Autotask's way
 
 PSArelay works directly with the Autotask REST API. It doesn't use or connect to Kaseya's MCP server. The briefing and some of the checks
 below follow ideas from Kaseya's Apache-2.0 skills (credited in NOTICE); the code is our own.

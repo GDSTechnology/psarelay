@@ -3046,7 +3046,7 @@ export class AutotaskToolHandler {
       ['autotask_extract_project_scope', async (a) => {
         // Deterministic, no reference-project inference. Reads Autotask only for a named document or quote.
         const from = await readScopeSources(s, a);
-        const r = extractProjectScope({ sowText: from.sowText, scope: a.scope, source: a.source ?? from.source, quantityBuckets: a.quantityBuckets, quote: from.quote, notes: from.notes });
+        const r = extractProjectScope({ sowText: from.sowText, scope: from.milestones?.length ? { ...a.scope, milestones: [...(a.scope?.milestones ?? []), ...from.milestones] } : a.scope, source: a.source ?? from.source, quantityBuckets: a.quantityBuckets, quote: from.quote, notes: from.notes });
         const counts = `${r.included.length} in / ${r.excluded.length} out / ${r.assumptions.length} assumption(s) / ${r.quantities.length} qty${r.quotedLabor?.length ? ` / ${r.quotedLabor.reduce((n, x) => n + x.hours, 0)} quoted hour(s)` : ''}`;
         return {
           result: r,
@@ -4087,15 +4087,17 @@ export class AutotaskToolHandler {
         const r = await s.closeOpportunity({
           opportunityID: Number(a.opportunityId ?? a.opportunityID), outcome: a.outcome, reason: a.reason, reasonDetail: a.reasonDetail, status: a.status,
           closedDate: a.closedDate, createProject: a.createProject === true, projectName: a.projectName, projectStartDate: a.projectStartDate,
-          projectEndDate: a.projectEndDate, projectLeadResourceID: a.projectLeadResourceID, dryRun: a.dryRun !== false,
+          projectEndDate: a.projectEndDate, projectLeadResourceID: a.projectLeadResourceID, projectID: a.projectID, dryRun: a.dryRun !== false,
         });
         const fmt = (v: unknown) => (v === null || v === undefined || v === '' ? '(empty)' : String(v));
         const changed = Object.entries((r.changes ?? {}) as Record<string, { from: unknown; to: unknown }>).map(([k, c]) => `${k}: ${fmt(c.from)} → ${fmt(c.to)}`).join('; ');
         const opp = `opportunity ${r.opportunityID}${r.title ? ` "${r.title}"` : ''}`;
         const proj = r.project ? (r.project.status === 'planned' ? ` Delivery project to create: "${r.project.body?.projectName}" (${String(r.project.body?.startDateTime).slice(0, 10)} → ${String(r.project.body?.endDateTime).slice(0, 10)}).`
           : r.project.status === 'created' ? ` Created delivery project ${r.project.projectID} "${r.project.projectName}".`
+          : r.project.status === 'go_live_planned' ? ` Takes its proposal project "${r.project.projectName}" live (type Proposal → Client${r.project.body?.status != null ? ', status New' : ''}); phases, tasks and dates stay as planned.`
+          : r.project.status === 'live' ? ` Its proposal project "${r.project.projectName}" is now live (type Client)${r.project.verified ? '' : ' (WARNING: not confirmed on read-back, check its type)'}.`
           : r.project.status === 'exists' ? ` Project ${r.project.projectID} is already linked to it — reused.` : '') : '';
-        const note = r.notSentNote ? ` ${r.notSentNote}` : '';
+        const note = [r.project?.datesNote, r.proposalNote, r.notSentNote].filter(Boolean).map((x) => ` ${x}`).join('');
         const choices = r.choices ? ` Choices: ${formatChoices(r.choices)}.` : '';
         const msg: Record<string, string> = {
           planned: `DRY RUN (nothing written) — close ${opp} as ${String(r.outcome).toUpperCase()} (status "${r.statusLabel}", ${r.closedDate}). ${changed || 'Status already set.'}${proj}${note} Show this to the user; after they approve, call again with dryRun:false and confirm:true.`,

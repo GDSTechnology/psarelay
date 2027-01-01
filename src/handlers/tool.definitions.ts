@@ -2847,7 +2847,7 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
   },
   {
     name: 'autotask_extract_project_scope',
-    description: "Front of the SOW-to-project pipeline (#46 §8): deterministically parse a Statement of Work into a normalized, reviewable scope envelope — NO Autotask writes, NO AI, and it NEVER infers scope from a reference project (only from what you give it). Section-parses `sowText` into the canonical buckets — included / excluded / byOthers / assumptions / allowances / customerProvided / vendorProvided / dependencies / milestones — using heading detection (markdown headings, 'X:' labels, or known section names like 'Out of Scope', 'By Others', 'Assumptions'). Extracts BOM-style quantities from in-scope lines ('(12) drops', '12x cameras', '48 jacks') into a structured quantities list (feeds §9 BOM → calculated hours). The source can also be a PDF or Word document on an opportunity (`opportunityId` + `attachmentId`) or an Autotask quote (`quoteId`, or `opportunityId` alone): its products and charges become quantities and its labor lines `quotedLabor`, without prices; optional lines are not counted. Merges a caller-supplied partial `scope` (e.g. from an LLM) with the parsed text. Anything it can't classify goes to `unclassified` (never dropped), plus data-quality `warnings`. The output scope is the reviewable artifact to approve before generate_project_labor_plan / calculate_project_schedule / build_project_from_plan.",
+    description: "Front of the SOW-to-project pipeline (#46 §8): deterministically parse a Statement of Work into a normalized, reviewable scope envelope — NO Autotask writes, NO AI, and it NEVER infers scope from a reference project (only from what you give it). Section-parses `sowText` into the canonical buckets — included / excluded / byOthers / assumptions / allowances / customerProvided / vendorProvided / dependencies / milestones — using heading detection (markdown headings, 'X:' labels, or known section names like 'Out of Scope', 'By Others', 'Assumptions'). Extracts BOM-style quantities from in-scope lines ('(12) drops', '12x cameras', '48 jacks') into a structured quantities list (feeds §9 BOM → calculated hours). The source can also be a PDF or Word document on an opportunity (`opportunityId` + `attachmentId`) or an Autotask quote (`quoteId`, or `opportunityId` alone): its products and charges become quantities and its labor lines `quotedLabor`, without prices; optional lines are not counted. Or a contract (`contractId`): description, estimated hours, charges, services and milestones, never amounts. Merges a caller-supplied partial `scope` (e.g. from an LLM) with the parsed text. Anything it can't classify goes to `unclassified` (never dropped), plus data-quality `warnings`. The output scope is the reviewable artifact to approve before generate_project_labor_plan / calculate_project_schedule / build_project_from_plan.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -2856,6 +2856,7 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
         attachmentId: { type: 'number', description: 'A PDF, Word (.docx) or text file on the opportunity (autotask_search_opportunity_attachments), read instead of sowText' },
         zipEntry: { type: 'string', description: 'File to read when the attachment is a zip with more than one document' },
         quoteId: { type: 'number', description: 'Take quantities and sold hours from this Autotask quote. Can be combined with a document' },
+        contractId: { type: 'number', description: 'Read this contract: its description as text, its milestones, and, when no quote is read, its estimated hours and charges. Can be combined with a document or quote' },
         scope: {
           type: 'object',
           description: 'A partial scope to merge with the parsed text (e.g. pre-structured by an LLM caller). Same shape as the output; string[] buckets + milestones[] + quantities[].',
@@ -4309,7 +4310,8 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
       'from this tenant\'s picklists (won → "Closed", lost → "Lost"); sets the close date (default today), lost date, ' +
       'probability 100 / 0, and the reason + detail where the tenant has those fields. For a won deal, createProject:true ' +
       'also creates the delivery project (type Client, status New, linked to the opportunity, lead = the opportunity owner, ' +
-      '30 days unless dates are given) — a project already linked to the opportunity is reused. Already closed that way → ' +
+      '30 days unless dates are given). A live project already linked to the opportunity is reused; a Proposal project built ' +
+      'before the win goes live instead (type Client, phases, tasks and dates kept), also when the deal is already won. Already closed that way → ' +
       'nothing written. DEFAULTS TO A DRY RUN: show the plan to the user, then call again with dryRun:false and confirm:true.',
     annotations: { title: 'Close opportunity (won / lost)', readOnlyHint: false, idempotentHint: true },
     inputSchema: {
@@ -4321,7 +4323,8 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
         reasonDetail: { type: 'string', description: 'Free-text detail on why it was won / lost' },
         closedDate: { type: 'string', description: 'Close date YYYY-MM-DD (default today)' },
         status: { type: 'string', description: 'Override the status label to set (only when the tenant renamed "Closed" / "Lost")' },
-        createProject: { type: 'boolean', description: 'Won only: also create the delivery project' },
+        createProject: { type: 'boolean', description: 'Won only: also take the linked proposal project live, or create the delivery project when there is none' },
+        projectID: { type: 'number', description: 'The linked proposal project to take live, when there is more than one' },
         projectName: { type: 'string', description: 'Delivery project name (default the opportunity title)' },
         projectStartDate: { type: 'string', description: 'Project start YYYY-MM-DD (default the close date)' },
         projectEndDate: { type: 'string', description: 'Project end YYYY-MM-DD (default start + 30 days)' },
@@ -4337,7 +4340,7 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
     description:
       'Sales-cycle check (read-only): each opportunity with the quotes, contracts and projects linked to it by Autotask\'s own ' +
       'opportunityID, its outcome (won / lost / open, from the status label) and findings — company_mismatch (a linked record ' +
-      'on another company), won_no_delivery (won, no contract or project), lost_with_delivery, unlinked_delivery (a contract / ' +
+      'on another company), won_no_delivery (won, no contract or project), won_proposal_not_live (won, project still a proposal), lost_with_delivery, unlinked_delivery (a contract / ' +
       'project with no opportunity on a company whose won deal lacks one — the likely opportunity is suggested with a ready ' +
       'dry-run repair call), won_no_quote. Scope by opportunityId, companyId, or createdSince (YYYY-MM-DD, capped). A suggested ' +
       'link is a guess from company + dates: confirm with the user before running autotask_link_to_opportunity.',

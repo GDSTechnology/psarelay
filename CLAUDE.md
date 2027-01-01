@@ -20,6 +20,10 @@ Workflow defaults (commits, changelog, memory) come from the global `~/.claude/C
 - `TicketAdditionalConfigurationItems` is written under the ticket (`/Tickets/{id}/AdditionalConfigurationItems`); the top level only reads.
   Add and remove work live (2026-12-31).
 
+- **`Projects.projectType` can be PATCHed between Proposal (2) and Client (5)** (live, 2026-12-31; the contract link stays). Autotask keeps
+  Baseline copies (type 8) and Templates (3) that can carry the same `opportunityID`: never take "the first linked project" as the delivery one.
+- `ContractCharges` on a block hours contract (type 4) are "Block Purchase" hours, not items.
+
 ## Learnings - 2026-12-30
 
 - **Autotask can link a contract milestone to a phase or task itself, and completing that task moves the milestone to Ready to Bill**
