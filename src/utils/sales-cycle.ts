@@ -25,8 +25,11 @@ export type LinkKind = 'quote' | 'contract' | 'project';
 export interface SalesOpportunity { id: number; title?: string | null; companyID?: number | null; status?: number | null; statusLabel?: string | null; closedDate?: string | null; createDate?: string | null }
 export interface SalesRecord { id: number; companyID?: number | null; opportunityID?: number | null; name?: string | null; startDate?: string | null; status?: number | string | null; /** Projects only. */ projectType?: number | null }
 
+/** Every finding, in the order the report's headline names them. */
+export const SALES_FINDING_CODES = ['company_mismatch', 'won_no_delivery', 'won_proposal_not_live', 'lost_with_delivery', 'unlinked_delivery', 'won_no_quote'] as const;
+
 export interface SalesFinding {
-  code: 'company_mismatch' | 'won_no_delivery' | 'won_proposal_not_live' | 'lost_with_delivery' | 'unlinked_delivery' | 'won_no_quote';
+  code: (typeof SALES_FINDING_CODES)[number];
   severity: 'error' | 'warning' | 'info';
   opportunityID: number | null;
   kind?: LinkKind;

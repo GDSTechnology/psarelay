@@ -32,6 +32,22 @@ export function pickOutcomeStatus(values: PicklistValue[] | undefined, outcome: 
   return { ok: false, error: `No "${outcome === 'won' ? 'Closed' : 'Lost'}" opportunity status in this tenant — pass status with the label to use.`, choices };
 }
 
+/** Most specific first: a tenant with both "Closed" and "Closed Won" stages means the second one. */
+const WON_STAGES = ['closed won', 'closed - won', 'closed/won', 'won', 'closed'];
+const LOST_STAGES = ['closed lost', 'closed - lost', 'closed/lost', 'lost'];
+/** "Stage 5 Closed", "Stage 5: Closed" and "5. Closed" all read as "closed". */
+const stageName = (label: string) => label.trim().toLowerCase().replace(/^(?:stage\s*)?\d+\s*[-:.)]?\s*/, '').replace(/\s+/g, ' ');
+
+/** The sales stage a closed deal belongs in, by label; null when the tenant has no such stage, or has two alike. */
+export function pickOutcomeStage(values: PicklistValue[] | undefined, outcome: Outcome): { value: number; label: string } | null {
+  const stages = activeChoices(values);
+  for (const want of outcome === 'won' ? WON_STAGES : LOST_STAGES) {
+    const hits = stages.filter((c) => stageName(c.label) === want);
+    if (hits.length) return hits.length === 1 ? hits[0]! : null;
+  }
+  return null;
+}
+
 /** Is the opportunity's current status already the outcome? (Won also counts "Implemented".) */
 export function alreadyAt(values: PicklistValue[] | undefined, current: unknown, outcome: Outcome, target: number): boolean {
   if (current == null || current === '') return false;

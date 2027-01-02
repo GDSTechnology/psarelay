@@ -28,7 +28,7 @@ import {
 import { checkProtectedCompanyMutation, isUnsafeCompanyName } from '../utils/company-guard';
 import { resolveActionType } from '../utils/company-todo';
 import { pickSalesActionType, resolveFollowupDue } from '../utils/sales-followup';
-import { alreadyAt as oppAlreadyAt, closeDateTime, pickDeliveryProject, pickOutcomeStatus, type LinkedProject, type Outcome } from '../utils/opportunity-close';
+import { alreadyAt as oppAlreadyAt, closeDateTime, pickDeliveryProject, pickOutcomeStage, pickOutcomeStatus, type LinkedProject, type Outcome } from '../utils/opportunity-close';
 import { correlateSalesCycle, salesPhase, type SalesRecord } from '../utils/sales-cycle';
 import { buildContactSearchFilter, normalizeContactNote } from '../utils/contact';
 import { resolveCompanyOwnerResourceID } from '../utils/company-owner';
@@ -8191,6 +8191,8 @@ export class AutotaskService {
       if (writable('closedDate')) patch.closedDate = closeDateTime(day);
       if (outcome === 'lost' && writable('lostDate')) patch.lostDate = closeDateTime(day);
       if (writable('probability')) patch.probability = outcome === 'won' ? 100 : 0;
+      const stage = writable('stage') ? pickOutcomeStage(field('stage')?.picklistValues, outcome) : null;
+      if (stage && Number(opp.stage) !== stage.value) patch.stage = stage.value;
     }
     const reasonField = outcome === 'won' ? 'winReason' : 'lossReason';
     if (o.reason != null && String(o.reason).trim() !== '') {
@@ -8254,7 +8256,10 @@ export class AutotaskService {
 
     const summary = { opportunityID: id, title: opp.title ?? null, companyID: opp.companyID ?? null, outcome, statusLabel: st.label, closedDate: day };
     const changes = Object.fromEntries(Object.entries(patch).map(([k, v]) => [k, { from: opp[k] ?? null, to: v }]));
+    const labelOf = (k: string, v: unknown) => field(k)?.picklistValues?.find((p) => v != null && String(p.value) === String(v))?.label ?? null;
+    const changeLabels = Object.fromEntries(Object.entries(changes).filter(([k]) => field(k)?.isPickList).map(([k, c]) => [k, { from: labelOf(k, c.from), to: labelOf(k, c.to) }]));
     const extras = {
+      ...(Object.keys(changeLabels).length ? { changeLabels } : {}),
       ...(notSent.length ? { notSent, notSentNote: `This tenant has no writable ${notSent.join(', ')} on Opportunities — not sent.` } : {}),
       ...(proposalNote ? { proposalNote } : {}),
     };

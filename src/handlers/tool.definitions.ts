@@ -4308,7 +4308,7 @@ const BASE_TOOL_DEFINITIONS: McpTool[] = [
     description:
       'FINANCIAL — close a sales opportunity as WON or LOST. Status, win reason and loss reason are resolved by label ' +
       'from this tenant\'s picklists (won → "Closed", lost → "Lost"); sets the close date (default today), lost date, ' +
-      'probability 100 / 0, and the reason + detail where the tenant has those fields. For a won deal, createProject:true ' +
+      'probability 100 / 0, the closing stage by label (e.g. "Stage 5 Closed"; left alone when there is none), and the reason + detail where the tenant has those fields. For a won deal, createProject:true ' +
       'also creates the delivery project (type Client, status New, linked to the opportunity, lead = the opportunity owner, ' +
       '30 days unless dates are given). A live project already linked to the opportunity is reused; a Proposal project built ' +
       'before the win goes live instead (type Client, phases, tasks and dates kept), also when the deal is already won. Already closed that way → ' +

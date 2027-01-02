@@ -33,6 +33,8 @@ with `createProject: true` takes that project live: its type becomes Client, and
 dry run first, and never makes a second project.
 
 - **Won on Autotask's website, or by your quoting tool?** Run the same call. The deal isn't changed, only the project.
+- **The deal moves to your closing stage** when it is closed this way ("Closed Won", "Won" or "Closed", also as "Stage 5 Closed"). With no
+  such stage, the stage stays as it is.
 - **Dates are not moved.** If the planned start is before the close date, the answer says so.
 - **An inactive proposal** becomes New. A completed one is left alone, unless you name it with `projectID`.
 - `autotask_report_sales_cycle` lists won deals whose project is still a proposal.
