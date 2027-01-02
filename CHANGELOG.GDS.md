@@ -13,7 +13,15 @@ Version numbers are the release tags. Entries from v6.31.0 to v6.36.0 were first
 
 ---
 
-## Unreleased — Contracts as a scope source; proposal projects go live when the deal is won
+## Unreleased — A won deal moves to its closing stage
+
+- **`autotask_close_opportunity` sets the closing stage of a won deal.** It changed the status, close date and probability but left the
+  stage, so a won deal could still read "New Lead". The stage is found by label ("Closed Won", "Won", "Closed", also with a number, like
+  "Stage 5 Closed"). A lost deal moves only when there is a lost stage. Without a match, or with two alike, the stage is left alone.
+- The close message shows status, stage and reasons by name instead of by id, and no longer runs two sentences together.
+- The headline of `autotask_report_sales_cycle` counts won deals whose project is still a proposal; they were only in the details.
+
+## v6.58.0 — 2027-01-01 — Contracts as a scope source; proposal projects go live when the deal is won
 
 - **Closing a won deal can create its project again.** The project type was sent as `type`, but Autotask's field is `projectType`, so
   the deal was closed and the project refused. This is the same mistake as #287, in `autotask_close_opportunity`.

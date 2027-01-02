@@ -82,6 +82,7 @@ import { projectModuleHandlers, reviewCompletedNote } from '../projects/tools.js
 import { withMilestoneCheck } from '../projects/links.js';
 import { readScopeSources } from '../projects/scope-sources.js';
 import { onWeekend } from '../utils/project-build-match.js';
+import { SALES_FINDING_CODES } from '../utils/sales-cycle.js';
 import { udfToolHandlers } from '../udf/tools.js';
 import { holidayDates } from '../holidays/service.js';
 import { generateProjectLaborPlan } from '../utils/project-labor-plan.js';
@@ -4070,7 +4071,7 @@ export class AutotaskToolHandler {
         const r = await s.reportSalesCycle({ opportunityID: a.opportunityId ?? a.opportunityID, companyID: a.companyId ?? a.companyID, createdSince: a.createdSince, maxOpportunities: a.maxOpportunities, includeUnlinked: a.includeUnlinked });
         if (r.status !== 'ok') return { result: r, message: r.error ?? `Opportunity ${r.opportunityID} not found.` };
         const sm = r.summary as Record<string, number>;
-        const counts = ['company_mismatch', 'won_no_delivery', 'lost_with_delivery', 'unlinked_delivery', 'won_no_quote'].filter((k) => sm[k]).map((k) => `${k} ${sm[k]}`).join(', ');
+        const counts = SALES_FINDING_CODES.filter((k) => sm[k]).map((k) => `${k} ${sm[k]}`).join(', ');
         return { result: r, message: `Sales cycle: ${sm.opportunities} opportunit${sm.opportunities === 1 ? 'y' : 'ies'} (${sm.won} won, ${sm.lost} lost, ${sm.open} open)${r.truncated ? ' — TRUNCATED, narrow the scope' : ''}. ${counts ? `Findings: ${counts}.` : 'No findings.'}${r.skipped ? ` Skipped: ${r.skipped.join('; ')}.` : ''}` };
       }],
       ['autotask_link_to_opportunity', async (a) => {
@@ -4090,7 +4091,7 @@ export class AutotaskToolHandler {
           projectEndDate: a.projectEndDate, projectLeadResourceID: a.projectLeadResourceID, projectID: a.projectID, dryRun: a.dryRun !== false,
         });
         const fmt = (v: unknown) => (v === null || v === undefined || v === '' ? '(empty)' : String(v));
-        const changed = Object.entries((r.changes ?? {}) as Record<string, { from: unknown; to: unknown }>).map(([k, c]) => `${k}: ${fmt(c.from)} → ${fmt(c.to)}`).join('; ');
+        const changed = Object.entries((r.changes ?? {}) as Record<string, { from: unknown; to: unknown }>).map(([k, c]) => `${k}: ${fmt(r.changeLabels?.[k]?.from ?? c.from)} → ${fmt(r.changeLabels?.[k]?.to ?? c.to)}`).join('; ');
         const opp = `opportunity ${r.opportunityID}${r.title ? ` "${r.title}"` : ''}`;
         const proj = r.project ? (r.project.status === 'planned' ? ` Delivery project to create: "${r.project.body?.projectName}" (${String(r.project.body?.startDateTime).slice(0, 10)} → ${String(r.project.body?.endDateTime).slice(0, 10)}).`
           : r.project.status === 'created' ? ` Created delivery project ${r.project.projectID} "${r.project.projectName}".`
@@ -4100,8 +4101,8 @@ export class AutotaskToolHandler {
         const note = [r.project?.datesNote, r.proposalNote, r.notSentNote].filter(Boolean).map((x) => ` ${x}`).join('');
         const choices = r.choices ? ` Choices: ${formatChoices(r.choices)}.` : '';
         const msg: Record<string, string> = {
-          planned: `DRY RUN (nothing written) — close ${opp} as ${String(r.outcome).toUpperCase()} (status "${r.statusLabel}", ${r.closedDate}). ${changed || 'Status already set.'}${proj}${note} Show this to the user; after they approve, call again with dryRun:false and confirm:true.`,
-          closed: `Closed ${opp} as ${String(r.outcome).toUpperCase()} (${r.verified ? 'verified by reading it back' : 'could not be read back yet'}). ${changed}${proj}${r.notApplied?.length ? ` WARNING: Autotask did not apply ${r.notApplied.join(', ')}.` : ''}${note}`,
+          planned: `DRY RUN (nothing written) — close ${opp} as ${String(r.outcome).toUpperCase()} (status "${r.statusLabel}", ${r.closedDate}). ${changed ? `${changed}.` : 'Status already set.'}${proj}${note} Show this to the user; after they approve, call again with dryRun:false and confirm:true.`,
+          closed: `Closed ${opp} as ${String(r.outcome).toUpperCase()} (${r.verified ? 'verified by reading it back' : 'could not be read back yet'}). ${changed ? `${changed}.` : 'The deal was already closed that way.'}${proj}${r.notApplied?.length ? ` WARNING: Autotask did not apply ${r.notApplied.join(', ')}.` : ''}${note}`,
           unchanged: `${r.message}${note}`, partial: `PARTLY WRITTEN — ${r.message} Error: ${r.project?.error}`,
           not_found: `Opportunity ${r.opportunityID} not found — nothing written.`, invalid: `NOTHING WRITTEN — ${r.error}${choices}`,
         };

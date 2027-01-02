@@ -22,6 +22,8 @@ Workflow defaults (commits, changelog, memory) come from the global `~/.claude/C
 
 - **`Projects.projectType` can be PATCHed between Proposal (2) and Client (5)** (live, 2026-12-31; the contract link stays). Autotask keeps
   Baseline copies (type 8) and Templates (3) that can carry the same `opportunityID`: never take "the first linked project" as the delivery one.
+- **Closing a deal is status AND stage**: setting `Opportunities.status` to Closed leaves `stage` where it was (live, 2027-01-01), and
+  the API can't delete opportunities. Changing a project from Proposal to Client also makes its tasks billable (`isTaskBillable`).
 - `ContractCharges` on a block hours contract (type 4) are "Block Purchase" hours, not items.
 
 ## Learnings - 2026-12-30

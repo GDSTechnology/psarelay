@@ -2,9 +2,10 @@
 // write, dry run by default, rerun safety, and the delivery project (reused when one is already linked).
 
 import { AutotaskService } from '../src/services/autotask.service';
+import { AutotaskToolHandler } from '../src/handlers/tool.handler';
 import { TOOL_DEFINITIONS, TOOL_CATEGORIES } from '../src/handlers/tool.definitions';
 import { classifyRisk } from '../src/utils/risk';
-import { alreadyAt, pickDeliveryProject, pickOutcomeStatus } from '../src/utils/opportunity-close';
+import { alreadyAt, pickDeliveryProject, pickOutcomeStage, pickOutcomeStatus } from '../src/utils/opportunity-close';
 import { Logger } from '../src/utils/logger';
 import type { McpServerConfig } from '../src/types/mcp';
 
@@ -23,7 +24,9 @@ const FIELDS = [
   f('winReason', { isPickList: true, picklistValues: [{ value: '7', label: 'Relationship' }] }),
 ];
 
-function world(opp: Record<string, any>, linkedProjects: Array<Record<string, any>> = []) {
+const STAGES = f('stage', { isPickList: true, picklistValues: [{ value: '70', label: 'New Lead' }, { value: '73', label: 'Stage 4 Contract Sent' }, { value: '74', label: 'Stage 5 Closed' }] });
+
+function world(opp: Record<string, any>, linkedProjects: Array<Record<string, any>> = [], fields: any[] = FIELDS) {
   let stored = { ...opp };
   const http = {
     get: jest.fn(async (e: string, id: number) => (e === 'Opportunities' && id === stored.id ? { ...stored } : e === 'Projects' ? linkedProjects.find((p) => p.id === id) ?? null : null)),
@@ -32,7 +35,7 @@ function world(opp: Record<string, any>, linkedProjects: Array<Record<string, an
   };
   const svc = new AutotaskService(config, logger);
   jest.spyOn(svc as any, 'ensureClient').mockResolvedValue(http);
-  jest.spyOn(svc, 'getFieldInfo').mockResolvedValue(FIELDS as any);
+  jest.spyOn(svc, 'getFieldInfo').mockResolvedValue(fields as any);
   jest.spyOn(svc, 'getPicklistValues').mockImplementation(async (_e: string, field: string) =>
     (field === 'projectType' ? [{ value: '5', label: 'Client' }] : [{ value: '1', label: 'New' }]) as any);
   const createProject = jest.spyOn(svc, 'createProject').mockResolvedValue(777);
@@ -51,6 +54,50 @@ describe('helpers', () => {
     expect(alreadyAt(STATUS as any, 4, 'won', 3)).toBe(true);
     expect(alreadyAt(STATUS as any, 4, 'lost', 2)).toBe(false);
     expect(alreadyAt(STATUS as any, 1, 'won', 3)).toBe(false);
+  });
+});
+
+describe('closing stage', () => {
+  const v = (...labels: string[]) => labels.map((label, i) => ({ value: String(i + 1), label })) as any;
+  test('found by label, with or without a stage number; the specific one wins; none or two alike → left alone', () => {
+    expect(pickOutcomeStage(v('New Lead', 'Stage 5 Closed'), 'won')).toMatchObject({ value: 2, label: 'Stage 5 Closed' });
+    expect(pickOutcomeStage(v('5. Closed'), 'won')).toMatchObject({ value: 1 });
+    expect(pickOutcomeStage(v('Closed', 'Closed Won', 'Closed Lost'), 'won')).toMatchObject({ value: 2 });
+    expect(pickOutcomeStage(v('Closed', 'Closed Won', 'Closed Lost'), 'lost')).toMatchObject({ value: 3 });
+    expect(pickOutcomeStage(v('New Lead', 'Stage 5 Closed'), 'lost')).toBeNull();
+    expect(pickOutcomeStage(v('Stage 4 Closed', 'Stage 5 Closed'), 'won')).toBeNull();
+    expect(pickOutcomeStage(v('Contract Sent', 'Not Closed Yet'), 'won')).toBeNull();
+    expect(pickOutcomeStage(undefined, 'won')).toBeNull();
+  });
+  test('a win moves the deal to it; a loss and a deal already won keep their stage; read-only is not sent', async () => {
+    const opp = { ...OPP, stage: 70 };
+    const won = world(opp, [], [...FIELDS, STAGES]);
+    const r = await won.svc.closeOpportunity({ opportunityID: 50, outcome: 'won', dryRun: false });
+    expect(r).toMatchObject({ status: 'closed', notApplied: [], changes: { stage: { from: 70, to: 74 } }, changeLabels: { stage: { from: 'New Lead', to: 'Stage 5 Closed' }, status: { from: 'Active', to: 'Closed' } } });
+    expect(won.http.update.mock.calls[0]![2]).toMatchObject({ stage: 74 });
+    expect((await world(opp, [], [...FIELDS, STAGES]).svc.closeOpportunity({ opportunityID: 50, outcome: 'lost' })).changes).not.toHaveProperty('stage');
+    expect(await world({ ...opp, status: 3 }, [], [...FIELDS, STAGES]).svc.closeOpportunity({ opportunityID: 50, outcome: 'won' })).toMatchObject({ status: 'unchanged' });
+    expect((await world(opp, [], [...FIELDS, { ...STAGES, isReadOnly: true }]).svc.closeOpportunity({ opportunityID: 50, outcome: 'won' })).changes).not.toHaveProperty('stage');
+  });
+});
+
+describe('what the person reads', () => {
+  const say = async (svc: AutotaskService, name: string, args: Record<string, any>) => String(JSON.parse((await new AutotaskToolHandler(svc, logger).callTool(name, args)).content[0]!.text as string).message);
+  test('names instead of ids, and every sentence ends', async () => {
+    const linked = [{ id: 31, projectName: 'Cabling', projectType: 2, status: 1, projectLeadResourceID: 5 }];
+    const { svc } = world({ ...OPP, stage: 70 }, linked, [...FIELDS, STAGES]);
+    const args = { opportunityId: 50, outcome: 'won', createProject: true };
+    const plan = await say(svc, 'autotask_close_opportunity', args);
+    expect(plan).toContain('status: Active → Closed');
+    expect(plan).toContain('stage: New Lead → Stage 5 Closed. Takes its proposal project');
+    expect(await say(svc, 'autotask_close_opportunity', { ...args, dryRun: false, confirm: true })).toContain('Stage 5 Closed. Its proposal project "Cabling" is now live');
+    linked[0]!.projectType = 2;
+    expect(await say(svc, 'autotask_close_opportunity', { ...args, dryRun: false, confirm: true })).toContain('The deal was already closed that way. Its proposal project');
+  });
+  test('the sales cycle headline counts won deals still on a proposal', async () => {
+    const { svc } = world(OPP);
+    jest.spyOn(svc, 'reportSalesCycle').mockResolvedValue({ status: 'ok', summary: { opportunities: 1, won: 1, lost: 0, open: 0, won_proposal_not_live: 1 } });
+    expect(await say(svc, 'autotask_report_sales_cycle', { opportunityId: 50 })).toContain('Findings: won_proposal_not_live 1.');
   });
 });
 
